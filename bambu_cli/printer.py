@@ -122,18 +122,22 @@ class BambuPrinter:
         Mirrors what ``generate_print_payload`` derives from the printer-model
         row, corrected by the storage layout actually detected on the printer:
 
-        - Root layout (A1 generation): ``ftp:///<name>``. Verified against a
-          live A1 (firmware 01.05.00.00).
+        - Root layout (A1 generation): ``ftp:///<name>`` — with the *raw*
+          filename. Verified against a live A1 (firmware 01.05.00.00). The A1
+          takes the ftp url path *literally* — it never decodes ``%20``, so an
+          encoded space makes the firmware look for a file that does not exist
+          (print_error 0x0500C010, "file not found", seen live after an
+          otherwise accepted project_file). ``_safe_remote_name`` already
+          guarantees the name holds no controls, separators or quotes, so the
+          raw form cannot smuggle anything into the JSON payload.
         - ``/model/`` layout, sdcard-url model (X1/P1):
-          ``file:///sdcard/model/<name>``.
+          ``file:///sdcard/model/<name>`` percent-encoded (the shipped,
+          working form there).
         - ``/model/`` layout, ftp-url model (2025 printers): their
           ``ftp:///model/<name>`` form, exactly as the model table derives.
-
-        The filename is percent-encoded like every other url the payload
-        carried before layouts were distinguished.
         """
         if self.storage_layout(timeout=timeout) == FTP_ROOT_DIR:
-            return f"{ROOT_URL_SCHEME}{quote(filename, safe='')}"
+            return f"{ROOT_URL_SCHEME}{filename}"
         encoded = quote(filename, safe="")
         if model is not None and not model.sdcard_url:
             return f"ftp://{PRINTER_MODEL_DIR}{encoded}"

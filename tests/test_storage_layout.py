@@ -82,10 +82,12 @@ def test_remote_file_path_follows_layout():
     assert printer.remote_file_path("m.gcode.3mf") == "/m.gcode.3mf"
 
 
-def test_print_url_follows_layout_and_quotes_the_name():
+def test_print_url_follows_layout_and_keeps_the_name_raw_on_root():
+    # The A1 takes the ftp url path literally (it never decodes %20), so the
+    # raw filename is sent — including spaces.
     printer, ftp, _ = _printer_with_nlst([ftplib.error_perm("550 ")])
     assert printer.print_url("m.gcode.3mf") == "ftp:///m.gcode.3mf"
-    assert printer.print_url("a b.gcode.3mf") == "ftp:///a%20b.gcode.3mf"
+    assert printer.print_url("a b.gcode.3mf") == "ftp:///a b.gcode.3mf"
 
     printer, ftp, _ = _printer_with_nlst([["a.3mf"]])
     assert printer.print_url("m.gcode.3mf") == "file:///sdcard/model/m.gcode.3mf"

@@ -11,7 +11,6 @@ from bambu_cli.constants import (
     EXIT_NETWORK_ERROR,
     EXIT_PRINTER_ERROR,
     FTP_MODEL_DIR,
-    PRINTER_MODEL_DIR,
 )
 from bambu_cli.context import RuntimeContext
 from bambu_cli.download.naming import (
