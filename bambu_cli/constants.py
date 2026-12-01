@@ -115,6 +115,18 @@ MAX_AMS_SLOT_INDEX = 15
 
 # File-type tables
 BED_PLATE_TYPES = ["cool_plate_temp", "hot_plate_temp", "textured_plate_temp", "eng_plate_temp"]
+
+# Printer-side FTPS storage layouts. The X1/P1 family keeps uploaded files in
+# "/model/" (and project_file references file:///sdcard/model/<name>); the A1
+# generation has no "/model/" directory at all — files live in the FTP root and
+# project_file references ftp:///<name> (verified live on an A1, firmware
+# 01.05.00.00). Which layout applies is detected at runtime (see
+# BambuPrinter.storage_layout), not chosen by printer model, so unknown models
+# and future firmware changes keep working.
+FTP_MODEL_DIR = "/model/"
+FTP_ROOT_DIR = "/"
+MODEL_URL_SCHEME = "file:///sdcard/model/"
+ROOT_URL_SCHEME = "ftp:///"
 SLICEABLE_EXTENSIONS = (".stl", ".step", ".stp", ".obj")
 PRINT_READY_EXTENSIONS = (".3mf", ".gcode")
 DOWNLOADABLE_EXTENSIONS = SLICEABLE_EXTENSIONS + PRINT_READY_EXTENSIONS

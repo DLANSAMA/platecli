@@ -7,8 +7,9 @@ import ssl
 import threading
 import time
 from typing import Any
+from urllib.parse import quote
 
-from bambu_cli.constants import PRINTER_MODEL_DIR
+from bambu_cli.constants import FTP_MODEL_DIR, FTP_ROOT_DIR, MODEL_URL_SCHEME, PRINTER_MODEL_DIR, ROOT_URL_SCHEME
 from bambu_cli.context import set_printer_factory
 from bambu_cli.fsutil import _has_command_injection_chars
 from bambu_cli.protocols import ftps as ftps_protocol
@@ -60,6 +61,83 @@ class BambuPrinter:
         self._mqtt_hold_lock = threading.Lock()
         # Last FTPS transfer: True if SIZE matched, False if SIZE was missing.
         self.last_size_verified: bool | None = None
+        # Printer-side storage layout: the X1/P1 family keeps files under
+        # "/model/", the A1 generation in the FTP root ("/"). Detected lazily
+        # on first use (an NLST probe) and cached for the process lifetime.
+        # None = not yet probed; simulation mode always reports the classic
+        # layout without any network access.
+        self._storage_layout: str | None = None
+
+    def storage_layout(self, timeout: float | None = None, ftp: Any = None) -> str:
+        """The printer's FTPS storage directory: "/model/" or "/".
+
+        Probed once per printer instance: ``NLST /model/`` fails with a
+        permanent 550 on the A1 generation (no such directory), and succeeds
+        on the X1/P1 family. Detection is runtime, not by printer model, so
+        unknown models and future firmware reshuffles keep working. The probe
+        is a read-only directory listing. Pass an already-open FTP session as
+        ``ftp`` to probe on it instead of opening a second connection. A probe
+        that fails for a *transient* reason (network, TLS) must not pin the
+        layout, so it is retried on the next call; the permanent-550 result is
+        the only one cached as the root layout.
+        """
+        if self.simulation_mode:
+            return FTP_MODEL_DIR
+        if self._storage_layout is not None:
+            return self._storage_layout
+
+        def probe(session):
+            try:
+                session.nlst(FTP_MODEL_DIR)
+            except ftplib.error_perm as e:
+                # Bare 550 = the directory does not exist on this firmware
+                # (A1 generation); anything else (5xx with text, 4xx) is
+                # not evidence about the layout and must not be cached.
+                if str(e).strip().startswith("550"):
+                    logger.info("Printer keeps files in the FTP root (no /model/ directory; A1-style layout).")
+                    self._storage_layout = FTP_ROOT_DIR
+                    return self._storage_layout
+                raise
+            self._storage_layout = FTP_MODEL_DIR
+            return self._storage_layout
+
+        if ftp is not None:
+            return probe(ftp)
+        try:
+            with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as session:
+                return probe(session)
+        except _FTP_SSL_ERRORS as e:
+            # Transient failure: answer with the classic layout for this call
+            # but leave the cache unset so the next call probes again.
+            logger.debug(f"Storage layout probe failed ({e}); assuming {FTP_MODEL_DIR} for this call.")
+            return FTP_MODEL_DIR
+
+    def remote_file_path(self, filename: str, timeout: float | None = None) -> str:
+        """Full FTPS path for ``filename`` under the printer's storage layout."""
+        return f"{self.storage_layout(timeout=timeout)}{filename}"
+
+    def print_url(self, filename: str, timeout: float | None = None, model: Any = None) -> str:
+        """The url field project_file expects for ``filename`` on this printer.
+
+        Mirrors what ``generate_print_payload`` derives from the printer-model
+        row, corrected by the storage layout actually detected on the printer:
+
+        - Root layout (A1 generation): ``ftp:///<name>``. Verified against a
+          live A1 (firmware 01.05.00.00).
+        - ``/model/`` layout, sdcard-url model (X1/P1):
+          ``file:///sdcard/model/<name>``.
+        - ``/model/`` layout, ftp-url model (2025 printers): their
+          ``ftp:///model/<name>`` form, exactly as the model table derives.
+
+        The filename is percent-encoded like every other url the payload
+        carried before layouts were distinguished.
+        """
+        if self.storage_layout(timeout=timeout) == FTP_ROOT_DIR:
+            return f"{ROOT_URL_SCHEME}{quote(filename, safe='')}"
+        encoded = quote(filename, safe="")
+        if model is not None and not model.sdcard_url:
+            return f"ftp://{PRINTER_MODEL_DIR}{encoded}"
+        return f"{MODEL_URL_SCHEME}{encoded}"
 
     def hold_mqtt(self, *, client_factory=None) -> None:
         """Keep one MQTT client for subsequent status/send_command/get_version.

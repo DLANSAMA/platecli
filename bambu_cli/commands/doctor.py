@@ -12,6 +12,7 @@ from bambu_cli.constants import (
     EXIT_CONFIG_ERROR,
     EXIT_FILE_ERROR,
     EXIT_NETWORK_ERROR,
+    FTP_ROOT_DIR,
 )
 from bambu_cli.context import RuntimeContext
 from bambu_cli.errors import BambuError, PrinterStatusIncomplete, abort
@@ -217,8 +218,13 @@ def cmd_doctor(args, ctx=None):
 
     logger.info(f"   [3/3] Verifying FTPS connectivity to {shown_ip()}:990...")
     try:
-        with printer.get_ftp_client(timeout=net_timeout):
+        with printer.get_ftp_client(timeout=net_timeout) as ftp:
             logger.info("   ✅ FTPS connection established.")
+            # Reuse the open session to learn the storage layout (no /model/
+            # directory means A1-style root storage) so upload failures on a
+            # reshuffled firmware are diagnosable in one glance.
+            if printer.storage_layout(ftp=ftp) == FTP_ROOT_DIR:
+                logger.info("   ℹ️ Root storage layout detected: uploads go to the FTP root instead of /model/.")
     except Exception as e:
         message = f"FTPS connection failed: {e}"
         logger.error(f"   ❌ {message}")

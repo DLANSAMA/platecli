@@ -26,9 +26,16 @@ class _Printer:
 
     def __init__(self):
         self.uploads = []
+        self.model_dir = "/model/"
 
     def status(self, timeout=None, retries=2, *, require_complete=True):
         return {"gcode_state": "IDLE"}
+
+    def storage_layout(self, timeout=None, ftp=None):
+        return self.model_dir
+
+    def remote_file_path(self, filename, timeout=None):
+        return f"{self.model_dir}{filename}"
 
     def upload_file(self, local, remote, **kwargs):
         self.uploads.append(remote)
