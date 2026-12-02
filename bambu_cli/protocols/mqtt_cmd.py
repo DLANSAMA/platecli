@@ -9,6 +9,7 @@ from collections.abc import Iterable
 
 from bambu_cli.errors import PrinterStatusIncomplete
 from bambu_cli.logging_utils import logger
+from bambu_cli.report_compat import normalize_report
 from bambu_cli.utils import get_sequence_id
 
 _REQUIRED_STATUS_KEYS = ("gcode_state", "mc_percent", "bed_temper", "nozzle_temper")
@@ -288,8 +289,9 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True):
             data = decode_report(msg)
             if data is None or not isinstance(data.get("print"), dict):
                 return
+            report = normalize_report(data["print"])
             with merged_lock:
-                merged.update(data["print"])
+                merged.update(report)
                 complete = status_is_complete(merged)
             if complete or not require_complete:
                 status_received.set()
