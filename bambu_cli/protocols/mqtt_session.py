@@ -22,6 +22,7 @@ from typing import Any
 from bambu_cli.errors import PrinterStatusIncomplete
 from bambu_cli.logging_utils import logger
 from bambu_cli.protocols.mqtt_cmd import _REQUIRED_STATUS_KEYS, _teardown_mqtt_client, decode_report, status_is_complete
+from bambu_cli.report_compat import normalize_report
 from bambu_cli.utils import get_sequence_id
 
 ClientFactory = Callable[[Any], Any]
@@ -151,6 +152,7 @@ class MqttSession:
         print_data = data.get("print")
         if not isinstance(print_data, dict):
             return
+        print_data = normalize_report(print_data)
         with self._state_lock:
             self._print_state.update(print_data)
             complete = status_is_complete(self._print_state)

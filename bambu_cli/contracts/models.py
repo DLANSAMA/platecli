@@ -221,7 +221,7 @@ class Status(Contract):
         "(never flattened onto the envelope). Firmware extras stay on `printer` as additional "
         "properties. `ams` is the normalised tray view for --ams-mapping."
     )
-    keep_none: ClassVar[frozenset[str]] = frozenset({"ams"})
+    keep_none: ClassVar[frozenset[str]] = frozenset({"ams", "developer_mode"})
 
     status: Literal["ok"]
     command: Literal["status"]
@@ -238,6 +238,15 @@ class Status(Contract):
     ams: AmsState | None = spec(
         default=None,
         description="Normalised AMS trays and external spool for --ams-mapping; null when the printer has no AMS.",
+    )
+    developer_mode: bool | None = spec(
+        default=None,
+        description=(
+            "Whether the printer accepts plate's unsigned LAN commands. false: Developer Mode is off, so "
+            "status works but print starts and controls are refused or dropped. true: it accepts them "
+            "(Developer Mode is on, or the firmware predates authorization control). null: the printer's "
+            "report does not say (P1/A1 firmware)."
+        ),
     )
 
 
@@ -579,13 +588,28 @@ class MigrateAccessCode(Contract):
 class Doctor(Contract):
     schema_name: ClassVar[str] = "doctor"
     schema_title: ClassVar[str] = "platecli doctor result envelope"
-    keep_none: ClassVar[frozenset[str]] = frozenset({"certificate_fingerprint"})
+    keep_none: ClassVar[frozenset[str]] = frozenset({"certificate_fingerprint", "developer_mode", "reported_model"})
 
     status: str
     command: Literal["doctor"]
     checks: list[Any] | None = None
     certificate_fingerprint: str | None = None
     printer_reachable: bool | None = None
+    developer_mode: bool | None = spec(
+        default=None,
+        description=(
+            "Whether the printer accepts plate's unsigned LAN commands, read from its MQTT report. false: "
+            "Developer Mode is off (print starts and controls are refused or dropped; doctor still exits 0). "
+            "null: the report does not say (P1/A1 firmware)."
+        ),
+    )
+    reported_model: str | None = spec(
+        default=None,
+        description=(
+            "The model key (for example H2DPRO) the printer's get_version reply names, or null when the "
+            "firmware reports no recognisable product name."
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------

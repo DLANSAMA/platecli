@@ -6,10 +6,8 @@ import sys
 import tempfile
 
 from bambu_cli.argutils import namespace_get as _namespace_get
-from bambu_cli.config import CONFIG_PATH, MODEL_MAPPING, _expected_fingerprint, get_network_timeout, load_config
-from bambu_cli.constants import (
-    DIRECT_CAMERA_MODELS as _DIRECT_CAMERA_MODELS,
-)
+from bambu_cli.commands.status import DEVELOPER_MODE_OFF_WARNING
+from bambu_cli.config import CONFIG_PATH, _expected_fingerprint, get_network_timeout, load_config
 from bambu_cli.constants import (
     EXIT_CONFIG_ERROR,
     EXIT_FILE_ERROR,
@@ -22,6 +20,8 @@ from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
+from bambu_cli.printer_models import PRINTER_MODELS, PrinterModel, model_for_product_name, resolve_model
+from bambu_cli.report_compat import developer_mode
 from bambu_cli.utils import _ensure_parent_dir, _redacted_serial
 
 
@@ -62,6 +62,50 @@ def _offer_pin_fingerprint(
         return False
     logger.info(f"      🔐 Pinned cert_fingerprint in {_display_path(config_path)}.")
     return True
+
+
+def _camera_note(model: PrinterModel | None, *, direct_only: bool, allow_streamer: bool) -> str:
+    """Explain how ``plate snapshot`` reaches this printer's camera.
+
+    The two camera types come from ``printer_models``: a direct grab (TLS on
+    port 6000, no Docker) and an RTSP stream on port 322 that only the opt-in
+    BambuP1Streamer container reads.
+    """
+    direct = "/".join(m.short_name for m in PRINTER_MODELS.values() if m.direct_camera)
+    rtsp = "/".join(m.short_name for m in PRINTER_MODELS.values() if not m.direct_camera)
+    if direct_only:
+        note = (
+            f"camera_direct_only is set: only the direct printer-camera grab is used ({direct}). "
+            f"The BambuP1Streamer is refused, so snapshots from the RTSP-camera printers ({rtsp}) are "
+            "unavailable until the option is unset and camera_allow_streamer is set"
+        )
+    elif not allow_streamer:
+        note = (
+            f"{direct} capture directly from the printer camera and need no Docker; "
+            f"{rtsp} stream RTSP and need camera_allow_streamer (or --allow-camera-streamer) "
+            "to use the optional BambuP1Streamer container"
+        )
+    else:
+        note = (
+            f"{direct} capture directly; camera_allow_streamer is set so the RTSP-camera printers "
+            f"({rtsp}) can use the unpinned BambuP1Streamer if the direct grab fails"
+        )
+    if model is None or not model.direct_camera:
+        h2 = ", ".join(m.short_name for m in PRINTER_MODELS.values() if m.key.startswith("H2") and not m.direct_camera)
+        note += f". The H2 series ({h2}) also needs LAN Only Liveview turned on in the printer's LAN settings"
+    return note
+
+
+def _reported_model(modules) -> PrinterModel | None:
+    """The model a ``get_version`` reply names in a module's ``product_name``."""
+    if not isinstance(modules, list):
+        return None
+    for module in modules:
+        if isinstance(module, dict):
+            found = model_for_product_name(module.get("product_name"))
+            if found is not None:
+                return found
+    return None
 
 
 def cmd_doctor(args, ctx=None):
@@ -148,7 +192,15 @@ def cmd_doctor(args, ctx=None):
     status = printer.status(timeout=net_timeout, retries=0, require_complete=False)
     if status:
         logger.info("   ✅ MQTT connection established. Printer identified.")
+        dev_mode = developer_mode(status)
+        if dev_mode is False:
+            logger.warning(f"   ⚠️  {DEVELOPER_MODE_OFF_WARNING}")
+        elif dev_mode:
+            logger.info("   ✅ Printer accepts LAN commands from plate (Developer Mode is on, or not required).")
+        elif verbose:
+            logger.info("      Developer Mode: could not tell (P1/A1 firmware does not report it).")
     else:
+        dev_mode = None
         message = f"MQTT connection failed. Ensure printer at {shown_ip()} is on and access code is correct."
         logger.error(f"   ❌ {message}")
         log_pin_hint()
@@ -185,37 +237,31 @@ def cmd_doctor(args, ctx=None):
             if ctx.settings.insecure_tls or not _offer_pin_fingerprint(fp, CONFIG_PATH, json_mode):
                 logger.info('      Add "cert_fingerprint": "<above>" to config.json to pin this connection.')
 
-    model_info = MODEL_MAPPING.get(ctx.settings.printer_model) or {"full_name": ctx.settings.printer_model}
+    configured = resolve_model(ctx.settings.printer_model)
     firmware = status.get("sw_ver")
     modules = printer.get_version(timeout=net_timeout)
     if modules:
-        ota = next((m for m in modules if m.get("name") == "ota"), None) or modules[0]
+        ota = next((m for m in modules if isinstance(m, dict) and m.get("name") == "ota"), None) or modules[0]
         firmware = ota.get("sw_ver") or firmware
+    reported = _reported_model(modules)
+    if reported is not None and (configured is None or reported.key != configured.key):
+        logger.warning(
+            f"   ⚠️  config.json says {ctx.settings.printer_model} but the printer reports "
+            f"{reported.full_name}: run plate setup --model {reported.key}"
+        )
 
     capabilities = {
-        "model": status.get("hw_ver") or model_info["full_name"],
+        "model": status.get("hw_ver") or (configured.full_name if configured else ctx.settings.printer_model),
         "firmware": firmware or "Unknown",
         "serial": _redacted_serial(),
         "capabilities": {
             "ams": "ams" in status,
             "chamber_light": True,
-            "camera_snapshot": ctx.settings.printer_model in _DIRECT_CAMERA_MODELS,
-            "camera_snapshot_note": (
-                "camera_direct_only is set: only the direct printer-camera grab is used "
-                "(P1P/P1S/A1/A1M). The BambuP1Streamer is refused, so X1-series "
-                "snapshots are unavailable until the option is unset and "
-                "camera_allow_streamer is set"
-                if ctx.settings.camera_direct_only
-                else (
-                    "P1P/P1S/A1/A1M capture directly from the printer camera and need no Docker; "
-                    "X1-series need camera_allow_streamer (or --allow-camera-streamer) to use "
-                    "the optional BambuP1Streamer container"
-                    if not ctx.settings.camera_allow_streamer
-                    else (
-                        "P1P/P1S/A1/A1M capture directly; camera_allow_streamer is set so "
-                        "X1-series can use the unpinned BambuP1Streamer if the direct grab fails"
-                    )
-                )
+            "camera_snapshot": bool(configured and configured.direct_camera),
+            "camera_snapshot_note": _camera_note(
+                configured,
+                direct_only=bool(ctx.settings.camera_direct_only),
+                allow_streamer=bool(ctx.settings.camera_allow_streamer),
             ),
         },
     }
@@ -247,6 +293,8 @@ def cmd_doctor(args, ctx=None):
                 command="doctor",
                 certificate_fingerprint=fp,
                 printer_reachable=True,
+                developer_mode=dev_mode,
+                reported_model=reported.key if reported else None,
             ).to_payload(
                 ok=True,
                 output=cap_path,
