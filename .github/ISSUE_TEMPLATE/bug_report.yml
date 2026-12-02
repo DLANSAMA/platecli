@@ -50,6 +50,13 @@ body:
         - X1E
         - A1
         - A1 Mini
+        - A2L
+        - P2S
+        - H2S
+        - H2D
+        - H2D Pro
+        - H2C
+        - X2D
         - Other / none (not printer-related)
     validations:
       required: true

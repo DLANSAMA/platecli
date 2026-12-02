@@ -57,6 +57,13 @@ def _file_permission_check(path, name):
     return _preflight_result("ok", name, f"{display} permissions are restricted.", {"mode": oct(mode)})
 
 
+def _rtsp_camera_models_text():
+    """The models whose camera streams RTSP (no direct grab), from the printer table."""
+    from bambu_cli.printer_models import PRINTER_MODELS
+
+    return ", ".join(model.short_name for model in PRINTER_MODELS.values() if not model.direct_camera)
+
+
 def _printer_model_check(cfg):
     """Error when config.json names a printer platecli has no profile mapping for.
 
@@ -77,6 +84,23 @@ def _printer_model_check(cfg):
     return _preflight_result("ok", "printer-model", f"Printer model is {resolved}.")
 
 
+def _slicing_support_check(cfg):
+    """A warning when the configured printer is dual-nozzle, which platecli cannot slice for yet; else ``None``."""
+    from bambu_cli.config import resolve_printer_model
+    from bambu_cli.printer_models import get_model
+
+    model = get_model(resolve_printer_model(cfg.get("model", cfg.get("printer_model", "P1P"))))
+    if model is None or not model.dual_nozzle:
+        return None
+    return _preflight_result(
+        "warning",
+        "slicing-support",
+        f"platecli can't slice for the {model.short_name} yet: it is a dual-nozzle printer and platecli only "
+        "builds single-nozzle jobs. Slice it in Bambu Studio or OrcaSlicer; plate status, plate upload and "
+        "plate snapshot still work.",
+    )
+
+
 def _profiles_dir_check(profiles_dir, printer_model, nozzle_size):
     """Check that a slice would find its machine profile in *profiles_dir*.
 
@@ -89,7 +113,7 @@ def _profiles_dir_check(profiles_dir, printer_model, nozzle_size):
     from bambu_cli.config import MODEL_MAPPING, detect_profiles_dir
     from bambu_cli.errors import BambuError
     from bambu_cli.slicer.packed_profiles import packed_cache_path, resolve_profiles_dir
-    from bambu_cli.slicer.profiles import machine_profile_path
+    from bambu_cli.slicer.profiles import machine_profile_path, min_orca_hint
 
     shown = _display_path(profiles_dir)
     try:
@@ -126,6 +150,7 @@ def _profiles_dir_check(profiles_dir, printer_model, nozzle_size):
             f"OrcaSlicer profiles at {source} have no machine profile for {full_name} with a "
             f'{nozzle_size} mm nozzle ({os.path.basename(machine)}). Check "model" and "nozzle" in '
             "config.json, or point profiles_dir at an OrcaSlicer install that has this printer."
+            + min_orca_hint(printer_model)
             + _other_install_hint(),
         )
     return _preflight_result(
@@ -250,6 +275,9 @@ def collect_preflight_checks():
             checks.append(_preflight_result("ok", "serial", "Printer serial is configured."))
 
         checks.append(_printer_model_check(cfg))
+        slicing_support = _slicing_support_check(cfg)
+        if slicing_support:
+            checks.append(slicing_support)
         checks.append(_timeouts_check(cfg))
         checks.append(_cert_fingerprint_check(cfg))
         checks.append(_camera_port_check(cfg))
@@ -417,9 +445,10 @@ def collect_preflight_checks():
                 _preflight_result("warning", "xvfb-run", "xvfb-run not found; headless Linux slicing may fail.")
             )
 
-    # Only X1-series need Docker for snapshots. P1/A1 capture directly over the
-    # printer's TLS camera port (bambu_cli/protocols/camera.py:160-178), so warning them
-    # that "camera snapshots will be unavailable" is simply false.
+    # Only printers whose camera streams RTSP need Docker for snapshots. The
+    # direct-camera models capture over the printer's TLS camera port
+    # (bambu_cli/protocols/camera.py), so warning them that "camera snapshots
+    # will be unavailable" is simply false.
     # camera_direct_only refuses the streamer outright, so Docker is irrelevant on every
     # model -- reporting it as "available for snapshots" or warning that it is missing
     # would both be misleading.
@@ -429,7 +458,8 @@ def collect_preflight_checks():
                 "ok",
                 "docker",
                 "camera_direct_only is set, so snapshots never use Docker; the "
-                "BambuP1Streamer fallback is refused (X1-series snapshots are unavailable).",
+                f"BambuP1Streamer fallback is refused (snapshots are unavailable on printers whose camera "
+                f"streams RTSP: {_rtsp_camera_models_text()}).",
             )
         )
     elif shutil.which("docker"):
@@ -447,8 +477,8 @@ def collect_preflight_checks():
             _preflight_result(
                 "warning",
                 "docker",
-                "Docker not found; camera snapshots are unavailable on X1-series printers, which need the "
-                "BambuP1Streamer container.",
+                "Docker not found; camera snapshots are unavailable on printers whose camera streams RTSP "
+                f"({_rtsp_camera_models_text()}), which need the BambuP1Streamer container.",
             )
         )
 
