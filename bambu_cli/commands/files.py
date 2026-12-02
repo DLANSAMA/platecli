@@ -5,7 +5,13 @@ import sys
 
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.config import get_upload_timeout
-from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR, EXIT_NETWORK_ERROR, EXIT_PRINTER_ERROR
+from bambu_cli.constants import (
+    EXIT_COMMAND_ERROR,
+    EXIT_FILE_ERROR,
+    EXIT_NETWORK_ERROR,
+    EXIT_PRINTER_ERROR,
+    PRINTER_MODEL_DIR,
+)
 from bambu_cli.context import RuntimeContext
 from bambu_cli.download.naming import (
     _is_print_ready_name,
@@ -236,7 +242,7 @@ def cmd_upload(args, ctx=None):
             on_resume = lambda n: progress.update(task_id, completed=n)
         success = printer.upload_file(
             filepath,
-            f"/model/{filename}",
+            f"{PRINTER_MODEL_DIR}{filename}",
             timeout=get_upload_timeout(args),
             progress_callback=upload_callback,
             on_resume=on_resume,

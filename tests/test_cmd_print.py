@@ -225,6 +225,7 @@ class TestBambuCmdPrint(unittest.TestCase):
     @patch("bambu_cli.protocols.mqtt.execute_print_command")
     def test_cmd_print_with_confirm(self, mock_execute, mock_generate):
         from bambu_cli.commands import cmd_print
+        from bambu_cli.printer_models import get_model
 
         args = MagicMock()
         args.confirm = True
@@ -248,6 +249,7 @@ class TestBambuCmdPrint(unittest.TestCase):
             bed_leveling=False,
             flow_cali=False,
             plate=1,
+            model=get_model("P1P"),
         )
         mock_execute.assert_called_once_with(ANY, "test_payload", "test.gcode", dry_run=False)
 

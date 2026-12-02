@@ -1,7 +1,7 @@
 """Start a print of a file already on the printer."""
 
 from bambu_cli.argutils import namespace_get as _namespace_get
-from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
+from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR
 from bambu_cli.context import RuntimeContext
 from bambu_cli.contracts import Print
 from bambu_cli.download.naming import (
@@ -11,8 +11,9 @@ from bambu_cli.download.naming import (
     _safe_remote_name,
 )
 from bambu_cli.errors import abort
-from bambu_cli.job import _parse_print_options, _print_next_command, generate_print_payload
+from bambu_cli.job import _parse_print_options, _print_next_command, dual_nozzle_refusal, generate_print_payload
 from bambu_cli.logging_utils import logger
+from bambu_cli.printer_models import get_model
 from bambu_cli.utils import emit_json
 
 
@@ -88,6 +89,12 @@ def cmd_print(args, ctx=None):
             extra={"file": basename},
         )
 
+    # Before the confirm gate and before any network work: a refused model must
+    # not be handed a next_command that would be refused again.
+    refusal = dual_nozzle_refusal(ctx.settings.printer_model)
+    if refusal:
+        abort(refusal, exit_code=EXIT_CONFIG_ERROR, failed_step="config", extra={"file": basename})
+
     if not args.confirm and not dry_run:
         logger.warning("⚠️  This will START a print. Add --confirm to proceed.")
         if bool(_namespace_get(args, "json", False)):
@@ -112,6 +119,7 @@ def cmd_print(args, ctx=None):
         bed_leveling=not getattr(args, "skip_bed_leveling", False),
         flow_cali=not getattr(args, "skip_flow_cali", False),
         plate=plate,
+        model=get_model(ctx.settings.printer_model),
     )
     from bambu_cli.protocols.mqtt import execute_print_command
 

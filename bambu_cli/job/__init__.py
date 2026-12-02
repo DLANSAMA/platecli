@@ -20,6 +20,8 @@ from bambu_cli.job.predict import (  # noqa: F401
     _predicted_url_download_extension,
     _predicted_url_remote_name,
     _slice_args_for_job,
+    dual_nozzle_refusal,
+    job_would_print,
 )
 from bambu_cli.job.steps import (  # noqa: F401
     JobSteps,

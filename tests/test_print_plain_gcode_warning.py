@@ -24,7 +24,7 @@ def test_plain_gcode_print_warns_before_sending(monkeypatch, name, warned):
     with mock.patch.object(print_cmd.logger, "warning") as warning:
         print_cmd.cmd_print(
             argparse.Namespace(file=name, confirm=True, dry_run=False, json=False),
-            ctx=argparse.Namespace(printer=lambda: object()),
+            ctx=argparse.Namespace(printer=lambda: object(), settings=argparse.Namespace(printer_model="P1P")),
         )
     texts = " ".join(str(call.args[0]) for call in warning.call_args_list)
     assert ("not verified" in texts) is warned

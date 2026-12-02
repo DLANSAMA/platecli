@@ -16,6 +16,7 @@ from bambu_cli.constants import (
     ARCHIVE_DOWNLOAD_EXTENSIONS,
     DEFAULT_MAX_DOWNLOAD_MB,
     EXIT_COMMAND_ERROR,
+    EXIT_CONFIG_ERROR,
     EXIT_FILE_ERROR,
     PRINT_READY_EXTENSIONS,
     SLICEABLE_EXTENSIONS,
@@ -49,6 +50,8 @@ from bambu_cli.job.predict import (
     _predicted_sliced_remote_name,
     _predicted_url_remote_name,
     _slice_args_for_job,
+    dual_nozzle_refusal,
+    job_would_print,
 )
 from bambu_cli.job.steps import JobSteps
 from bambu_cli.job.support import (
@@ -177,6 +180,14 @@ def _validate_job_inputs(state: _JobState) -> None:
     _, print_option_error = _parse_print_options(args)
     if print_option_error:
         _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, print_option_error)
+
+    # A print this job would start on a printer platecli cannot drive is refused
+    # here, before any download, slice or upload, and the dry run predicts the
+    # same refusal. Upload-only runs (no --confirm, or --upload-only) stay allowed.
+    if job_would_print(args):
+        refusal = dual_nozzle_refusal(state.ctx.settings.printer_model)
+        if refusal:
+            _job_fail(args, summary, "config", EXIT_CONFIG_ERROR, refusal)
 
     if _looks_like_url(state.source) or _is_http_url(state.source):
         _validate_url_source(state)
