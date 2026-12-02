@@ -594,7 +594,7 @@ def build_parser():
         dest="allow_camera_streamer",
         help=(
             "Allow the unpinned Docker/RTSP camera streamer when the direct grab fails. "
-            "Required for X1-series. Also settable as camera_allow_streamer in config.json. "
+            "Required for printers whose camera streams RTSP (X1, P2S, H2, X2D). Also settable as camera_allow_streamer in config.json. "
             "Ignored when camera_direct_only is set."
         ),
     )

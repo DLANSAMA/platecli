@@ -104,12 +104,14 @@ def _streamer_refused_message(settings, fallback_reason: str) -> str:
         return (
             f"Direct camera grab produced no frame{reason} and camera_direct_only is set, so "
             "the Docker streamer was refused (the streamer ignores cert_fingerprint). "
-            "X1-series printers require the streamer: remove camera_direct_only and set "
+            "Printers whose camera streams RTSP (X1, P2S, H2, X2D) need the streamer: remove "
+            "camera_direct_only and set "
             "camera_allow_streamer in config (or pass --allow-camera-streamer)."
         )
     return (
         f"Direct camera grab produced no frame{reason}. The Docker streamer is opt-in "
-        "because it does not honour cert_fingerprint. X1-series printers need it: set "
+        "because it does not honour cert_fingerprint. Printers whose camera streams RTSP "
+        "(X1, P2S, H2, X2D) need it: set "
         "camera_allow_streamer in config.json, or pass --allow-camera-streamer."
     )
 

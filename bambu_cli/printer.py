@@ -8,6 +8,7 @@ import threading
 import time
 from typing import Any
 
+from bambu_cli.constants import PRINTER_MODEL_DIR
 from bambu_cli.context import set_printer_factory
 from bambu_cli.fsutil import _has_command_injection_chars
 from bambu_cli.protocols import ftps as ftps_protocol
@@ -321,7 +322,7 @@ class BambuPrinter:
             logger.error(f"Delete failed: {e}")
             return False
 
-    def list_files(self, remote_dir: str = "/model/", timeout: float | None = None) -> list | None:
+    def list_files(self, remote_dir: str = PRINTER_MODEL_DIR, timeout: float | None = None) -> list | None:
         """List files in a remote directory via FTPS."""
         if _has_command_injection_chars(remote_dir):
             logger.error(f"List files failed: unsafe remote directory {remote_dir!r}")

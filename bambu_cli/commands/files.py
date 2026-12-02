@@ -285,7 +285,7 @@ def cmd_files(args, ctx=None):
     json_mode = bool(_namespace_get(args, "json", False))
     try:
         printer = ctx.printer()
-        files = printer.list_files("/model/")
+        files = printer.list_files(PRINTER_MODEL_DIR)
         if files is None:
             raise Exception("Failed to list files via printer API")
         remote_files = [{"name": _portable_basename(path), "path": path} for path in files]
@@ -351,7 +351,7 @@ def cmd_delete(args, ctx=None):
 
     try:
         printer = ctx.printer()
-        if printer.delete_file(f"/model/{filename}"):
+        if printer.delete_file(f"{PRINTER_MODEL_DIR}{filename}"):
             logger.info(f"🗑️  Deleted {filename} from printer")
             if bool(_namespace_get(args, "json", False)):
                 from bambu_cli.contracts import Delete
