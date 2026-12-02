@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import threading
+import time
 
 from bambu_cli.config import get_command_timeout
 from bambu_cli.errors import BambuError, abort
@@ -15,17 +16,25 @@ from bambu_cli.protocols.mqtt_cmd import (
     decode_report,
     status_is_complete,
 )
-from bambu_cli.report_compat import developer_mode
+from bambu_cli.report_compat import developer_mode, normalize_report
 
 #: Shown when the printer's authorization control blocks the print start.
 #: ``interactive`` reuses it when its pre-print status read says the same thing
 #: before anything is uploaded.
-DEVELOPER_MODE_OFF_MESSAGE = (
-    "The printer refused the print: Developer Mode is off. Bambu's authorization control blocks print starts "
+_DEVELOPER_MODE_OFF_INSTRUCTIONS = (
+    "Developer Mode is off. Bambu's authorization control blocks print starts "
     "from LAN tools until it is on: on the printer's screen, turn on LAN Only Mode in the network (WLAN) "
     "settings, then Developer Mode below it."
 )
+DEVELOPER_MODE_OFF_MESSAGE = f"The printer refused the print: {_DEVELOPER_MODE_OFF_INSTRUCTIONS}"
+#: Same cause, worded for a check that runs before anything is sent.
+DEVELOPER_MODE_OFF_BEFORE_SEND_MESSAGE = f"Not starting the print: {_DEVELOPER_MODE_OFF_INSTRUCTIONS}"
 DEVELOPER_MODE_OFF_CAUSE = "developer_mode_off"
+#: How long to keep waiting for the print-start ack after a report says
+#: Developer Mode is off. A printer that accepted the command can send that
+#: report a few milliseconds before its success ack; one that ignores unsigned
+#: commands sends nothing more.
+DEVELOPER_MODE_ACK_GRACE_S = 2.0
 _DEVELOPER_MODE_TIMEOUT_HINT = (
     " If Developer Mode is off, the printer ignores print starts from LAN tools without answering: "
     "run plate status to check."
@@ -39,23 +48,26 @@ def _printer_error_hex(code: object) -> str | None:
     return f"0x{code & 0xFFFFFFFF:08X}"
 
 
-def abort_developer_mode_off(basename=None):
-    """Fail a print start because Developer Mode is off (exit 4, ``detail.cause``)."""
+def abort_developer_mode_off(basename=None, *, before_send=False):
+    """Fail a print start because Developer Mode is off (exit 4, ``detail.cause``).
+
+    ``before_send=True`` is for a check that ran before anything was sent, so the
+    message does not claim the printer refused anything.
+    """
     from bambu_cli.constants import EXIT_PRINTER_ERROR
     from bambu_cli.utils import record_error_detail
 
-    logger.error(DEVELOPER_MODE_OFF_MESSAGE)
+    message = DEVELOPER_MODE_OFF_BEFORE_SEND_MESSAGE if before_send else DEVELOPER_MODE_OFF_MESSAGE
+    logger.error(message)
     fields: dict = {"printed": False}
     if basename:
         fields["file"] = basename
     detail = {"cause": DEVELOPER_MODE_OFF_CAUSE}
-    record_error_detail(
-        "print", EXIT_PRINTER_ERROR, DEVELOPER_MODE_OFF_MESSAGE, failed_step="print", detail=dict(detail), **fields
-    )
+    record_error_detail("print", EXIT_PRINTER_ERROR, message, failed_step="print", detail=dict(detail), **fields)
     # The exception carries everything: the CLI builds the --json envelope and
     # the job summary from the raised error, not from the recorded detail.
     abort(
-        DEVELOPER_MODE_OFF_MESSAGE,
+        message,
         exit_code=EXIT_PRINTER_ERROR,
         failed_step="print",
         detail=detail,
@@ -166,7 +178,10 @@ def execute_print_command(
 
     print_error = [None]
     reject_reason: list[str | None] = [None]
+    # command_accepted: the printer answered (ack, reject, error) or the
+    # connection failed. wake: that, or a report that says Developer Mode is off.
     command_accepted = threading.Event()
+    wake = threading.Event()
     connect_failed = [False]
     published = [False]
     ack_seen = [False]
@@ -186,6 +201,7 @@ def execute_print_command(
             logger.error(f"Connection failed: rc={rc}")
             connect_failed[0] = True
             command_accepted.set()
+            wake.set()
 
     def on_message(client, userdata, msg):
         try:
@@ -200,14 +216,16 @@ def execute_print_command(
                     developer_on[0] = True
                 elif mode is False and not ack_ok[0]:
                     # Authorization control drops or refuses unsigned print
-                    # starts: stop waiting for an answer that will not come.
+                    # starts, but an accepted one can report this just before
+                    # its ack: the main thread waits a short grace for it.
                     developer_off[0] = True
-                    command_accepted.set()
+                    wake.set()
                 pe = p.get("print_error", 0)
-                stale_snapshot = status_is_complete(p) and not ack_seen[0] and not is_ack
+                stale_snapshot = status_is_complete(normalize_report(p)) and not ack_seen[0] and not is_ack
                 if pe and pe != 0 and not stale_snapshot:
                     print_error[0] = pe
                     command_accepted.set()
+                    wake.set()
                 if is_ack:
                     result = p.get("result")
                     if isinstance(result, str) and result.strip().lower() not in ("", "success"):
@@ -215,6 +233,7 @@ def execute_print_command(
                     elif not pe:
                         ack_ok[0] = True
                     command_accepted.set()
+                    wake.set()
         except Exception as e:
             logger.warning(f"MQTT message handling error: {e}")
 
@@ -227,7 +246,11 @@ def execute_print_command(
     try:
         _connect(printer, client)
         client.loop_start()
-        accepted = command_accepted.wait(print_ack_timeout)
+        started = time.monotonic()
+        accepted = wake.wait(print_ack_timeout)
+        if accepted and developer_off[0] and not command_accepted.is_set():
+            remaining = max(0.0, print_ack_timeout - (time.monotonic() - started))
+            command_accepted.wait(min(DEVELOPER_MODE_ACK_GRACE_S, remaining))
         if not accepted:
             if published[0]:
                 _abort_unconfirmed(
@@ -257,9 +280,6 @@ def execute_print_command(
         logger.error(message)
         record_error_detail("print", EXIT_NETWORK_ERROR, message, failed_step="print", file=basename, printed=False)
         abort("", exit_code=EXIT_NETWORK_ERROR)
-
-    if developer_off[0] and not ack_ok[0]:
-        abort_developer_mode_off(basename)
 
     if reject_reason[0] and "verify failed" in reject_reason[0].lower():
         # "mqtt message verify failed": the printer wants signed commands.
@@ -301,5 +321,9 @@ def execute_print_command(
             printed=False,
         )
         abort("", exit_code=EXIT_PRINTER_ERROR)
-    else:
-        logger.info(f"🖨️  Print started: {basename}")
+
+    if developer_off[0] and not ack_ok[0]:
+        # The report said Developer Mode is off and nothing else answered it.
+        abort_developer_mode_off(basename)
+
+    logger.info(f"🖨️  Print started: {basename}")

@@ -62,15 +62,20 @@ def _active_nozzle_temp(device: Mapping) -> tuple[int, int] | None:
     entries = extruder.get("info")
     if not isinstance(entries, list):
         return None
-    state = _int(extruder.get("state"))
-    # Low 4 bits: how many extruders; the next 4: which one is active.
-    active = (state >> 4) & 0xF if state is not None else 0
     by_id = {
         _int(entry.get("id")): entry
         for entry in entries
         if isinstance(entry, Mapping) and _int(entry.get("id")) is not None
     }
-    entry = by_id.get(active) or by_id.get(0)
+    state = _int(extruder.get("state"))
+    if state is None:
+        # Nothing says which nozzle is active: only a single entry is safe.
+        entry = entries[0] if len(entries) == 1 and isinstance(entries[0], Mapping) else None
+    else:
+        # Low 4 bits: how many extruders; the next 4: which one is active. An
+        # active id that is not listed gives no reading: id 0 may be the idle
+        # nozzle of a dual-nozzle printer.
+        entry = by_id.get((state >> 4) & 0xF)
     return _packed(entry.get("temp")) if entry is not None else None
 
 
@@ -116,7 +121,7 @@ def developer_mode(report: Any) -> bool | None:
     is off); status still works, but print starts and controls are refused or
     silently dropped. ``True``: it accepts them (Developer Mode is on, or the
     firmware predates authorization control). ``None``: the report does not
-    say, as with P1/A1 firmware that sends neither ``fun`` nor ``flag3``.
+    say, as with firmware that sends neither ``fun`` nor ``flag3``.
     ``fun`` wins whenever the printer sends a non-empty one.
     """
     if not isinstance(report, Mapping):

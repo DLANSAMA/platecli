@@ -724,7 +724,7 @@ def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, s
         # Mode is off the print would be refused after the upload, so stop now.
         from bambu_cli.protocols.mqtt_print import abort_developer_mode_off
 
-        abort_developer_mode_off()
+        abort_developer_mode_off(before_send=True)
     if material == state.detected_ams_material and now_slot == slot:
         return None
     was = f"{state.detected_ams_material} in {ams_slot_label(slot)}"

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import threading
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -47,6 +49,11 @@ P1P_PAYLOAD = (
 
 DEVELOPER_MODE_OFF_MESSAGE = (
     "The printer refused the print: Developer Mode is off. Bambu's authorization control blocks print starts "
+    "from LAN tools until it is on: on the printer's screen, turn on LAN Only Mode in the network (WLAN) "
+    "settings, then Developer Mode below it."
+)
+DEVELOPER_MODE_BEFORE_SEND_MESSAGE = (
+    "Not starting the print: Developer Mode is off. Bambu's authorization control blocks print starts "
     "from LAN tools until it is on: on the printer's screen, turn on LAN Only Mode in the network (WLAN) "
     "settings, then Developer Mode below it."
 )
@@ -316,6 +323,12 @@ def test_go_wizard_cannot_start_a_print_on_dual_nozzle(tmp_path):
 # --- Developer Mode at print start --------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _short_developer_mode_grace(monkeypatch):
+    """The wait for an ack after a Developer-Mode-off report is 2 s; keep tests quick."""
+    monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 0.05)
+
+
 class _ScriptedClient:
     """An MQTT client that answers the connect with the reports it is given."""
 
@@ -443,11 +456,130 @@ def test_other_rejects_are_unchanged(monkeypatch):
     assert "Developer Mode" not in str(exc)
 
 
-@pytest.mark.parametrize("order", ["report-first", "ack-first"])
-def test_an_accepted_print_is_not_failed_by_a_developer_mode_report(monkeypatch, order):
+def test_an_ack_before_the_developer_mode_report_is_not_failed(monkeypatch):
     ack = {"print": {"command": "project_file", "result": "success"}}
-    reports = [_full_report(FUN_DEVELOPER_MODE_OFF), ack] if order == "report-first" else [ack, _full_report("3EC1AFFF9CFF")]
-    _start_print(monkeypatch, reports)
+    _start_print(monkeypatch, [ack, _full_report(FUN_DEVELOPER_MODE_OFF)])
+
+
+class _ThreadedClient:
+    """A client whose network thread delivers ``steps``: a report, or a float pause."""
+
+    def __init__(self, steps):
+        self.steps = steps
+        self.published = []
+        self.on_connect = None
+        self.on_message = None
+        self.thread = None
+        self.errors = []
+
+    def connect(self, *args, **kwargs):
+        return 0
+
+    def subscribe(self, topic, *args, **kwargs):
+        pass
+
+    def publish(self, topic, payload, *args, **kwargs):
+        self.published.append((topic, payload))
+
+    def _run(self):
+        try:
+            for step in self.steps:
+                if isinstance(step, float):
+                    threading.Event().wait(step)
+                    continue
+                msg = MagicMock()
+                msg.payload = json.dumps(step).encode()
+                self.on_message(self, None, msg)
+        except BaseException as exc:  # noqa: BLE001 -- surfaced by the test, never lost on the thread
+            self.errors.append(exc)
+
+    def loop_start(self):
+        self.on_connect(self, None, None, 0)
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    # Like paho, stopping the loop does not wait for messages still in flight.
+    def loop_stop(self):
+        pass
+
+    def disconnect(self):
+        pass
+
+    def finish(self):
+        assert self.thread is not None
+        self.thread.join(5)
+        assert not self.thread.is_alive()
+        assert self.errors == []
+
+
+def _threaded_print(monkeypatch, steps, *, command_timeout=30):
+    monkeypatch.setattr(mqtt_mod, "_mqtt_connect", lambda printer, client: None)
+    client = _ThreadedClient(steps)
+    printer = SimpleNamespace(serial="SERIAL01", simulation_mode=False)
+    outcome = None
+    try:
+        mqtt_print.execute_print_command(
+            printer, "{}", "x.3mf", command_timeout=command_timeout, client_factory=lambda p, cid: client
+        )
+    except BambuError as exc:
+        outcome = exc
+    finally:
+        client.finish()
+    return outcome
+
+
+SUCCESS_ACK = {"print": {"command": "project_file", "result": "success"}}
+
+
+def test_a_success_ack_just_after_the_developer_mode_report_is_accepted(monkeypatch):
+    # The ack comes 0.1 s after the report, inside the grace: the print started.
+    monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 2.0)
+    outcome = _threaded_print(monkeypatch, [_full_report(FUN_DEVELOPER_MODE_OFF), 0.1, SUCCESS_ACK])
+    assert outcome is None
+
+
+def test_a_developer_mode_report_with_no_ack_fails_after_the_grace(monkeypatch):
+    monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 0.15)
+    started = time.monotonic()
+    outcome = _threaded_print(monkeypatch, [_full_report(FUN_DEVELOPER_MODE_OFF)])
+    elapsed = time.monotonic() - started
+    assert outcome is not None and outcome.detail == {"cause": "developer_mode_off"}
+    assert str(outcome) == DEVELOPER_MODE_OFF_MESSAGE
+    assert 0.1 <= elapsed < 5  # it waited for the grace but not for the 35 s ack timeout
+
+
+def test_a_verify_failed_reject_after_the_developer_mode_report_is_developer_mode_off(monkeypatch):
+    monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 2.0)
+    reject = {"print": {"command": "project_file", "result": "failed", "reason": "mqtt message verify failed"}}
+    outcome = _threaded_print(monkeypatch, [_full_report(FUN_DEVELOPER_MODE_OFF), 0.05, reject])
+    assert outcome is not None and outcome.detail == {"cause": "developer_mode_off"}
+
+
+def test_another_reject_after_the_developer_mode_report_is_reported_as_a_reject(monkeypatch, caplog):
+    monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 2.0)
+    reject = {"print": {"command": "project_file", "result": "failed", "reason": "file not found"}}
+    outcome = _threaded_print(monkeypatch, [_full_report(FUN_DEVELOPER_MODE_OFF), 0.05, reject])
+    assert outcome is not None and outcome.detail == {} and outcome.exit_code == EXIT_PRINTER_ERROR
+    assert "rejected print of x.3mf: file not found" in caplog.text
+    assert "Developer Mode" not in caplog.text
+
+
+def test_a_print_error_after_the_developer_mode_report_is_reported_as_one(monkeypatch, caplog):
+    monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 2.0)
+    error = {"print": {"command": "project_file", "print_error": 1234}}
+    outcome = _threaded_print(monkeypatch, [_full_report(FUN_DEVELOPER_MODE_OFF), 0.05, error])
+    assert outcome is not None and outcome.detail == {} and outcome.exit_code == EXIT_PRINTER_ERROR
+    assert "Print failed with error code 1234" in caplog.text
+    assert "Developer Mode" not in caplog.text
+
+
+def test_the_grace_never_outlasts_the_command_timeout(monkeypatch):
+    monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 30.0)
+    started = time.monotonic()
+    # The report is delivered before the wait starts; the ack timeout is 0 s.
+    outcome = _failed_print(monkeypatch, [_full_report(FUN_DEVELOPER_MODE_OFF)], command_timeout=-5)
+    assert time.monotonic() - started < 5
+    assert outcome.detail == {"cause": "developer_mode_off"}
 
 
 def test_ack_timeout_hints_at_developer_mode(monkeypatch):
@@ -466,7 +598,7 @@ def test_ack_timeout_has_no_hint_when_developer_mode_was_seen_on(monkeypatch):
 
 
 def test_ack_timeout_with_no_developer_mode_information_keeps_the_hint(monkeypatch):
-    # P1/A1 firmware sends neither `fun` nor `flag3`: Developer Mode is unknown, not on.
+    # Firmware that sends neither `fun` nor `flag3`: Developer Mode is unknown, not on.
     delta = {"print": {"command": "push_status", "gcode_state": "IDLE"}}
     exc = _failed_print(monkeypatch, [delta], command_timeout=-5)
     assert str(exc).endswith(DEVELOPER_MODE_TIMEOUT_HINT)
@@ -491,7 +623,8 @@ def test_ams_reread_refuses_when_the_snapshot_says_developer_mode_is_off():
 
     with pytest.raises(BambuError) as caught:
         core.ams_change_problem(detector, argparse.Namespace(), _fed_state())
-    assert str(caught.value) == DEVELOPER_MODE_OFF_MESSAGE
+    assert str(caught.value) == DEVELOPER_MODE_BEFORE_SEND_MESSAGE
+    assert "refused" not in str(caught.value)
     assert caught.value.exit_code == EXIT_PRINTER_ERROR
     assert caught.value.failed_step == "print"
     assert caught.value.detail == {"cause": "developer_mode_off"}
@@ -538,6 +671,41 @@ def test_go_wizard_stops_before_the_job_when_developer_mode_is_off(tmp_path):
     state.printable_path = str(make_ready_file(tmp_path, "sliced.3mf"))
     with pytest.raises(BambuError) as caught:
         session._run_print(argparse.Namespace(json=False, cmd="go"), deps, state, confirm=True)
-    assert str(caught.value) == DEVELOPER_MODE_OFF_MESSAGE
+    assert str(caught.value) == DEVELOPER_MODE_BEFORE_SEND_MESSAGE
     assert jobs == []
 
+
+def test_go_wizard_keeps_the_sliced_file_when_developer_mode_is_off(tmp_path, monkeypatch):
+    from bambu_cli.interactive import core
+    from bambu_cli.interactive import session
+
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    sliced = workdir / "sliced.gcode.3mf"
+    sliced.write_text("sliced")
+
+    def detector(args, on_active_slot=None):
+        on_active_slot.see_report({"fun": FUN_DEVELOPER_MODE_OFF})
+        on_active_slot(2)
+        return "PLA"
+
+    prompts = MagicMock()
+    steps = core.GoSteps(job=lambda ns: None, ams_material=detector)
+    deps = SimpleNamespace(get_steps=lambda: steps, get_prompts=lambda: prompts)
+    state = _fed_state()
+    state.workdir = str(workdir)
+    state.printable_path = str(sliced)
+    state.sliced = True
+    try:
+        with pytest.raises(BambuError) as caught:
+            session._run_print(argparse.Namespace(json=False, cmd="go"), deps, state, confirm=True)
+    finally:
+        core.cleanup_workdir(state)
+    assert str(caught.value) == DEVELOPER_MODE_BEFORE_SEND_MESSAGE
+    assert state.kept_path and (tmp_path / "cwd" / "sliced.gcode.3mf").read_text() == "sliced"
+    assert core.os.path.exists(state.kept_path)
+    printed = [call.args[0] for call in prompts.print.call_args_list]
+    assert len(printed) == 1 and "Sliced file kept at" in printed[0]

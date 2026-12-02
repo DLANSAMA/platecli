@@ -472,6 +472,31 @@ async def test_start_print_is_refused_when_the_ams_changed(tmp_path, second, exp
     assert "not started" in status
 
 
+async def test_start_print_is_refused_before_sending_when_developer_mode_is_off(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    job = Recorder()
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
+
+    def detector(args, on_active_slot=None):
+        on_active_slot.see_report({"fun": "3EC1AFFF9CFF"})
+        on_active_slot(2)
+        return "PETG"
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=detector))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal, "#confirm-print")
+        status = _text(modal.query_one("#confirm-status", Static))
+        await _press_button(pilot, modal, "#confirm-cancel")
+
+    assert job.calls == []
+    assert "Not starting the print: Developer Mode is off." in status
+    assert "refused" not in status
+
+
 async def test_start_print_goes_ahead_when_the_ams_is_unchanged(tmp_path):
     _install_ready_settings(tmp_path)
     stl = _make_stl(tmp_path)

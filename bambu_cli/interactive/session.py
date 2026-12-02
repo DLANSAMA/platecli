@@ -290,7 +290,15 @@ def _kept_note(state: WizardState) -> str:
 def _run_print(args: argparse.Namespace, deps: GoDeps, state: WizardState, *, confirm: bool) -> None:
     """Drive cmd_job on the sliced/printer-ready file (upload, optionally print)."""
     if confirm:
-        problem = _ams_change_problem(deps.get_steps().get_ams_material(), args, state)
+        try:
+            problem = _ams_change_problem(deps.get_steps().get_ams_material(), args, state)
+        except BambuError:
+            # Developer Mode is off (already logged): nothing was sent, so keep the slice just
+            # as a declined or failed job does (cleanup would delete it).
+            note = _kept_note(state).strip()
+            if note:
+                deps.get_prompts().print(note)
+            raise
         if problem is not None:
             deps.get_prompts().print(f"{problem} {_kept_note(state)}".strip())
             abort(problem, exit_code=EXIT_PRINTER_ERROR, failed_step="ams", logged=True)

@@ -245,7 +245,7 @@ class Status(Contract):
             "Whether the printer accepts plate's unsigned LAN commands. false: Developer Mode is off, so "
             "status works but print starts and controls are refused or dropped. true: it accepts them "
             "(Developer Mode is on, or the firmware predates authorization control). null: the printer's "
-            "report does not say (P1/A1 firmware)."
+            "report does not say (the firmware did not report it)."
         ),
     )
 
@@ -600,7 +600,7 @@ class Doctor(Contract):
         description=(
             "Whether the printer accepts plate's unsigned LAN commands, read from its MQTT report. false: "
             "Developer Mode is off (print starts and controls are refused or dropped; doctor still exits 0). "
-            "null: the report does not say (P1/A1 firmware)."
+            "null: the report does not say (the firmware did not report it)."
         ),
     )
     reported_model: str | None = spec(

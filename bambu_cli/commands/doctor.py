@@ -198,7 +198,7 @@ def cmd_doctor(args, ctx=None):
         elif dev_mode:
             logger.info("   ✅ Printer accepts LAN commands from plate (Developer Mode is on, or not required).")
         elif verbose:
-            logger.info("      Developer Mode: could not tell (P1/A1 firmware does not report it).")
+            logger.info("      Developer Mode: could not tell (the firmware did not report it).")
     else:
         dev_mode = None
         message = f"MQTT connection failed. Ensure printer at {shown_ip()} is on and access code is correct."
