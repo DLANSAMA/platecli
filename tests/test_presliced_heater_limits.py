@@ -65,7 +65,20 @@ BAMBU_LIKE = (
 
 @pytest.mark.parametrize(
     "line",
-    ["M104 S400", "M109 S2200 ; typo", "M140 S200", "M190 T0 S900", "  m104 s351", "N12 M104 S999", "M104 S2e3"],
+    [
+        "M104 S400",
+        "M109 S2200 ; typo",
+        "M140 S200",
+        "M190 T0 S900",
+        "  m104 s351",
+        "N12 M104 S999",
+        "M104 S2e3",
+        "M191 S90",
+        "M141 S70 ; chamber",
+        "m191 r70",
+        "M104 B400",
+        "M109 T0 B999",
+    ],
 )
 def test_a_hot_plate_in_a_3mf_is_refused_before_upload(tmp_path, line):
     path = _three_mf(tmp_path / "model.gcode.3mf", {"Metadata/plate_1.gcode": BAMBU_LIKE + line + "\n"})
@@ -74,6 +87,46 @@ def test_a_hot_plate_in_a_3mf_is_refused_before_upload(tmp_path, line):
         _upload(path, printer)
     assert excinfo.value.exit_code == EXIT_FILE_ERROR
     assert "Metadata/plate_1.gcode line 12" in str(excinfo.value)
+    assert printer.uploads == []
+
+
+def test_a_plain_gcode_file_with_a_hot_chamber_is_refused(tmp_path):
+    path = tmp_path / "hot.gcode"
+    path.write_text("G28\nM141 S40\nM191 S90\n")
+    assert file_heater_problem(path) == "hot.gcode line 3: Chamber temperature 90 °C is above the 65 °C limit."
+
+
+def test_chamber_and_autotemp_lines_within_limits_pass(tmp_path):
+    path = tmp_path / "ok.gcode"
+    path.write_text("M141 S65 ; chamber\nM191 S60\nM104 S220 B250\nM109 S220 B350 ; autotemp\n")
+    assert file_heater_problem(path) is None
+
+
+def test_file_scan_ignores_comment_text_as_before(tmp_path):
+    """The file path strips ';' comments: prose or numbers there never refuse a print."""
+    path = tmp_path / "comments.gcode"
+    path.write_text("M104 S220 ; S999\nM141 S40 ; M191 S99\nM104 S200 ; Set nozzle B9999\n")
+    assert file_heater_problem(path) is None
+
+
+def test_peak_targets_show_nozzle_and_bed_only(tmp_path):
+    from bambu_cli.gcode_limits import peak_heater_targets
+
+    path = tmp_path / "peaks.gcode"
+    path.write_text("M141 S60\nM191 S60\nM140 S55\nM104 S210\nM104 S230 B250\n")
+    assert peak_heater_targets(path) == {"bed": 55.0, "nozzle": 250.0}
+    chamber_only = tmp_path / "chamber.gcode"
+    chamber_only.write_text("M141 S60\n")
+    assert peak_heater_targets(chamber_only) == {}
+
+
+def test_a_hot_chamber_in_a_3mf_is_refused_before_upload(tmp_path):
+    path = _three_mf(tmp_path / "model.gcode.3mf", {"Metadata/plate_1.gcode": BAMBU_LIKE + "M191 S90\n"})
+    printer = _Printer()
+    with pytest.raises(BambuError) as excinfo:
+        _upload(path, printer)
+    assert "Metadata/plate_1.gcode line 12" in str(excinfo.value)
+    assert "Chamber temperature 90" in str(excinfo.value)
     assert printer.uploads == []
 
 

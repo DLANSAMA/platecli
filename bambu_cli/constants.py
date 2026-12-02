@@ -100,6 +100,10 @@ MIN_NOZZLE_TEMP_C = 0
 MAX_NOZZLE_TEMP_C = 350
 MIN_BED_TEMP_C = 0
 MAX_BED_TEMP_C = 150
+# Chamber: the highest any Bambu printer heats its chamber to (H2 series and X2D 65 °C,
+# X1E 60 °C, per Bambuddy's model table). The firmware clamps printers with lower
+# ceilings, as with the global nozzle/bed ceilings above.
+MAX_CHAMBER_TEMP_C = 65
 MAX_AMS_SLOT_INDEX = 15
 
 # File-type tables
