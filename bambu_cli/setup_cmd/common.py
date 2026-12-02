@@ -38,7 +38,7 @@ def _normalize_model(model, default=None):
     if resolved is None:
         raise ValueError(
             f"Unknown printer model '{str(raw).strip()}'. Supported models: {supported_models_text()} "
-            '("A1 mini" and "X1 Carbon" are accepted too).'
+            '("A1 mini", "X1 Carbon" and "H2D Pro" are accepted too).'
         )
     return resolved
 

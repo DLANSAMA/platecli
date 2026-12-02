@@ -153,7 +153,7 @@ def _prompt_printer_model(args, detected_model):
         logger.info(f"Printer model detected: {detected_model}")
     default_hint = f" [default: {detected_model}]" if detected_model else ""
     for _attempt in range(3):
-        answer = _prompt_text(f"Printer model (P1P/P1S/X1C/X1E/X1/A1/A1M){default_hint}: ", args)
+        answer = _prompt_text(f"Printer model ({'/'.join(MODEL_MAPPING)}){default_hint}: ", args)
         try:
             return _normalize_model(answer, detected_model)
         except ValueError as exc:

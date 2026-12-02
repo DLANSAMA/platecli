@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 
+from bambu_cli import printer_models as _printer_models
 from bambu_cli.errors import BambuError, abort
 from bambu_cli.logging_utils import logger
 
@@ -343,7 +344,6 @@ _DEFAULT_PROFILES = _default_profiles_path()
 DEFAULT_PRINTER_IP = "0.0.0.0"
 DEFAULT_SERIAL = "UNKNOWN"
 DEFAULT_MQTT_PORT = 8883
-DEFAULT_PRINTER_MODEL = "P1P"
 DEFAULT_NOZZLE_SIZE = "0.4"
 DEFAULT_CAMERA_IMAGE = "bambu_p1_streamer"
 DEFAULT_CAMERA_CONTAINER_NAME = "bambu_camera"
@@ -354,22 +354,9 @@ DEFAULT_CAMERA_CONTAINER_NAME = "bambu_camera"
 DEFAULT_CAMERA_PORT = "127.0.0.1:1985:1984"
 
 
+# Derived from the one table of printers so a model is added in one place.
 MODEL_MAPPING = {
-    "P1P": {"token": "P1P", "full_name": "Bambu Lab P1P"},
-    "P1S": {"token": "P1S", "full_name": "Bambu Lab P1S"},
-    "X1C": {"token": "X1C", "full_name": "Bambu Lab X1 Carbon"},
-    "X1": {"token": "X1", "full_name": "Bambu Lab X1"},
-    "X1E": {"token": "X1E", "full_name": "Bambu Lab X1E"},
-    "A1": {"token": "A1", "full_name": "Bambu Lab A1"},
-    "A1M": {"token": "A1M", "full_name": "Bambu Lab A1 mini"},
-}
-
-# Product names people actually type, keyed by their squashed form (upper case,
-# no spaces/hyphens/underscores, "BAMBULAB" prefix dropped). "A1 mini" is the
-# printer's own name and used to fall through to the P1P profile.
-_MODEL_ALIASES = {
-    "A1MINI": "A1M",
-    "X1CARBON": "X1C",
+    key: {"token": model.token, "full_name": model.full_name} for key, model in _printer_models.PRINTER_MODELS.items()
 }
 
 
@@ -380,19 +367,13 @@ def resolve_printer_model(raw):
     one returns ``None``, and callers refuse to slice rather than pick a
     profile for a different printer.
     """
-    if not isinstance(raw, str):
-        return None
-    squashed = "".join(ch for ch in raw.upper() if ch not in " -_")
-    if squashed.startswith("BAMBULAB"):
-        squashed = squashed[len("BAMBULAB") :]
-    if squashed in MODEL_MAPPING:
-        return squashed
-    return _MODEL_ALIASES.get(squashed)
+    model = _printer_models.resolve_model(raw)
+    return model.key if model else None
 
 
 def supported_models_text():
     """``"P1P, P1S, ..."`` for error messages."""
-    return ", ".join(MODEL_MAPPING)
+    return _printer_models.supported_models_text()
 
 
 def apply_config(cfg):

@@ -20,6 +20,7 @@ import argparse
 import sys
 
 from bambu_cli.constants import DEFAULT_MAX_DOWNLOAD_MB, DEFAULT_ORIENT_MODE, EXIT_COMMAND_ERROR
+from bambu_cli.printer_models import supported_models_text
 from bambu_cli.utils import emit_json
 
 
@@ -635,7 +636,7 @@ def build_parser():
         "--access-code-file",
         help="Existing access-code file, or destination when paired with --access-code/--access-code-env",
     )
-    p_setup.add_argument("--model", help="Printer model: P1P, P1S, X1C, X1, X1E, A1, A1M")
+    p_setup.add_argument("--model", help=f"Printer model: {supported_models_text()}")
     p_setup.add_argument("--nozzle", help="Nozzle size: 0.2, 0.4, 0.6, 0.8")
     p_setup.add_argument("--orca-slicer", help="Path to OrcaSlicer executable")
     p_setup.add_argument("--profiles-dir", help="Path to OrcaSlicer BBL profiles directory")

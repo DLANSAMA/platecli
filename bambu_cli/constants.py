@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from bambu_cli.printer_models import PRINTER_MODELS
+
 
 def _version_from_pyproject() -> str | None:
     """Read project.version from the source-tree pyproject.toml, if present."""
@@ -175,8 +177,9 @@ PRINTER_CONFIG_COMMANDS = {
 LOCAL_COMMANDS = {"slice", "orient", "preview", "download", "preflight", "setup", "config", "go", "tui"}
 PRINTER_NETWORK_COMMANDS = PRINTER_CONFIG_COMMANDS - LOCAL_COMMANDS
 
-# Printer families whose camera is captured with the direct port-6000 TLS grab
-# rather than the BambuP1Streamer RTSP container (X1-series fall back to Docker).
-# Lives here rather than in a command module so both `doctor` and `preflight`
-# can read it without an upward import.
-DIRECT_CAMERA_MODELS = ("P1P", "P1S", "A1", "A1M")
+# Printer models whose camera is captured with the direct port-6000 TLS grab
+# rather than the BambuP1Streamer RTSP container (the RTSP-camera models fall
+# back to Docker). Derived from the printer table. Lives here rather than in a
+# command module so both `doctor` and `preflight` can read it without an upward
+# import.
+DIRECT_CAMERA_MODELS = tuple(key for key, model in PRINTER_MODELS.items() if model.direct_camera)

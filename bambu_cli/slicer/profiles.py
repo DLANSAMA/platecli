@@ -41,6 +41,24 @@ def _profiles_dir_diagnostic(profiles_dir):
     return None, detected
 
 
+def min_orca_hint(printer_model: str) -> str:
+    """`` The <name> needs OrcaSlicer <x> or newer; ...`` for a model with ``min_orca``, else ``""``.
+
+    Appended to the missing-machine-profile errors: an OrcaSlicer older than the
+    printer simply has no profiles for it, and the bare "missing profile" does
+    not say so.
+    """
+    from bambu_cli.printer_models import get_model
+
+    model = get_model(printer_model)
+    if model is None or not model.min_orca:
+        return ""
+    return (
+        f" The {model.short_name} needs OrcaSlicer {model.min_orca} or newer; "
+        "older OrcaSlicer releases have no profiles for it."
+    )
+
+
 def _slicer_executable_problem(path: str | None) -> str | None:
     """Return a human-readable OrcaSlicer path problem, or None when usable."""
     from bambu_cli.config import detect_orca_slicer, orca_install_hint
@@ -85,6 +103,32 @@ def _process_profile_compatible(path: str, compatible_printer: str | None) -> bo
     if not isinstance(compatible, list):
         return False
     return compatible_printer in compatible
+
+
+def quality_map_for(model_code: str) -> dict[str, str]:
+    """The preset each ``--quality`` word names for the printer whose preset token is ``model_code``.
+
+    These are the names the P1/X1/A1 line uses. The 2025 printers name some
+    presets differently (0.12 is "High Quality", there is no 0.28 mm "Extra
+    Draft"); when the named file is not there, ``_discover_process_profile``
+    finds the preset of that height the model does have.
+    """
+    return {
+        "draft": f"0.28mm Extra Draft @BBL {model_code}",
+        "standard": f"0.20mm Standard @BBL {model_code}",
+        "high": f"0.12mm Fine @BBL {model_code}",
+        "0.28": f"0.28mm Extra Draft @BBL {model_code}",
+        "0.20": f"0.20mm Standard @BBL {model_code}",
+        "0.12": f"0.12mm Fine @BBL {model_code}",
+        "0.16": f"0.16mm Optimal @BBL {model_code}",
+        "0.24": f"0.24mm Draft @BBL {model_code}",
+    }
+
+
+# Quality words to prefer after the requested one when a height has no preset of
+# the requested name. The 2025 printers call their 0.16 mm presets "Standard",
+# "Balanced Quality" or "High Quality" where older ones say "Optimal".
+_EXTRA_QUALITY_WORDS = {"0.16": ("Standard", "Balanced Quality", "High Quality")}
 
 
 def _discover_process_profile(
@@ -137,19 +181,35 @@ def _discover_process_profile(
             compatible_printer and _process_profile_compatible(os.path.join(proc_dir, name), compatible_printer)
         )
 
-    def choose(prefix: str, word: str | None) -> str | None:
+    def choose(prefix: str, words: tuple[str, ...]) -> str | None:
         matches = [f for f in files if f.startswith(prefix) and usable(f)]
         if not matches:
             return None
-        return min(matches, key=lambda f: (not (word and f" {word} @BBL " in f), not owns(f), f))
 
-    process_file = choose(layer_height, quality_word)
-    if process_file:
-        logger.debug(f"Profile auto-discovered: {process_file}")
-        return os.path.join(proc_dir, process_file)
+        def word_rank(name: str) -> int:
+            for rank, word in enumerate(words):
+                if f" {word} @BBL " in name:
+                    return rank
+            return len(words)
+
+        return min(matches, key=lambda f: (word_rank(f), not owns(f), f))
+
+    # What to try, in order. The requested quality's own height comes first.
+    # "draft" then also tries 0.24 mm: the 2025 printers have no 0.28 mm
+    # "Extra Draft", so their coarsest preset is "0.24mm Standard". Asking for
+    # draft there is a normal request, not a missing profile, so no warning.
+    wanted_words = (quality_word,) if quality_word else ()
+    attempts = [(layer_height, wanted_words + _EXTRA_QUALITY_WORDS.get(layer_height[:4], ()))]
+    if quality_arg == "draft":
+        attempts.append(("0.24mm", ("Standard",)))
+    for prefix, words in attempts:
+        process_file = choose(prefix, words)
+        if process_file:
+            logger.debug(f"Profile auto-discovered: {process_file}")
+            return os.path.join(proc_dir, process_file)
     if not fallback:
         return None
-    process_file = choose("0.20mm", "Standard")
+    process_file = choose("0.20mm", ("Standard",))
     if process_file:
         logger.warning(f"⚠️  Requested quality not found, using: {process_file}")
         return os.path.join(proc_dir, process_file)

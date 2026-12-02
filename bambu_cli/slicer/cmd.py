@@ -19,6 +19,7 @@ from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
+from bambu_cli.printer_models import get_model
 from bambu_cli.slicer.options import (
     _directory_input_message,
     _is_directory_input,
@@ -39,6 +40,8 @@ from bambu_cli.slicer.profiles import (
     _profiles_dir_diagnostic,
     _slicer_executable_problem,
     machine_profile_path,
+    min_orca_hint,
+    quality_map_for,
 )
 from bambu_cli.slicer.step_convert import _convert_step_to_stl
 from bambu_cli.utils import _ensure_output_dir, emit_json_error
@@ -187,21 +190,6 @@ def cmd_slice(
     work_dir = None
 
     try:
-        # Auto-convert STEP → STL (OrcaSlicer CLI doesn't support STEP)
-        if filepath.lower().endswith((".step", ".stp")):
-            new_filepath, success = _convert_step_to_stl(filepath)
-            if not success:
-                emit_json_error(
-                    args,
-                    "slice",
-                    EXIT_COMMAND_ERROR,
-                    "STEP/STP conversion failed.",
-                    failed_step="convert",
-                    file=filepath,
-                )
-            filepath = new_filepath
-            step_converted = True
-
         model_info = MODEL_MAPPING.get(settings.printer_model)
         if model_info is None:
             # Never slice for a guessed printer: G-code built for another
@@ -217,19 +205,40 @@ def cmd_slice(
                 file=filepath,
                 model=settings.printer_model,
             )
+        printer = get_model(settings.printer_model)
+        if printer is not None and printer.dual_nozzle:
+            # platecli builds single-nozzle jobs only; refuse before any work.
+            emit_json_error(
+                args,
+                "slice",
+                EXIT_CONFIG_ERROR,
+                f"platecli can't slice for the {printer.short_name} yet: it is a dual-nozzle printer and "
+                "platecli only builds single-nozzle jobs. Slice it in Bambu Studio or OrcaSlicer; "
+                "plate status, plate upload and plate snapshot still work.",
+                failed_step="config",
+                file=filepath,
+                model=settings.printer_model,
+            )
+
+        # Auto-convert STEP → STL (OrcaSlicer CLI doesn't support STEP)
+        if filepath.lower().endswith((".step", ".stp")):
+            new_filepath, success = _convert_step_to_stl(filepath)
+            if not success:
+                emit_json_error(
+                    args,
+                    "slice",
+                    EXIT_COMMAND_ERROR,
+                    "STEP/STP conversion failed.",
+                    failed_step="convert",
+                    file=filepath,
+                )
+            filepath = new_filepath
+            step_converted = True
+
         model_code = model_info["token"]
         full_model_name = model_info["full_name"]
 
-        quality_map = {
-            "draft": f"0.28mm Extra Draft @BBL {model_code}",
-            "standard": f"0.20mm Standard @BBL {model_code}",
-            "high": f"0.12mm Fine @BBL {model_code}",
-            "0.28": f"0.28mm Extra Draft @BBL {model_code}",
-            "0.20": f"0.20mm Standard @BBL {model_code}",
-            "0.12": f"0.12mm Fine @BBL {model_code}",
-            "0.16": f"0.16mm Optimal @BBL {model_code}",
-            "0.24": f"0.24mm Draft @BBL {model_code}",
-        }
+        quality_map = quality_map_for(model_code)
         # --quality is free-form (no argparse choices). An unrecognized value
         # silently falls back to 0.20mm Standard — warn loudly on stderr (human
         # chrome, not stdout data) so the user is not slicing at a different layer
@@ -334,7 +343,7 @@ def cmd_slice(
                 f"{_path_for_message(machine)}"
                 + (f" (unpacked from {_path_for_message(packed_cache)})" if packed_cache else "")
                 + '. Check "model" and "nozzle" in config.json, or point '
-                "profiles_dir at an OrcaSlicer install that has this printer.",
+                "profiles_dir at an OrcaSlicer install that has this printer." + min_orca_hint(settings.printer_model),
                 failed_step="profiles",
                 file=filepath,
                 profile="machine",
@@ -382,8 +391,8 @@ def cmd_slice(
                 )
             assert discovered_process is not None  # for type checkers; emit_json_error is NoReturn above
             process = discovered_process
-            if numeric_quality:
-                layer = os.path.basename(process)[: -len(".json")]
+            # Name the preset that is actually sliced with: the summary reads its layer height.
+            layer = os.path.basename(process)[: -len(".json")]
 
         if not filament:
             if has_filament_profiles:
