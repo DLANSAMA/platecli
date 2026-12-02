@@ -301,6 +301,11 @@ def read_loaded_ams_material(args: argparse.Namespace, on_active_slot=None) -> s
         data = ctx.printer().status()
         if not data:
             return None
+        # Hand the snapshot's Developer Mode state to a caller that asked for
+        # it (the pre-print re-read), so no second status request is needed.
+        see_report = getattr(on_active_slot, "see_report", None)
+        if see_report is not None:
+            see_report(data)
         ams = parse_ams(data)
         if not ams:
             return None
@@ -359,6 +364,35 @@ def match_material_preset(loaded_type: str | None) -> str | None:
     return None
 
 
+class _DetectionProbe:
+    """What one AMS detector run reported: the active slot and Developer Mode.
+
+    Passed to detectors as their ``on_active_slot`` callback; the real detector
+    also calls ``see_report`` with the status snapshot it already read.
+    """
+
+    def __init__(self) -> None:
+        self.slot: int | None = None
+        self.developer_mode: bool | None = None
+
+    def __call__(self, slot: int) -> None:
+        self.slot = slot
+
+    def see_report(self, report: Any) -> None:
+        from bambu_cli.report_compat import developer_mode
+
+        self.developer_mode = developer_mode(report)
+
+
+def _run_detector(detector: Callable[..., Any], args: argparse.Namespace) -> tuple[str | None, _DetectionProbe]:
+    probe = _DetectionProbe()
+    try:
+        detected = detector(args, probe)
+    except TypeError:
+        detected = detector(args)
+    return (detected if detected in MATERIAL_CHOICES else None), probe
+
+
 def detect_ams_material(detector: Callable[..., Any], args: argparse.Namespace) -> tuple[str | None, int | None]:
     """Run an AMS detector and return ``(material, active_slot)``.
 
@@ -368,19 +402,8 @@ def detect_ams_material(detector: Callable[..., Any], args: argparse.Namespace) 
     capture the active AMS slot for the ams_mapping; injected test seams take
     only ``args``, so fall back to the single-arg call for them.
     """
-    slot_holder: dict[str, int] = {}
-
-    def _record_slot(slot: int) -> None:
-        slot_holder["slot"] = slot
-
-    try:
-        detected = detector(args, _record_slot)
-    except TypeError:
-        detected = detector(args)
-
-    material = detected if detected in MATERIAL_CHOICES else None
-    slot = slot_holder.get("slot") if material is not None else None
-    return material, slot
+    material, probe = _run_detector(detector, args)
+    return material, (probe.slot if material is not None else None)
 
 
 # ---------------------------------------------------------------------------
@@ -689,11 +712,19 @@ def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, s
     minutes. A spool swapped or reloaded in between would otherwise be fed at
     the temperatures sliced for the old filament. A read that fails cannot
     confirm the slot, so it also stops the print (upload only still works).
+    Raises when that same status read shows Developer Mode is off.
     """
     slot = ams_feed_slot(state)
     if slot is None:
         return None
-    material, now_slot = detect_ams_material(detector, args)
+    material, probe = _run_detector(detector, args)
+    now_slot = probe.slot if material is not None else None
+    if probe.developer_mode is False:
+        # The re-read already holds the printer's status: if it says Developer
+        # Mode is off the print would be refused after the upload, so stop now.
+        from bambu_cli.protocols.mqtt_print import abort_developer_mode_off
+
+        abort_developer_mode_off()
     if material == state.detected_ams_material and now_slot == slot:
         return None
     was = f"{state.detected_ams_material} in {ams_slot_label(slot)}"

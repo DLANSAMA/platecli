@@ -94,6 +94,11 @@ SLICE_INFO_MAX_READ_BYTES = 65536  # 64 KB limit for .3mf slice_info.config
 BAMBU_ERROR_FILE_NOT_FOUND = 83935248  # 0x0500C010
 BAMBU_ERROR_FILE_NOT_FOUND_HEX = "0x0500C010"
 
+#: Where the printer keeps uploaded print files, as an FTPS path. The upload
+#: builds its remote path from this and the print-start URL points at the same
+#: directory, so the two cannot disagree.
+PRINTER_MODEL_DIR = "/model/"
+
 # Physical safety bounds for slice / print options (Bambu-class FDM printers).
 # Nozzle: ambient through high-temp engineering filaments (~300 °C); reject absurd values.
 # Bed: Bambu heated beds top out near 120 °C; allow headroom to 150.
