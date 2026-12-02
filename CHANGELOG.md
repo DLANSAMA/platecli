@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
 ### Agent safety
 
 - **`job`/`send` now report a `plan_fingerprint` and can enforce it.** Every `job`/`send`
@@ -1240,7 +1242,8 @@ Initial development version: LAN-mode printer control (MQTT/FTPS), one-shot `job
 ### Removed
 - `requirements.txt`, which duplicated the `dependencies` already declared in `pyproject.toml`. Install with `uv pip install -e .` (or `pip install platecli`) instead.
 
-[Unreleased]: https://github.com/DLANSAMA/platecli/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/DLANSAMA/platecli/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/DLANSAMA/platecli/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/DLANSAMA/platecli/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/DLANSAMA/platecli/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/DLANSAMA/platecli/compare/v0.4.0...v0.5.0
