@@ -9,7 +9,7 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/platecli)](https://pypi.org/project/platecli/)
 [![Downloads](https://static.pepy.tech/badge/platecli)](https://pepy.tech/projects/platecli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Tests](https://img.shields.io/badge/tests-2947%20passing-brightgreen)](#quality)
+[![Tests](https://img.shields.io/badge/tests-3201%20passing-brightgreen)](#quality)
 [![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen)](#quality)
 
 [Install](#install) · [Print something](#print-something) · [Try it without a printer](#try-it-in-30-seconds) · [User guide](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md) · [Troubleshooting](https://github.com/DLANSAMA/platecli/blob/main/docs/troubleshooting.md) · [For scripts and agents](#scripts-and-agents)
@@ -36,7 +36,7 @@ model URL or file  →  download  →  orient & slice (OrcaSlicer)  →  upload 
 - **Scripts and AI agents** — `--json` output against [published JSON Schemas](https://github.com/DLANSAMA/platecli/tree/main/docs/schemas/), plus a `--sim` fake printer for building a pipeline with no hardware.
 - **Anyone on a locked-down network** — nothing leaves your LAN; no account, no daemon.
 
-**Supported printers:** any Bambu Lab printer with LAN mode — P1P, P1S, X1C, X1E, A1, A1 Mini. Hardware-tested on the **P1 series (P1P/P1S)**; the others speak the same LAN protocols and are expected to work, but are unverified on real hardware, so please [open an issue](https://github.com/DLANSAMA/platecli/issues) with what you hit. `plate snapshot` reads P1/A1-class cameras directly; X1-series cameras need an opt-in local Docker streamer (see the [user guide](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md)).
+**Supported printers:** `plate` slices and prints for the P1P, P1S, X1, X1C, X1E, A1, A1 mini, P2S, H2S and A2L. For the dual-nozzle printers (H2D, H2D Pro, H2C and X2D) it only monitors and uploads: `status`, `doctor`, `upload` and `snapshot` work, but slicing and starting a print are refused, because dual-nozzle jobs need a per-nozzle AMS mapping that `plate` does not build yet. Only the **P1P and P1S** have run `plate`; every other model is set up from OrcaSlicer's profiles and from open-source clients, not from hardware, so please [open an issue](https://github.com/DLANSAMA/platecli/issues) with what you hit. The 2025 printers (P2S, H2S, A2L, H2D, H2D Pro, H2C, X2D) need **OrcaSlicer 2.5 or newer**. `plate snapshot` reads the P1, A1 and A2L cameras directly; the X1, P2S, H2 and X2D cameras need an opt-in local Docker streamer (see the [user guide](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md)).
 
 ## Install
 
@@ -63,12 +63,13 @@ pip install platecli
 
 ## Print something
 
-Four steps, no flags to learn:
+Five steps, no flags to learn:
 
 1. **Install OrcaSlicer** (see [Install](#install)). `plate` runs it to slice; it is a second slicer app, not Bambu Studio.
 2. **Turn on LAN mode** on the printer's touchscreen and note the **IP address**, **serial number**, and **LAN access code** shown next to it. The access code is *not* your Bambu account password, and it changes every time LAN mode is toggled or the printer is factory-reset — re-run `plate setup` if it stops connecting.
-3. **`plate setup`** asks for those three values and finds OrcaSlicer for you. `plate doctor` then checks the connection end to end (optional).
-4. **`plate go`** — paste a model link (or a local file), pick a material and quality, look at the time and filament estimate, and say yes. Plain `plate` in a terminal opens the same wizard.
+3. **If the printer asks for it, turn on Developer Mode.** On a printer whose firmware has Bambu's authorization control, `plate` can read status over the LAN but its prints and controls are refused until you turn on **LAN Only Mode** and then **Developer Mode** on the printer's screen. The cost: the printer leaves Bambu's cloud, so the Bambu Handy app and cloud printing stop working until you turn LAN Only Mode off again. `plate status` and `plate doctor` tell you when this is the problem (see [Troubleshooting](https://github.com/DLANSAMA/platecli/blob/main/docs/troubleshooting.md#a-print-is-refused-with-verify-failed-or-print-starts-time-out-developer-mode)).
+4. **`plate setup`** asks for those three values and finds OrcaSlicer for you. `plate doctor` then checks the connection end to end (optional).
+5. **`plate go`** — paste a model link (or a local file), pick a material and quality, look at the time and filament estimate, and say yes. Plain `plate` in a terminal opens the same wizard.
 
 ```bash
 plate setup
@@ -109,11 +110,11 @@ plate --sim status
    Nozzle: 25°C / 0°C
    Fan: 0 | WiFi: -42dBm
    AMS:
-     Unit 0 (humidity 5, 26.0°C)
-       ▶ Slot 0: PLA #F2F2F2 | 90%
-         Slot 1: PETG #0A0AC8 | 60%
-         Slot 2: empty
-         Slot 3: TPU #000000 | 45%
+     AMS A (humidity 5, 26.0°C)
+       ▶ A1: PLA #F2F2F2 | 90%
+         A2: PETG #0A0AC8 | 60%
+         A3: empty
+         A4: TPU #000000 | 45%
 ```
 
 <sub>Timestamps and log-level prefixes trimmed for brevity.</sub>

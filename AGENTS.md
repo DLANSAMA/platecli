@@ -64,6 +64,8 @@ Logic lives in focused packages; `bambu_cli/bambu.py` is a **thin entrypoint** (
 | `context.py` | `Settings` / `RuntimeContext` process context |
 | `logging_utils.py` | Process logger proxy; tests use `set_logger` / patch `_BACKEND` |
 | `constants.py` | Exit codes, file-type tables, safety limits (immutable) |
+| `printer_models.py` | Rank 10. `PRINTER_MODELS`: one row per Bambu printer (key, OrcaSlicer name, preset token, nozzle count, camera type, print-start URL form, hardware-tested flag, minimum OrcaSlicer). `config.MODEL_MAPPING`, `constants.DIRECT_CAMERA_MODELS`, the setup prompt, `--model` help and the preflight/doctor camera notes derive from it. Pure data, stdlib only. **Adding a printer is one row in `PRINTER_MODELS`** |
+| `report_compat.py` | Rank 10. `normalize_report` fills nozzle/bed/chamber temperatures from the packed `device.*` fields of 2025 firmware; `developer_mode(report)` returns `False` (commands must be signed), `True` or `None` (the report does not say). Never raises: it runs on the MQTT network thread. Stdlib only |
 | `protocols/` | Low-level FTPS, MQTT, and camera clients used by `BambuPrinter` (`camera.py` lives here because it is a TLS transport sharing `tlspin`) |
 | `errors.py` | `BambuError` hierarchy + `abort()` (domain never calls `sys.exit`) |
 
@@ -75,7 +77,7 @@ Logic lives in focused packages; `bambu_cli/bambu.py` is a **thin entrypoint** (
 35  printer.py                            30  protocols/ | slicer/ | printables/   <- MUST NOT import each other
 25  cliparse.py                           20  utils config context netsafety ams
 15  mesh/ (pure geometry: no settings, no I/O beyond the model files it is handed)
-10  constants errors paths logging_utils argutils jsonio tlspin fsutil contracts
+10  constants errors paths logging_utils argutils jsonio tlspin fsutil contracts printer_models report_compat
 ```
 
 The rule exists because directories alone never held it: `protocols/`, `slicer/` and `download/` were already separate packages and still drifted — `slicer/output.py` imported a **private FTPS helper** to delete a partial file, so a change to Bambu transport code silently changed slicer behavior. If you need a helper in two adapters, push it down to rank 10 (that is what `fsutil.py` is for); do not import sideways.
@@ -102,6 +104,16 @@ Editing a schema by hand will be overwritten and will red CI. Change the model, 
 New command logic goes in `commands/` (or a new focused package) using `get_printer()` / `RuntimeContext` and injectable collaborators.
 
 When adding tests, follow the rules in [CONTRIBUTING.md](CONTRIBUTING.md#writing-tests) (inject collaborators, JSON-contract assertions, no test-awareness branches in production code).
+
+### Printer models and the dual-nozzle limit
+
+`bambu_cli/printer_models.py` is the one table of printers; read it before adding a model or a per-model branch. Only the P1P and P1S have run platecli: the rest of the table comes from OrcaSlicer 2.5.2's profiles and the open-source ha-bambulab and Bambuddy clients, so never describe another model as hardware-tested.
+
+- **Dual-nozzle models (H2D, H2D Pro, H2C, X2D) are monitor-and-upload only.** `slice`, `plate print`, and `job` / `send` with `--confirm` (without `--upload-only`) refuse them before any work with `EXIT_CONFIG_ERROR` and `failed_step: "config"`; `job_would_print` and `dual_nozzle_refusal` in `job/predict.py` are the single definition, so a `--dry-run` predicts the real refusal. Preflight adds a non-fatal `slicing-support` warning.
+- **Models without `sdcard_url` (all 2025 models)** are started with `ftp:///model/<file>` and integer `auto_bed_leveling` / `extrude_cali_flag`; the P1/X1/A1 payload is byte-identical to before.
+- **Developer Mode:** `report_compat.developer_mode` reads the `fun` bit `0x20000000` (set means off) or `flag3` bit `0x10`, else `None`. While waiting for the print-start ack, a report with `False`, or a reject containing "verify failed", fails at once (`EXIT_PRINTER_ERROR`, `detail.cause: "developer_mode_off"`); `normalize_report` runs on every decoded report before it is merged.
+- **Slicing quality:** the 2025 printers have no 0.28 mm preset, so `--quality draft` resolves to the coarsest of 0.28 / 0.24 mm the model has. A missing machine profile for a model with `min_orca` adds "needs OrcaSlicer 2.5.0 or newer".
+- **Chamber limit:** `MAX_CHAMBER_TEMP_C = 65`; `M141` / `M191` are held to it in `plate gcode` and the pre-sliced file scan.
 
 ### Known architecture debt
 

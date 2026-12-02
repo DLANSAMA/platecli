@@ -27,7 +27,10 @@ the `plate doctor` output — but check first that no access code is visible.
 - [Docker not found in PATH when taking a snapshot](#docker-not-found-in-path-when-taking-a-snapshot)
 - [The camera TLS certificate does not match the pinned fingerprint](#the-camera-tls-certificate-does-not-match-the-pinned-fingerprint)
 - [Snapshot fails and mentions `camera_allow_streamer`](#snapshot-fails-and-mentions-camera_allow_streamer)
+- [H2-series snapshot gets no image (LAN Only Liveview)](#h2-series-snapshot-gets-no-image-lan-only-liveview)
 - [Printer returned only partial status updates](#printer-returned-only-partial-status-updates)
+- [A print is refused with "verify failed", or print starts time out (Developer Mode)](#a-print-is-refused-with-verify-failed-or-print-starts-time-out-developer-mode)
+- [plate can't slice for or start prints on a dual-nozzle printer](#plate-cant-slice-for-or-start-prints-on-a-dual-nozzle-printer)
 - [The file was not found on the printer](#the-file-was-not-found-on-the-printer)
 - [Timed out waiting for the printer to acknowledge print start](#timed-out-waiting-for-the-printer-to-acknowledge-print-start)
 - [Print failed with error code 83935248](#print-failed-with-error-code-83935248)
@@ -234,6 +237,19 @@ values first (`plate config show`); a 0.6 mm nozzle needs a 0.6 profile. If the
 folder has no `machine/` at all, `profiles_dir` points at something that is not
 OrcaSlicer's `resources/profiles/BBL` folder.
 
+### "needs OrcaSlicer 2.5.0 or newer"
+
+The message reads "The P2S needs OrcaSlicer 2.5.0 or newer; older OrcaSlicer
+releases have no profiles for it." (with your printer's name). It is added to
+the missing-machine-profile error from `preflight` and `slice` for the 2025
+printers: P2S, H2S, A2L, H2D, H2D Pro, H2C and X2D. OrcaSlicer releases before
+2.5.0 do not ship profiles for them, so there is nothing for `plate` to load.
+Install OrcaSlicer 2.5.0 or newer (see the
+[manual](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md#supported-versions)
+for the releases `plate` is tested with), then run `plate setup` so
+`profiles_dir` points at it. If you are already on 2.5 or newer, check
+`model` and `nozzle` in `plate config show` as above.
+
 ### "This OrcaSlicer version is not supported yet"
 
 OrcaSlicer 2.5 ships its Bambu profiles packed in `resources/profiles/BBL.opc`
@@ -345,12 +361,14 @@ The full message tells you to install Docker Desktop (Windows/macOS) or
 `docker-ce` (Linux) and retry. But check whether you actually need Docker at
 all — the streamer is **opt-in**, not an automatic fallback:
 
-- **P1 and A1 series:** a direct TLS grab from the printer on **port 6000** —
+- **P1 and A1 series, and the A2L:** a direct TLS grab from the printer on **port 6000** —
   **no Docker involved**. The `--json` output reports `"method": "direct"`.
-- **X1 series:** the camera is an RTSP stream, which `plate` cannot decode
-  itself. Set `camera_allow_streamer: true` or pass `--allow-camera-streamer`
-  (the streamer does not honour `cert_fingerprint`). **Docker is then
-  required on X1 only**.
+- **X1, P2S, H2 series and X2D:** the camera is an RTSP stream, which `plate`
+  cannot decode itself. Set `camera_allow_streamer: true` or pass
+  `--allow-camera-streamer` (the streamer does not honour `cert_fingerprint`).
+  **Docker is then required on these printers only**. The H2 series also needs
+  LAN Only Liveview on (see
+  [below](#h2-series-snapshot-gets-no-image-lan-only-liveview)).
 
 A failed direct grab **aborts by default**. A pin mismatch, and any
 `ssl.SSLError` during the handshake when a pin is configured, hard-abort —
@@ -387,12 +405,13 @@ it — don't set `insecure_tls`.
 The Docker streamer is opt-in because it does not honour `cert_fingerprint`.
 If the direct port-6000 grab failed, `snapshot` aborts unless you set
 `camera_allow_streamer: true` in `config.json` or pass `--allow-camera-streamer`.
-X1-series printers have no port-6000 camera and need that opt-in.
+Printers whose camera streams RTSP (X1, P2S, H2 and X2D) have no port-6000
+camera and need that opt-in.
 
 If the message names `camera_direct_only`, that key is also set and **forbids**
 the streamer even when the opt-in is present. Remove `camera_direct_only` first.
 
-To diagnose a failed direct grab on P1/A1: check that port 6000 is reachable
+To diagnose a failed direct grab on P1, A1 and A2L: check that port 6000 is reachable
 with `nc -vz <printer-ip> 6000` and that a `cert_fingerprint` is pinned.
 
 ## Printer returned only partial status updates
@@ -429,6 +448,72 @@ plate print my-model.gcode.3mf --confirm
 Or let `plate job <url|file> --confirm` do download → slice → upload → print in
 one step.
 
+## H2-series snapshot gets no image (LAN Only Liveview)
+
+The H2 series (H2S, H2D, H2D Pro, H2C) streams its camera over RTSP, and the
+printer only serves that stream to LAN tools when **LAN Only Liveview** is on.
+`plate doctor` adds this to its camera note for these printers. On the
+printer's screen, turn on LAN Only Liveview in the LAN settings, then try
+`plate snapshot` again. Like the other RTSP-camera printers (X1, P2S, X2D) it also needs the
+opt-in streamer: see
+[Snapshot fails and mentions `camera_allow_streamer`](#snapshot-fails-and-mentions-camera_allow_streamer).
+
+## A print is refused with "verify failed", or print starts time out (Developer Mode)
+
+**Symptoms.** `plate status` and `plate doctor` work, but starting a print
+fails in one of two ways:
+
+- The print is refused at once. The error says "The printer refused the print:
+  Developer Mode is off" and the printer's own reply contained "verify failed".
+  With `--json` it is exit `4`, `"failed_step": "print"` and
+  `"detail": {"cause": "developer_mode_off"}`.
+- The print start is never acknowledged ("Timed out waiting for the printer to
+  acknowledge print start", exit `6`) while `status` keeps working. The message
+  then ends with a Developer Mode hint, because a printer that requires signed
+  commands can ignore an unsigned print start without answering.
+
+**Cause.** Printers whose firmware has Bambu's authorization control require
+every LAN command to be signed. `plate` sends unsigned commands, so until
+Developer Mode is on, such a printer answers status queries and refuses or
+drops print starts, G-code and motion.
+
+**Check it.** `plate status` prints a warning when the printer reports
+Developer Mode off, and `plate doctor` prints the same warning.
+`plate status --json` and `plate doctor --json` carry a top-level
+`developer_mode`: `false` means off (`doctor` still exits `0`), `true` means the
+printer accepts plate's commands, and `null` means the printer's report does not
+say. P1 and A1 firmware that does not report it shows `null`; that is not
+a fault, and it does not tell you Developer Mode is off. `plate go`
+and `plate tui` read the same state before they upload and stop early when it is
+off.
+
+**Fix.** On the printer's screen, turn on **LAN Only Mode** in the network
+(WLAN) settings, then **Developer Mode** below it. Run `plate status` again:
+`developer_mode` should now be `true`.
+
+**What it costs.** With LAN Only Mode on, the printer leaves Bambu's cloud: the
+Bambu Handy app and cloud printing stop working until you turn it off. Developer
+Mode also turns command signing off, so anyone on your network with the access
+code can control the printer (see
+[SECURITY.md](https://github.com/DLANSAMA/platecli/blob/main/SECURITY.md)).
+
+## plate can't slice for or start prints on a dual-nozzle printer
+
+The H2D, H2D Pro, H2C and X2D have two nozzles. Their jobs need a per-nozzle AMS
+mapping that `plate` does not build yet, so these commands are refused before
+any download, slice or upload, with exit `1` and, under `--json`,
+`"failed_step": "config"`:
+
+- `plate slice`, and the slice step of `plate job` / `plate send`
+- `plate print`, which is refused even without `--confirm`
+- `plate job` / `plate send` with `--confirm` (and without `--upload-only`)
+
+`plate preflight` shows the same limit as a non-fatal warning. What still works:
+`plate status`, `plate doctor`, `plate snapshot`, and `plate upload <file>`
+(also `job` / `send` of a file that is already sliced, without `--confirm` or with
+`--upload-only`). Slice the model in Bambu Studio or OrcaSlicer, upload it with
+`plate upload <file>`, and start the print on the printer's screen.
+
 ## Timed out waiting for the printer to acknowledge print start
 
 The file uploaded and the print command was published, but the printer never
@@ -436,7 +521,9 @@ sent back an acknowledgement within the timeout. Check the printer screen — th
 print may in fact have started.
 
 Causes: a busy or paused printer, a lid/door prompt waiting for input on the
-screen, or a slow network. Raise the window with the `command_timeout` config
+screen, a slow network, or Developer Mode being off (the printer ignores unsigned
+print starts without answering; see
+[Developer Mode](#a-print-is-refused-with-verify-failed-or-print-starts-time-out-developer-mode)). Raise the window with the `command_timeout` config
 key (seconds; the print acknowledgement waits `command_timeout + 5`).
 
 ## Print failed with error code 83935248
