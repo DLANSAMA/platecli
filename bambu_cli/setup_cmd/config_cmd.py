@@ -7,6 +7,7 @@ from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.config import read_config_json
 from bambu_cli.constants import EXIT_CONFIG_ERROR, EXIT_SUCCESS
 from bambu_cli.errors import abort
+from bambu_cli.jsonio import redact_url_credentials
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -37,12 +38,23 @@ CONFIG_CHECK_NAMES = {
 _REDACTED_CONFIG_KEYS = ("access_code",)
 
 
+def _is_url_key(key):
+    return isinstance(key, str) and (key == "url" or key.endswith("_url"))
+
+
 def _redacted_config(config):
-    """Return a copy of the config dict safe to print (no secret values)."""
+    """Return a copy of the config dict safe to print (no secret values).
+
+    ``access_code`` is replaced outright; URL-valued keys (``camera_stream_url``
+    and any other ``*_url``) keep their address but lose any ``user:password@``.
+    """
     redacted = dict(config)
     for key in _REDACTED_CONFIG_KEYS:
         if redacted.get(key):
             redacted[key] = "<redacted>"
+    for key, value in redacted.items():
+        if _is_url_key(key) and isinstance(value, str):
+            redacted[key] = redact_url_credentials(value)
     return redacted
 
 
