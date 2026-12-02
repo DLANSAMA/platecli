@@ -39,7 +39,7 @@
    `pip install platecli`.)
 5. If the release touched FTPS, gcode confirm, slice validation, or job upload, run the
    [live-printer smoke](live-printer-smoke.md) with a printer attached.
-6. **Bump main to the next dev version** (after 0.6.0, that is `0.7.0.dev0`) in a follow-up PR.
+6. **Bump main to the next dev version** (after 0.7.0, that is `0.8.0.dev0`) in a follow-up PR.
    Without this, `main` keeps claiming to be the released version: a contributor or
    agent running from a source checkout reports `plate X.Y.Z` while executing
    unreleased code, and the bug-report template asks for exactly that string.
