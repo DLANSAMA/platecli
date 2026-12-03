@@ -14,7 +14,7 @@ from bambu_cli.constants import (
     EXIT_NETWORK_ERROR,
 )
 from bambu_cli.context import RuntimeContext
-from bambu_cli.errors import BambuError, abort
+from bambu_cli.errors import BambuError, PrinterStatusIncomplete, abort
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -187,9 +187,14 @@ def cmd_doctor(args, ctx=None):
     logger.info(f"   [2/3] Verifying MQTT connectivity to {shown_ip()}:{ctx.settings.mqtt_port}...")
     printer = ctx.printer()
     net_timeout = get_network_timeout(args)
-    # Connectivity probe only: any report-topic reply proves MQTT works, so don't
-    # fail the check just because the printer answered with a mid-print delta.
-    status = printer.status(timeout=net_timeout, retries=0, require_complete=False)
+    # Ask for a full snapshot first so Developer Mode and the model fields are read:
+    # a periodic delta can beat the pushall reply and carry neither. A printer that
+    # answers only with deltas (busy, mid-print) still proves MQTT works, so fall
+    # back to the liveness probe and let it pass the check.
+    try:
+        status = printer.status(timeout=net_timeout, retries=0)
+    except PrinterStatusIncomplete:
+        status = printer.status(timeout=net_timeout, retries=0, require_complete=False)
     if status:
         logger.info("   ✅ MQTT connection established. Printer identified.")
         dev_mode = developer_mode(status)

@@ -213,9 +213,9 @@ def test_wifi_text_spaces_the_unit_and_stays_short():
 def test_tray_labels_match_bambu_studio():
     assert [tray_label(0, slot) for slot in range(4)] == ["A1", "A2", "A3", "A4"]
     assert tray_label(1, 2) == "B3"
-    assert tray_label(128, 0) == "128·1"  # an AMS HT has no letter
+    assert tray_label(128, 0) == "HT-A"  # an AMS HT has one tray, named by its unit
     assert ams_slot_label(6) == "AMS B3"
-    assert ams_slot_label(512) == "AMS 128·1"
+    assert ams_slot_label(512) == "AMS HT-A"
 
 
 @pytest.mark.parametrize(
@@ -271,11 +271,11 @@ def test_ams_view_skips_malformed_units_and_trays():
     assert [tray.label for tray in view.trays] == ["A2"]
 
 
-def test_ams_ht_units_get_a_plain_numbered_title():
+def test_ams_ht_units_are_titled_by_their_ht_letter():
     view = ams_view(_snap(ams={"units": [{"id": 128, "trays": [_tray(0)]}]}))
     assert view is not None
-    assert view.units[0].title == "AMS 128"
-    assert view.units[0].trays[0].label == "128·1"
+    assert view.units[0].title == "AMS HT-A"
+    assert view.units[0].trays[0].label == "HT-A"
 
 
 def test_feed_text_names_the_external_spool_and_nothing_when_idle():

@@ -16,17 +16,43 @@ EXTERNAL_SPOOL_TRAY_ID = 254
 NOTHING_LOADED_TRAY_ID = 255
 
 
+# An AMS HT reports as its own unit with id 128-135 and a single tray (id 0).
+# While one of its trays feeds, ``tray_now`` holds the unit id itself rather
+# than ``unit * 4 + slot``.
+AMS_HT_FIRST_ID = 128
+AMS_HT_LAST_ID = 135
+
+
+def is_ams_ht(unit_id) -> bool:
+    """True when ``unit_id`` is an AMS HT unit id (128-135)."""
+    unit = _to_int(unit_id)
+    return unit is not None and AMS_HT_FIRST_ID <= unit <= AMS_HT_LAST_ID
+
+
+def unit_label(unit_id):
+    """A unit's name: ``A``-``Z`` for ids 0-25, ``HT-A``-``HT-H`` for an AMS HT, else the number."""
+    unit = _to_int(unit_id, default=0) or 0
+    if 0 <= unit < 26:
+        return chr(ord("A") + unit)
+    if is_ams_ht(unit):
+        return f"HT-{chr(ord('A') + unit - AMS_HT_FIRST_ID)}"
+    return str(unit)
+
+
 def tray_label(unit_id, slot):
     """The name Bambu Studio and the printer's screen give a tray: ``A1``-``A4``, ``B1``...
 
     Units are lettered from A and trays numbered from 1, so unit 1 slot 2 is
-    ``B3``. A unit id past Z (the AMS HT reports ids from 128) has no letter, so
-    it falls back to the raw numbers, ``128·1``, rather than inventing one.
+    ``B3``. An AMS HT unit (ids 128-135) has one tray, so its label is the unit
+    label alone (``HT-A``). Any other id past Z falls back to the raw numbers,
+    ``200·1``, rather than inventing a letter.
     """
     unit = _to_int(unit_id, default=0) or 0
     index = _to_int(slot, default=0) or 0
-    if 0 <= unit < 26:
-        return f"{chr(ord('A') + unit)}{index + 1}"
+    if 0 <= unit < 26 or is_ams_ht(unit):
+        if is_ams_ht(unit):
+            return unit_label(unit)
+        return f"{unit_label(unit)}{index + 1}"
     return f"{unit}·{index + 1}"
 
 
@@ -89,7 +115,8 @@ def parse_ams(status):
         }
 
     ``active`` marks the tray whose absolute index (``unit_id * 4 + slot``)
-    matches ``tray_now``. ``remain`` is the reported percentage (may be -1 when
+    matches ``tray_now``; a tray in an AMS HT unit (ids 128-135) is active when
+    ``tray_now`` equals the unit id itself. ``remain`` is the reported percentage (may be -1 when
     the printer cannot measure it) or None when absent.
     """
     if not isinstance(status, dict):
@@ -167,7 +194,8 @@ def parse_ams(status):
                         "color": _normalize_color(tray_raw.get("tray_color")),
                         "remain": _to_int(tray_raw.get("remain")),
                         "empty": not ftype,
-                        "active": active_tray is not None and absolute == active_tray,
+                        "active": active_tray is not None
+                        and (active_tray == unit_id if is_ams_ht(unit_id) else absolute == active_tray),
                     }
                 )
             units.append(

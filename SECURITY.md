@@ -67,7 +67,8 @@ and (b) explicit model downloads you request. Key properties:
   via `access_code_file` (the recommended path) rather than inline in
   `config.json`. Inline `access_code` still works for legacy configs but is
   deprecated; migrate with `plate setup --migrate-access-code`. `config show`
-  redacts the access code. On POSIX, config and access-code files are tightened
+  redacts the access code, and strips `user:password@` and every query-string and
+  fragment value from URL settings such as `camera_stream_url`. On POSIX, config and access-code files are tightened
   toward `0600` on load.
 - **Downloads are SSRF-hardened.** URL fetches (including Printables) resolve
   and validate targets before connecting to block requests to private/loopback

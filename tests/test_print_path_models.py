@@ -28,7 +28,7 @@ from bambu_cli.constants import (
 from bambu_cli.context import RuntimeContext, Settings
 from bambu_cli.errors import BambuError
 from bambu_cli.job import JobSteps, _run_job, dual_nozzle_refusal, generate_print_payload
-from bambu_cli.printer_models import PRINTER_MODELS, get_model
+from bambu_cli.printer_models import PRINTER_MODELS, dual_nozzle_slice_refusal, get_model
 from bambu_cli.protocols import mqtt as mqtt_mod
 from bambu_cli.protocols import mqtt_print
 from tests.json_contract_base import make_ready_file, read_json, run_main
@@ -709,3 +709,204 @@ def test_go_wizard_keeps_the_sliced_file_when_developer_mode_is_off(tmp_path, mo
     assert core.os.path.exists(state.kept_path)
     printed = [call.args[0] for call in prompts.print.call_args_list]
     assert len(printed) == 1 and "Sliced file kept at" in printed[0]
+
+
+# --- dual-nozzle slice refusal in the job pipeline -----------------------------
+
+
+def _slice_refusal(model_key):
+    return dual_nozzle_slice_refusal(model_key)
+
+
+def _run_refused(source, extra, capsys, model="H2D"):
+    calls = []
+    args = _job_args("job", source, "--json", *extra)
+    with pytest.raises(BambuError) as caught:
+        _run_job(_job_ctx(model), args, _spy_steps(calls))
+    return calls, caught.value, read_json(capsys)
+
+
+@pytest.mark.parametrize("extra", [(), ("--dry-run",), ("--upload-only",)])
+def test_job_local_stl_refused_on_dual_nozzle_before_slicing(tmp_path, capsys, extra):
+    stl = tmp_path / "part.stl"
+    stl.write_text("solid x\nendsolid x\n")
+    calls, exc, payload = _run_refused(str(stl), extra, capsys)
+    assert calls == []
+    assert exc.exit_code == EXIT_CONFIG_ERROR
+    assert payload["failed_step"] == "slice"
+    assert payload["error"] == _slice_refusal("H2D")
+    assert payload["uploaded"] is False
+
+
+@pytest.mark.parametrize("extra", [(), ("--dry-run",)])
+def test_job_stl_url_refused_on_dual_nozzle_before_download(capsys, extra):
+    calls, exc, payload = _run_refused("https://example.com/model.stl", extra, capsys)
+    assert calls == []
+    assert exc.exit_code == EXIT_CONFIG_ERROR
+    assert payload["failed_step"] == "slice"
+    assert payload["error"] == _slice_refusal("H2D")
+
+
+def test_job_3mf_url_still_downloads_on_dual_nozzle(tmp_path, capsys):
+    calls = []
+    args = _job_args("job", "https://example.com/model.3mf", "--json")
+    try:
+        _run_job(_job_ctx("H2D"), args, _spy_steps(calls))
+    except BambuError:
+        pass
+    assert calls[:1] == ["download"]
+
+
+@pytest.mark.parametrize("extra", [(), ("--dry-run",)])
+def test_job_local_zip_with_stl_refused_on_dual_nozzle_before_extracting(tmp_path, capsys, monkeypatch, extra):
+    import zipfile
+
+    def no_extract(*_a, **_k):
+        raise AssertionError("the ZIP must not be extracted")
+
+    monkeypatch.setattr("bambu_cli.job.orchestrate._extract_zip_model", no_extract)
+    archive = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("part.stl", "solid x\nendsolid x\n")
+    calls, exc, payload = _run_refused(str(archive), extra, capsys)
+    assert calls == []
+    assert exc.exit_code == EXIT_CONFIG_ERROR
+    assert payload["failed_step"] == "slice"
+    assert payload["error"] == _slice_refusal("H2D")
+
+
+def test_job_url_without_model_extension_still_downloads_on_dual_nozzle(capsys):
+    # A ?id= link may land a printer-ready file (Content-Disposition), so it is
+    # only judged after the download.
+    calls = []
+    args = _job_args("job", "https://example.com/dl?id=5", "--json")
+    try:
+        _run_job(_job_ctx("H2D"), args, _spy_steps(calls))
+    except BambuError:
+        pass
+    assert calls[:1] == ["download"]
+
+
+def test_job_confirm_refusal_wins_over_slice_refusal(tmp_path, capsys):
+    stl = tmp_path / "part.stl"
+    stl.write_text("solid x\nendsolid x\n")
+    calls, _, payload = _run_refused(str(stl), ("--confirm",), capsys)
+    assert calls == [] and payload["failed_step"] == "config"
+
+
+def test_job_stl_still_slices_on_single_nozzle(tmp_path, capsys):
+    stl = tmp_path / "part.stl"
+    stl.write_text("solid x\nendsolid x\n")
+    calls = []
+    try:
+        _run_job(_job_ctx("P1P"), _job_args("job", str(stl), "--json"), _spy_steps(calls))
+    except BambuError:
+        pass
+    assert calls[:1] == ["slice"]
+
+
+# --- external spool: Developer Mode is checked before the upload too --------------
+
+
+def _spool_state():
+    from bambu_cli.interactive import core
+
+    return core.WizardState(material="PLA")
+
+
+def test_external_spool_reread_refuses_when_developer_mode_is_off():
+    from bambu_cli.interactive import core
+
+    def detector(args, on_active_slot=None):
+        on_active_slot.see_report({"fun": FUN_DEVELOPER_MODE_OFF})
+        return None
+
+    with pytest.raises(BambuError) as caught:
+        core.ams_change_problem(detector, argparse.Namespace(), _spool_state())
+    assert str(caught.value) == DEVELOPER_MODE_BEFORE_SEND_MESSAGE
+    assert caught.value.detail == {"cause": "developer_mode_off"}
+
+
+def test_external_spool_reread_refuses_on_flag3_developer_mode_bit():
+    from bambu_cli.interactive import core
+
+    def detector(args, on_active_slot=None):
+        on_active_slot.see_report({"flag3": 0x10})
+        return None
+
+    # flag3 bit 0x10 with no ``fun`` reads as "Developer Mode off".
+    with pytest.raises(BambuError, match="Developer Mode is off"):
+        core.ams_change_problem(detector, argparse.Namespace(), _spool_state())
+
+
+@pytest.mark.parametrize("kind", ["none", "raises", "unknown", "on"])
+def test_external_spool_reread_fails_open(kind):
+    from bambu_cli.interactive import core
+
+    def detector(args, on_active_slot=None):
+        if kind == "raises":
+            raise RuntimeError("status read failed")
+        if kind == "unknown":
+            on_active_slot.see_report({"gcode_state": "IDLE"})
+        if kind == "on":
+            on_active_slot.see_report({"fun": FUN_DEVELOPER_MODE_ON})
+        return None
+
+    assert core.ams_change_problem(detector, argparse.Namespace(), _spool_state()) is None
+
+
+def test_go_wizard_external_spool_stops_before_the_job_and_keeps_the_slice(tmp_path, monkeypatch):
+    from bambu_cli.interactive import core
+    from bambu_cli.interactive import session
+
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    sliced = workdir / "sliced.gcode.3mf"
+    sliced.write_text("sliced")
+    jobs = []
+
+    def detector(args, on_active_slot=None):
+        on_active_slot.see_report({"fun": FUN_DEVELOPER_MODE_OFF})
+        return None
+
+    prompts = MagicMock()
+    steps = core.GoSteps(job=lambda ns: jobs.append(ns), ams_material=detector)
+    deps = SimpleNamespace(get_steps=lambda: steps, get_prompts=lambda: prompts)
+    state = _spool_state()
+    state.workdir = str(workdir)
+    state.printable_path = str(sliced)
+    state.sliced = True
+    try:
+        with pytest.raises(BambuError) as caught:
+            session._run_print(argparse.Namespace(json=False, cmd="go"), deps, state, confirm=True)
+    finally:
+        core.cleanup_workdir(state)
+    assert str(caught.value) == DEVELOPER_MODE_BEFORE_SEND_MESSAGE
+    assert jobs == []
+    assert state.kept_path and (cwd / "sliced.gcode.3mf").read_text() == "sliced"
+    printed = [call.args[0] for call in prompts.print.call_args_list]
+    assert len(printed) == 1 and "Sliced file kept at" in printed[0]
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_go_wizard_external_spool_reads_status_only_when_the_print_starts(tmp_path, confirm):
+    from bambu_cli.interactive import core
+    from bambu_cli.interactive import session
+
+    jobs = []
+    reads = []
+
+    def detector(args, on_active_slot=None):
+        reads.append(1)
+        return None
+
+    steps = core.GoSteps(job=lambda ns: jobs.append(ns), ams_material=detector)
+    deps = SimpleNamespace(get_steps=lambda: steps, get_prompts=lambda: MagicMock())
+    state = _spool_state()
+    state.printable_path = str(make_ready_file(tmp_path, "sliced.3mf"))
+    session._run_print(argparse.Namespace(json=False, cmd="go"), deps, state, confirm=confirm)
+    assert len(jobs) == 1
+    assert len(reads) == (1 if confirm else 0)

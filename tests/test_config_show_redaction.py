@@ -61,7 +61,7 @@ def test_json_output_strips_url_credentials(tmp_path, capsys):
 
 def test_urls_without_credentials_and_other_values_are_unchanged():
     shown = _redacted_config(_CONFIG)
-    assert shown["plain_url"] == _CONFIG["plain_url"]
+    assert shown["plain_url"] == "http://example.test/api/frame.jpeg?src=<redacted>"
     assert shown["note"] == _CONFIG["note"]
     assert shown["serial"] == "SERIAL123"
 
@@ -75,3 +75,43 @@ def test_redaction_does_not_modify_the_loaded_config():
     original = dict(_CONFIG)
     _redacted_config(original)
     assert original == _CONFIG
+
+
+def _url(value):
+    return _redacted_config({"x_url": value})["x_url"]
+
+
+def test_query_token_is_redacted_in_human_and_json_output(tmp_path, capsys):
+    data = {"camera_stream_url": "rtsp://192.0.2.10/live?token=QSECRET99"}
+    for as_json in (False, True):
+        out = _show(tmp_path, capsys, as_json=as_json, data=data)
+        assert "QSECRET99" not in out.out + out.err
+        assert "token=<redacted>" in out.out
+
+
+def test_several_params_keep_names_and_order():
+    assert _url("http://h/p?src=p1s&token=x") == "http://h/p?src=<redacted>&token=<redacted>"
+
+
+def test_bare_item_and_empty_value():
+    assert _url("http://h/p?abcdef123") == "http://h/p?<redacted>"
+    assert _url("http://h/p?a=&b=1") == "http://h/p?a=&b=<redacted>"
+
+
+def test_fragment_is_redacted():
+    assert _url("http://h/p#k=v&k2=v2") == "http://h/p#k=<redacted>&k2=<redacted>"
+    assert _url("http://h/p#tok") == "http://h/p#<redacted>"
+    assert _url("http://h/p?a=1#tok") == "http://h/p?a=<redacted>#<redacted>"
+
+
+def test_schemeless_url_with_query():
+    assert _url("192.0.2.10:8554/live?token=x") == "192.0.2.10:8554/live?token=<redacted>"
+
+
+def test_userinfo_and_query_together():
+    url = "rtsp://" + "u:pw" + _AT + "host/live?token=x"
+    assert _url(url) == "rtsp://host/live?token=<redacted>"
+
+
+def test_url_without_query_or_fragment_is_unchanged():
+    assert _url("rtsp://192.0.2.10:322/live/1") == "rtsp://192.0.2.10:322/live/1"

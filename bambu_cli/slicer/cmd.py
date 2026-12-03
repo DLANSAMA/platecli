@@ -19,7 +19,7 @@ from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
-from bambu_cli.printer_models import get_model
+from bambu_cli.printer_models import dual_nozzle_slice_refusal
 from bambu_cli.slicer.options import (
     _directory_input_message,
     _is_directory_input,
@@ -205,16 +205,14 @@ def cmd_slice(
                 file=filepath,
                 model=settings.printer_model,
             )
-        printer = get_model(settings.printer_model)
-        if printer is not None and printer.dual_nozzle:
+        dual_refusal = dual_nozzle_slice_refusal(settings.printer_model)
+        if dual_refusal:
             # platecli builds single-nozzle jobs only; refuse before any work.
             emit_json_error(
                 args,
                 "slice",
                 EXIT_CONFIG_ERROR,
-                f"platecli can't slice for the {printer.short_name} yet: it is a dual-nozzle printer and "
-                "platecli only builds single-nozzle jobs. Slice it in Bambu Studio or OrcaSlicer; "
-                "plate status, plate upload and plate snapshot still work.",
+                dual_refusal,
                 failed_step="config",
                 file=filepath,
                 model=settings.printer_model,

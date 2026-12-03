@@ -42,11 +42,39 @@ def _is_url_key(key):
     return isinstance(key, str) and (key == "url" or key.endswith("_url"))
 
 
+def _redact_params(text):
+    """Replace every ``k=v`` value (and bare item) in a query/fragment with ``<redacted>``."""
+    items = []
+    for item in text.split("&"):
+        name, eq, value = item.partition("=")
+        if eq:
+            items.append(f"{name}={'<redacted>' if value else ''}")
+        else:
+            items.append("<redacted>" if item else item)
+    return "&".join(items)
+
+
+def _redact_url_secrets(value):
+    """Strip userinfo, then redact every query and fragment value, on the raw string."""
+    value = redact_url_credentials(value)
+    if "?" not in value and "#" not in value:
+        return value
+    rest, hash_, fragment = value.partition("#")
+    base, question, query = rest.partition("?")
+    out = base
+    if question:
+        out += "?" + _redact_params(query)
+    if hash_:
+        out += "#" + _redact_params(fragment)
+    return out
+
+
 def _redacted_config(config):
     """Return a copy of the config dict safe to print (no secret values).
 
     ``access_code`` is replaced outright; URL-valued keys (``camera_stream_url``
-    and any other ``*_url``) keep their address but lose any ``user:password@``.
+    and any other ``*_url``) keep their address but lose any ``user:password@``
+    and every query-string and fragment value (names and order are kept).
     """
     redacted = dict(config)
     for key in _REDACTED_CONFIG_KEYS:
@@ -54,7 +82,7 @@ def _redacted_config(config):
             redacted[key] = "<redacted>"
     for key, value in redacted.items():
         if _is_url_key(key) and isinstance(value, str):
-            redacted[key] = redact_url_credentials(value)
+            redacted[key] = _redact_url_secrets(value)
     return redacted
 
 

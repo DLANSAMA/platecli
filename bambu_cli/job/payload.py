@@ -93,6 +93,7 @@ def generate_print_payload(
 
 def _parse_print_options(args):
     """Validate print-only options and return the parsed AMS mapping."""
+    from bambu_cli.ams import is_ams_ht
     from bambu_cli.constants import MAX_AMS_SLOT_INDEX
 
     raw_mapping = getattr(args, "ams_mapping", None)
@@ -112,6 +113,13 @@ def _parse_print_options(args):
     if not all(re.fullmatch(r"[0-9]+", part) for part in parts):
         return None, "Invalid AMS mapping format. Use comma-separated integers like '0' or '0,1,2'"
     mapping = [int(part) for part in parts]
+    if any(is_ams_ht(slot) for slot in mapping):
+        return (
+            None,
+            "AMS HT trays (128-135) can't be used in --ams-mapping yet: platecli does not know how a print "
+            "command numbers them. Start this print from the printer's screen or Bambu Studio, or load the "
+            "filament in an AMS slot (0-15) or the external spool.",
+        )
     if any(slot > MAX_AMS_SLOT_INDEX for slot in mapping):
         return (
             None,

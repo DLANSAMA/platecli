@@ -45,7 +45,7 @@ def _show(line):
 
 def cmd_status(args, ctx=None):
     """Query and display the printer's current status."""
-    from bambu_cli.ams import parse_ams, tray_label
+    from bambu_cli.ams import parse_ams, tray_label, unit_label
     from bambu_cli.constants import EXIT_NETWORK_ERROR
     from bambu_cli.protocols.mqtt import monitor_status
 
@@ -103,8 +103,7 @@ def cmd_status(args, ctx=None):
         if ams.get("units"):
             logger.info("   AMS:")
             for unit in ams["units"]:
-                letter = tray_label(unit["id"], 0)[:-1]
-                title = f"AMS {letter}" if len(letter) == 1 else f"AMS {unit['id']}"
+                title = f"AMS {unit_label(unit['id'])}"
                 _show(f"     {title} (humidity {unit['humidity']}, {unit['temp']}°C)")
                 for tray in unit["trays"]:
                     marker = "▶ " if tray["active"] else "  "

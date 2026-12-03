@@ -213,8 +213,8 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True):
     delta dressed up as a snapshot.
 
     ``require_complete=False`` returns the first payload that arrives, for
-    callers using the reply only as a liveness probe (``doctor``, print
-    ``--dry-run``). With the default, a connection that yields nothing but
+    callers using the reply only as a liveness probe (print ``--dry-run``, and
+    ``doctor`` when a full snapshot never arrives). With the default, a connection that yields nothing but
     deltas raises ``PrinterStatusIncomplete`` rather than returning a partial;
     a connection that yields nothing at all still returns ``None``.
     """

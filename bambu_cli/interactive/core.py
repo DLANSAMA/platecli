@@ -294,7 +294,8 @@ def read_loaded_ams_material(args: argparse.Namespace, on_active_slot=None) -> s
     carries its own ``mqtt_timeout``) so the wizard is not perceptibly slowed.
     """
     try:
-        from bambu_cli.ams import parse_ams
+        from bambu_cli.ams import is_ams_ht, parse_ams
+        from bambu_cli.constants import MAX_AMS_SLOT_INDEX
         from bambu_cli.context import RuntimeContext
 
         ctx = RuntimeContext.for_request(args)
@@ -324,6 +325,12 @@ def read_loaded_ams_material(args: argparse.Namespace, on_active_slot=None) -> s
                     if tray.get("empty"):
                         continue
                     if tray.get("active"):
+                        # Only a classic-unit tray (slot 0-15) can go in an
+                        # ams_mapping. How a print command numbers an AMS HT tray
+                        # is unknown, so report no detection rather than offer its
+                        # filament for a print that would feed the external spool.
+                        if is_ams_ht(unit.get("id")) or not 0 <= active <= MAX_AMS_SLOT_INDEX:
+                            return None
                         loaded_type = tray.get("type")
                         if on_active_slot is not None:
                             on_active_slot(active)
@@ -713,9 +720,23 @@ def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, s
     the temperatures sliced for the old filament. A read that fails cannot
     confirm the slot, so it also stops the print (upload only still works).
     Raises when that same status read shows Developer Mode is off.
+
+    An external-spool print has no slot to confirm, but the status is still read
+    once for Developer Mode, so the print is refused before the upload instead of
+    after it. That read fails open: an error, an empty read or an unknown
+    Developer Mode state lets the print go ahead (the print start still catches
+    it); only an explicit "off" stops it.
     """
     slot = ams_feed_slot(state)
     if slot is None:
+        try:
+            _material, probe = _run_detector(detector, args)
+        except Exception:  # noqa: BLE001 -- fail open: the print start still catches Developer Mode
+            return None
+        if probe.developer_mode is False:
+            from bambu_cli.protocols.mqtt_print import abort_developer_mode_off
+
+            abort_developer_mode_off(before_send=True)
         return None
     material, probe = _run_detector(detector, args)
     now_slot = probe.slot if material is not None else None

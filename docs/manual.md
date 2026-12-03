@@ -94,9 +94,10 @@ before any download, slice or upload. Dual-nozzle jobs need a per-nozzle AMS
 mapping that `plate` does not build yet; `plate upload <file>` and start the
 print on the printer's screen. `job` / `send` of an already sliced file without
 `--confirm` (or with `--upload-only`) still uploads. A `job` / `send` without
-`--confirm` that has to slice is refused at the slice step instead (exit `1`,
-`failed_step: "slice"`), after any download, and `--dry-run` does not predict
-that.
+`--confirm` that has to slice is refused too (exit `1`, `failed_step: "slice"`),
+before any download, and `--dry-run` predicts it; a `.3mf`, a ZIP holding a
+`.3mf`, and a URL whose path names no model file are judged after the download
+or extraction, since their contents are unknown until then.
 
 | `model` in config | Printer | Slices and prints | Camera | Needs OrcaSlicer |
 |---|---|---|---|---|
@@ -160,7 +161,7 @@ loads; a folder that merely exists is not enough.
 
 ### Supported versions
 
-Slicing is tested with OrcaSlicer **2.3.1** and **2.5.0 to 2.5.2** (Linux
+Slicing is tested with OrcaSlicer **2.3.1** and **2.5.0 to 2.5.3** (Linux
 AppImage builds; 2.4.x and the macOS and Windows builds of 2.5 have not been
 run, and the Flatpak is [not supported yet](#install)).
 

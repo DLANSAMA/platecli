@@ -70,6 +70,7 @@ from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printables import is_printables_url
+from bambu_cli.printer_models import dual_nozzle_slice_refusal
 from bambu_cli.slicer import SliceResult, _directory_input_message, _is_directory_input, _validate_slice_options
 from bambu_cli.slicer.orientation import asks_to_turn, presliced_refusal
 
@@ -201,6 +202,14 @@ def _validate_job_inputs(state: _JobState) -> None:
             state.predicted_url_remote_name,
             "Predicted printer filename is unsafe",
         )
+        # A URL whose own path names a model to slice is refused before the
+        # download. A .3mf, an archive, or a URL with no model extension (a
+        # Printables page, ``?id=`` links, a Content-Disposition name) is unknown
+        # until fetched, so the slice step decides after the download.
+        slice_refusal = dual_nozzle_slice_refusal(state.ctx.settings.printer_model)
+        url_ext = _file_extension(urlparse(state.source).path)
+        if slice_refusal and _ext_would_slice(url_ext) and url_ext != ".3mf":
+            _job_fail(args, summary, "slice", EXIT_CONFIG_ERROR, slice_refusal)
 
     summary["plan_fingerprint"] = plan_fingerprint(state.ctx, args, state.source)
     expected_plan = _namespace_get(args, "expect_plan")
@@ -468,6 +477,12 @@ def _handle_zip_source(state: _JobState) -> bool:
     logger.info("🚦 Job source is a ZIP archive; extracting a model file before continuing.")
     info, member_filename = _inspect_zip_member(state)
     member_ext = _file_extension(member_filename)
+    # A member that will be sliced is refused before extraction, so the dry
+    # run (which never extracts) and the real run fail the same way. A .3mf
+    # member is unknown until extracted; the slice step decides that one.
+    slice_refusal = dual_nozzle_slice_refusal(state.ctx.settings.printer_model)
+    if slice_refusal and _ext_would_slice(member_ext) and member_ext != ".3mf":
+        _job_fail(args, summary, "slice", EXIT_CONFIG_ERROR, slice_refusal)
     if member_ext in SLICEABLE_EXTENSIONS:
         predicted_remote_name = _predicted_sliced_remote_name(member_filename, getattr(args, "copies", 1))
     elif member_ext in PRINT_READY_EXTENSIONS:
@@ -522,6 +537,9 @@ def _prepare_sliceable_source(state: _JobState) -> bool:
     """Validate and slice a model source. Returns True when dry-run completed."""
     args = state.args
     summary = state.summary
+    slice_refusal = dual_nozzle_slice_refusal(state.ctx.settings.printer_model)
+    if slice_refusal:
+        _job_fail(args, summary, "slice", EXIT_CONFIG_ERROR, slice_refusal)
     summary["would_slice"] = True
     _require_single_plate_for_slice(state)
     predicted_remote_name = _predicted_sliced_remote_name(state.source_path, getattr(args, "copies", 1))

@@ -253,7 +253,7 @@ for the releases `plate` is tested with), then run `plate setup` so
 ### "This OrcaSlicer version is not supported yet"
 
 OrcaSlicer 2.5 ships its Bambu profiles packed in `resources/profiles/BBL.opc`
-instead of loose JSON files. `plate` reads the format used by 2.5.0 to 2.5.2 and
+instead of loose JSON files. `plate` reads the format used by 2.5.0 to 2.5.3 and
 unpacks it into your cache folder (see
 [Supported versions](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md#supported-versions)).
 This message means the file next to your `profiles_dir` is in a format `plate`
@@ -485,11 +485,11 @@ report shows no authorization requirement (Developer Mode is on, or the firmware
 does not ask for it), and `null` means the report does not say. Firmware that
 reports no usable `fun` or `flag3` shows `null`; that is not
 a fault, and it does not tell you Developer Mode is off. (The maintainer's P1P
-on firmware 01.09.01.00 reports `flag3`, so it shows `true`.) When a print feeds
-from the AMS, `plate go` and `plate tui` re-read the printer's status before
-they upload and stop with "Not starting the print: Developer Mode is off..."
-when it is off, keeping the sliced file. Otherwise the print start itself fails
-with `developer_mode_off`.
+on firmware 01.09.01.00 reports `flag3`, so it shows `true`.) Before uploading a
+print they will start, `plate go` and `plate tui` read the printer's status and
+stop with "Not starting the print: Developer Mode is off..." when it is off,
+keeping the sliced file. If that read fails or does not say, the print start
+itself fails with `developer_mode_off`.
 
 **Fix.** On the printer's screen, turn on **LAN Only Mode** in the network
 (WLAN) settings, then **Developer Mode** below it. Run `plate status` again:
@@ -513,8 +513,11 @@ any download, slice or upload, with exit `1` and, under `--json`,
 - `plate job` / `plate send` with `--confirm` (and without `--upload-only`)
 
 A `plate job` / `plate send` without `--confirm` that has to slice is refused
-later, at the slice step: exit `1`, `"failed_step": "slice"`, after any
-download. `--dry-run` does not predict that one.
+with exit `1` and `"failed_step": "slice"`, also before any download, slice or
+upload, and `--dry-run` predicts it. The exceptions are a `.3mf`, a ZIP holding
+a `.3mf`, and a URL whose path names no model file (a Printables page, an `?id=`
+link): their contents are unknown until the download or extraction, so one that
+needs slicing is refused after it.
 
 `plate preflight` shows the same limit as a non-fatal warning. What still works:
 `plate status`, `plate doctor`, `plate snapshot`, and `plate upload <file>`

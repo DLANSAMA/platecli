@@ -146,3 +146,18 @@ def model_for_product_name(name: object) -> PrinterModel | None:
 def supported_models_text() -> str:
     """``"P1P, P1S, ..."`` for messages."""
     return ", ".join(PRINTER_MODELS)
+
+
+def dual_nozzle_slice_refusal(printer_model) -> str | None:
+    """Why platecli will not slice for ``printer_model``, or ``None``.
+
+    The one message behind ``plate slice`` and the job pipeline's slice refusal.
+    """
+    model = get_model(printer_model)
+    if model is None or not model.dual_nozzle:
+        return None
+    return (
+        f"platecli can't slice for the {model.short_name} yet: it is a dual-nozzle printer and "
+        "platecli only builds single-nozzle jobs. Slice it in Bambu Studio or OrcaSlicer; "
+        "plate status, plate upload and plate snapshot still work."
+    )

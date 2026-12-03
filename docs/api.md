@@ -516,8 +516,11 @@ Print-start errors worth branching on:
   before the `--confirm` gate and before any network work. `job` / `send` give the
   same error up front when they would start a print (`--confirm` without
   `--upload-only`). A `job` / `send` without `--confirm` that has to slice is refused
-  at the slice step instead (`"failed_step": "slice"`, after any download); `--dry-run`
-  does not predict that.
+  with exit `1` and `"failed_step": "slice"`, also before any download, slice or upload,
+  and `--dry-run` predicts it. The exceptions are a `.3mf`, a ZIP holding a `.3mf`, and
+  a URL whose path names no model file (a Printables page, an `?id=` link): their
+  contents are unknown until the download or extraction, so one that needs slicing is
+  refused after it.
 - Developer Mode off: exit `4`, `"failed_step": "print"`, `"printed": false` and
   `"detail": {"cause": "developer_mode_off"}`. A reject with a reason that
   contains "verify failed" fires it at once. A report that says Developer Mode is off

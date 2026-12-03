@@ -12,6 +12,7 @@ import pytest
 
 from bambu_cli.commands import cmd_doctor, cmd_status
 from bambu_cli.commands.status import DEVELOPER_MODE_OFF_WARNING
+from bambu_cli.errors import BambuError, PrinterStatusIncomplete
 from bambu_cli.printer import BambuPrinter
 from bambu_cli.protocols import mqtt_cmd, mqtt_monitor
 from bambu_cli.protocols.mqtt_cmd import status_is_complete
@@ -310,7 +311,7 @@ def test_status_json_trays_keep_numeric_ids(capsys):
 
 def _doctor(tmp_path, monkeypatch, *, status, modules=None, model="P1S", verbose=False, **settings):
     printer = SimpleNamespace(
-        status=lambda **_kw: status,
+        status=status if callable(status) else (lambda **_kw: status),
         get_version=lambda **_kw: modules,
         get_ftp_client=lambda **_kw: mock.MagicMock(),
     )
@@ -427,3 +428,61 @@ def test_doctor_warns_when_configured_model_is_not_a_known_one(tmp_path, monkeyp
     modules = [{"name": "ota", "product_name": "Bambu Lab P2S"}]
     _doctor(tmp_path, monkeypatch, status=_snapshot(), modules=modules, model="Q9")
     assert any("config.json says Q9" in line and "plate setup --model P2S" in line for line in _warnings(log))
+
+
+def test_doctor_reads_flag3_authorization_bit_as_developer_mode_off(tmp_path, monkeypatch, capsys, log):
+    calls = []
+
+    def status(**kw):
+        calls.append(kw)
+        return _snapshot(flag3=0x228F | 0x10)
+
+    _doctor(tmp_path, monkeypatch, status=status)
+    payload = _doctor_json(capsys)
+    assert payload["developer_mode"] is False
+    assert any(DEVELOPER_MODE_OFF_WARNING in line for line in _warnings(log))
+    assert calls == [{"timeout": mock.ANY, "retries": 0}]
+
+
+def test_doctor_falls_back_to_liveness_probe_when_only_deltas_arrive(tmp_path, monkeypatch, capsys, log):
+    calls = []
+
+    def status(**kw):
+        calls.append(kw)
+        if kw.get("require_complete", True):
+            raise PrinterStatusIncomplete("only deltas")
+        return _snapshot()
+
+    _doctor(tmp_path, monkeypatch, status=status)
+    payload = _doctor_json(capsys)
+    assert payload["ok"] is True and payload["developer_mode"] is None
+    assert calls == [
+        {"timeout": mock.ANY, "retries": 0},
+        {"timeout": mock.ANY, "retries": 0, "require_complete": False},
+    ]
+
+
+def test_doctor_mqtt_step_still_fails_when_no_reply(tmp_path, monkeypatch, capsys, log):
+    calls = []
+
+    def status(**kw):
+        calls.append(kw)
+        return None
+
+    with pytest.raises(BambuError):
+        _doctor(tmp_path, monkeypatch, status=status)
+    payload = _doctor_json(capsys)
+    assert payload["ok"] is False and payload["failed_step"] == "mqtt"
+    assert len(calls) == 1
+
+
+def test_doctor_complete_snapshot_without_fun_or_flag3_is_null_with_one_read(tmp_path, monkeypatch, capsys, log):
+    calls = []
+
+    def status(**kw):
+        calls.append(kw)
+        return _snapshot()
+
+    _doctor(tmp_path, monkeypatch, status=status)
+    assert _doctor_json(capsys)["developer_mode"] is None
+    assert len(calls) == 1
