@@ -178,7 +178,7 @@ One-shot query returns printer state, temperatures, and a normalized AMS block:
 `status` works but print starts and controls are refused or dropped, and the
 human output warns about it. `true`: the report shows no authorization
 requirement (Developer Mode is on, or the firmware predates authorization
-control). `null`: the report does not say: it carries neither `fun` nor
+control). `null`: the report does not say: it carries no usable `fun` or
 `flag3`.
 
 Reports from 2025 firmware can carry the nozzle, bed and chamber temperatures
@@ -521,8 +521,9 @@ Print-start errors worth branching on:
 - Developer Mode off: exit `4`, `"failed_step": "print"`, `"printed": false` and
   `"detail": {"cause": "developer_mode_off"}`. A reject with a reason that
   contains "verify failed" fires it at once. A report that says Developer Mode is off
-  waits up to about 2 seconds for the printer's answer first, so a print the printer
-  accepted is never reported as failed; it does not wait out the acknowledgement timeout.
+  waits up to about 2 seconds for the printer's answer first, so a success acknowledgement
+  that follows the report within that time still counts as success; it does not wait out
+  the acknowledgement timeout.
 - No acknowledgement in time: exit `6`; the message adds a Developer Mode hint
   unless the reports showed it on.
 

@@ -29,7 +29,7 @@
       "type": "boolean"
     },
     "developer_mode": {
-      "description": "Whether the printer accepts plate's unsigned LAN commands, read from its MQTT report. false: Developer Mode is off (print starts and controls are refused or dropped; doctor still exits 0). null: the report does not say (the firmware did not report it).",
+      "description": "Whether the printer's MQTT report asks for signed LAN commands. false: Developer Mode is off (print starts and controls are refused or dropped; doctor still exits 0). true: the report shows no authorization requirement. null: the report does not say (the firmware did not report it).",
       "type": [
         "boolean",
         "null"

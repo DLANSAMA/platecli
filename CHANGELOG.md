@@ -20,8 +20,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **`plate status` and `plate doctor` report Developer Mode.** On a printer whose
   firmware has Bambu's authorization control, print starts and controls are refused
   until LAN Only Mode and Developer Mode are on. `status --json` and `doctor --json`
-  gain `developer_mode` (`true`, `false` or `null` when the report carries neither `fun`
-  nor `flag3`), and the human output warns when it is `false`. `doctor --json`
+  gain `developer_mode` (`true`, `false` or `null` when the report carries no usable `fun`
+  or `flag3`), and the human output warns when it is `false`. `doctor --json`
   also gains `reported_model`, and `doctor` warns when the printer names a different
   model from `config.json`.
 - **Status reads 2025 firmware.** Nozzle, bed and chamber temperatures that arrive
@@ -45,8 +45,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **A print that fails because Developer Mode is off says so.** The print start
   exits `4` (`detail.cause: "developer_mode_off"`) when the printer rejects it with
   "verify failed", or when a report shows Developer Mode off and the printer sends no
-  answer within about 2 seconds (so a print the printer accepted is never reported as
-  failed), instead of waiting out the acknowledgement timeout; a timeout adds a Developer
+  answer within about 2 seconds (a success acknowledgement that follows within that time still counts as success), instead of waiting out the acknowledgement timeout; a timeout adds a Developer
   Mode hint unless Developer Mode was seen on. When the print feeds from the AMS, `plate go`
   and `plate tui` stop before uploading ("Not starting the print: Developer Mode is off...",
   sliced file kept) if the status re-read shows it off; otherwise the print start itself fails.

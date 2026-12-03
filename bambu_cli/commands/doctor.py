@@ -196,7 +196,9 @@ def cmd_doctor(args, ctx=None):
         if dev_mode is False:
             logger.warning(f"   ⚠️  {DEVELOPER_MODE_OFF_WARNING}")
         elif dev_mode:
-            logger.info("   ✅ Printer accepts LAN commands from plate (Developer Mode is on, or not required).")
+            logger.info(
+                "   ✅ Printer does not ask for signed LAN commands (Developer Mode is on, or this firmware does not need it)."
+            )
         elif verbose:
             logger.info("      Developer Mode: could not tell (the firmware did not report it).")
     else:

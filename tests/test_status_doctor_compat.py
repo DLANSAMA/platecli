@@ -351,7 +351,7 @@ def test_doctor_developer_mode_on_has_no_warning(tmp_path, monkeypatch, capsys, 
     _doctor(tmp_path, monkeypatch, status=_snapshot(fun="3EC18FFF9CFF"))
     assert _doctor_json(capsys)["developer_mode"] is True
     assert _warnings(log) == []
-    assert any("Printer accepts LAN commands" in call.args[0] for call in log.info.call_args_list)
+    assert any("does not ask for signed LAN commands" in call.args[0] for call in log.info.call_args_list)
 
 
 def test_doctor_developer_mode_unknown_is_null_and_quiet_unless_verbose(tmp_path, monkeypatch, capsys, log):

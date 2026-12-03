@@ -481,8 +481,9 @@ drops print starts, G-code and motion.
 Developer Mode off, and `plate doctor` prints the same warning.
 `plate status --json` and `plate doctor --json` carry a top-level
 `developer_mode`: `false` means off (`doctor` still exits `0`), `true` means the
-printer accepts plate's commands, and `null` means the printer's report does not
-say. Firmware that reports neither `fun` nor `flag3` shows `null`; that is not
+report shows no authorization requirement (Developer Mode is on, or the firmware
+does not ask for it), and `null` means the report does not say. Firmware that
+reports no usable `fun` or `flag3` shows `null`; that is not
 a fault, and it does not tell you Developer Mode is off. (The maintainer's P1P
 on firmware 01.09.01.00 reports `flag3`, so it shows `true`.) When a print feeds
 from the AMS, `plate go` and `plate tui` re-read the printer's status before

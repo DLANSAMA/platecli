@@ -115,13 +115,13 @@ def normalize_report(report: Any) -> Any:
 
 
 def developer_mode(report: Any) -> bool | None:
-    """Whether the printer accepts platecli's unsigned LAN commands.
+    """Whether the printer's report allows platecli's unsigned LAN commands.
 
     ``False``: authorization control requires signed commands (Developer Mode
     is off); status still works, but print starts and controls are refused or
-    silently dropped. ``True``: it accepts them (Developer Mode is on, or the
-    firmware predates authorization control). ``None``: the report does not
-    say, as with firmware that sends neither ``fun`` nor ``flag3``.
+    silently dropped. ``True``: the report shows no such requirement
+    (Developer Mode is on, or the firmware does not ask for it). ``None``: the
+    report does not say: it has no usable ``fun`` or ``flag3``.
     ``fun`` wins whenever the printer sends a non-empty one.
     """
     if not isinstance(report, Mapping):

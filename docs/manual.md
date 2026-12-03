@@ -136,7 +136,7 @@ has the access code can control the printer (see [SECURITY.md](https://github.co
 `plate status` and `plate doctor` show what the printer reports: `plate status`
 warns when Developer Mode is off, and `status --json` and `doctor --json` carry
 `developer_mode` (`true`, `false`, or `null`). `null` means the printer does not
-say: its report carries neither the `fun` nor the `flag3` field. If a print is refused with
+say: its report carries no usable `fun` or `flag3` field. If a print is refused with
 "verify failed", or print starts time out while `status` works, see
 [Developer Mode](https://github.com/DLANSAMA/platecli/blob/main/docs/troubleshooting.md#a-print-is-refused-with-verify-failed-or-print-starts-time-out-developer-mode)
 in the troubleshooting guide.
