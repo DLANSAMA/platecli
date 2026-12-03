@@ -20,8 +20,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **`plate status` and `plate doctor` report Developer Mode.** On a printer whose
   firmware has Bambu's authorization control, print starts and controls are refused
   until LAN Only Mode and Developer Mode are on. `status --json` and `doctor --json`
-  gain `developer_mode` (`true`, `false` or `null` when the printer does not say, as
-  P1 and A1 firmware), and the human output warns when it is `false`. `doctor --json`
+  gain `developer_mode` (`true`, `false` or `null` when the report carries neither `fun`
+  nor `flag3`), and the human output warns when it is `false`. `doctor --json`
   also gains `reported_model`, and `doctor` warns when the printer names a different
   model from `config.json`.
 - **Status reads 2025 firmware.** Nozzle, bed and chamber temperatures that arrive
@@ -31,19 +31,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 ### Changed
 
 - **A dual-nozzle printer is refused before any work, with a plain message.** `plate slice`,
-  `plate print`, and `job` / `send` with `--confirm` exit `1` with `failed_step: "config"`
-  on the H2D, H2D Pro, H2C and X2D, because dual-nozzle jobs need a per-nozzle AMS
-  mapping `plate` does not build. `--dry-run` predicts the same refusal, uploads still
-  work, and `preflight` adds a non-fatal warning.
+  `plate print`, and `job` / `send` with `--confirm` (without `--upload-only`) exit `1`
+  with `failed_step: "config"` on the H2D, H2D Pro, H2C and X2D, before any download,
+  slice or upload, because dual-nozzle jobs need a per-nozzle AMS mapping `plate` does
+  not build. `--dry-run` predicts that refusal. A `job` / `send` without `--confirm` that
+  has to slice is refused at the slice step instead (`failed_step: "slice"`, after any
+  download), which `--dry-run` does not predict. Uploads still work, and `preflight`
+  adds a non-fatal warning.
 - **Print start on the 2025 printers uses `ftp:///model/<file>`** instead of
   `file:///sdcard/model/<file>`, with integer `auto_bed_leveling` and
   `extrude_cali_flag` and `vibration_cali` off. The P1, X1 and A1 payload is byte for
   byte what it was.
-- **A print that fails because Developer Mode is off says so at once.** The print start
-  exits `4` (`detail.cause: "developer_mode_off"`) when a report shows Developer Mode off
-  or the printer rejects it with "verify failed", instead of waiting out the acknowledgement
-  timeout; a timeout adds a Developer Mode hint unless Developer Mode was seen on. `plate go`
-  and `plate tui` stop before uploading when their status read shows it off.
+- **A print that fails because Developer Mode is off says so.** The print start
+  exits `4` (`detail.cause: "developer_mode_off"`) when the printer rejects it with
+  "verify failed", or when a report shows Developer Mode off and the printer sends no
+  answer within about 2 seconds (so a print the printer accepted is never reported as
+  failed), instead of waiting out the acknowledgement timeout; a timeout adds a Developer
+  Mode hint unless Developer Mode was seen on. When the print feeds from the AMS, `plate go`
+  and `plate tui` stop before uploading ("Not starting the print: Developer Mode is off...",
+  sliced file kept) if the status re-read shows it off; otherwise the print start itself fails.
 - **`plate status` names AMS trays like the TUI** (`AMS A`, `A1` to `A4`). The JSON is unchanged.
 - **`plate gcode` and the pre-sliced file scan hold the chamber to 65 °C.** `M141` and
   `M191` above `MAX_CHAMBER_TEMP_C` are refused, and `B` on `M104` / `M109` is read as a temperature.

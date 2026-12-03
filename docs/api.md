@@ -176,10 +176,10 @@ One-shot query returns printer state, temperatures, and a normalized AMS block:
 `developer_mode` is a top-level key and is always present (`true`, `false` or
 `null`), read from the printer's report. `false`: Developer Mode is off, so
 `status` works but print starts and controls are refused or dropped, and the
-human output warns about it. `true`: the printer accepts plate's unsigned LAN
-commands (Developer Mode is on, or the firmware predates authorization
-control). `null`: the report does not say, as with P1 and A1 firmware that
-sends neither field.
+human output warns about it. `true`: the report shows no authorization
+requirement (Developer Mode is on, or the firmware predates authorization
+control). `null`: the report does not say: it carries neither `fun` nor
+`flag3`.
 
 Reports from 2025 firmware can carry the nozzle, bed and chamber temperatures
 packed under `device` instead of as `nozzle_temper`, `bed_temper` and
@@ -514,11 +514,15 @@ Print-start errors worth branching on:
 
 - Dual-nozzle printers (H2D, H2D Pro, H2C, X2D): exit `1`, `"failed_step": "config"`,
   before the `--confirm` gate and before any network work. `job` / `send` give the
-  same error when they would start a print (`--confirm` without `--upload-only`).
+  same error up front when they would start a print (`--confirm` without
+  `--upload-only`). A `job` / `send` without `--confirm` that has to slice is refused
+  at the slice step instead (`"failed_step": "slice"`, after any download); `--dry-run`
+  does not predict that.
 - Developer Mode off: exit `4`, `"failed_step": "print"`, `"printed": false` and
-  `"detail": {"cause": "developer_mode_off"}`. It fires as soon as a report says
-  Developer Mode is off, or the printer rejects the command with a reason that
-  contains "verify failed", instead of waiting out the acknowledgement timeout.
+  `"detail": {"cause": "developer_mode_off"}`. A reject with a reason that
+  contains "verify failed" fires it at once. A report that says Developer Mode is off
+  waits up to about 2 seconds for the printer's answer first, so a print the printer
+  accepted is never reported as failed; it does not wait out the acknowledgement timeout.
 - No acknowledgement in time: exit `6`; the message adds a Developer Mode hint
   unless the reports showed it on.
 
@@ -597,7 +601,7 @@ best-effort — same LAN protocols, not claimed hardware-verified.
 | OS | Linux (CI), macOS (CI), Windows (CI) | All three are first-class; Windows is the binding coverage leg |
 | Python | 3.10, 3.12, 3.14 (CI) | Requires Python ≥ 3.10; 3.11/3.13 expected to work, not in the matrix |
 | Printers | P1P and P1S on real hardware | Slice and print, unverified on hardware: X1, X1C, X1E, A1, A1 mini, P2S, H2S, A2L. Monitor and upload only (slicing and print start are refused, exit `1`): H2D, H2D Pro, H2C, X2D (dual nozzle). The 2025 printers (P2S, H2S, A2L, H2D, H2D Pro, H2C, X2D) need OrcaSlicer 2.5.0 or newer, and their behaviour comes from OrcaSlicer 2.5.2's profiles and the open-source ha-bambulab and Bambuddy clients, not from hardware. `plate snapshot` is direct on P1, A1 and A2L; X1, P2S, H2 and X2D cameras need the opt-in Docker streamer, and the H2 series needs LAN Only Liveview on |
-| Firmware | P1P on 01.09.01.00: `doctor` and `status` read it over MQTT and FTPS (checked 2026-11-09). A one-time `light` on/off was applied by the printer with no authorization message. Print start and motion were not re-checked on this firmware | A Bambu firmware update can break MQTT/FTPS without warning — run `plate doctor` after upgrades. Bambu's [January 2025 authorization update](https://blog.bambulab.com/firmware-update-introducing-new-authorization-control-system-2) restricts some LAN control (print start, motion, temperature) on firmware that enforces it; X1 came first and P/A series "at a future date". Which firmware enforces it on your printer is unverified here; `plate status` and `plate doctor` show it as `developer_mode`, and with Developer Mode on the printer accepts platecli's unsigned commands |
+| Firmware | P1P on 01.09.01.00: `doctor` and `status` read it over MQTT and FTPS (checked 2026-11-09). A one-time `light` on/off was applied by the printer with no authorization message. Print start and motion were not re-checked on this firmware | A Bambu firmware update can break MQTT/FTPS without warning — run `plate doctor` after upgrades. Bambu's [January 2025 authorization update](https://blog.bambulab.com/firmware-update-introducing-new-authorization-control-system-2) restricts some LAN control (print start, motion, temperature) on firmware that enforces it; X1 came first and P/A series "at a future date". Which firmware enforces it on your printer is unverified here; `plate status` and `plate doctor` show it as `developer_mode`. That the printer accepts platecli's unsigned commands with Developer Mode on is what the open-source ha-bambulab and Bambuddy clients report; it has not been run on a printer that enforces authorization. The one hardware reading: the maintainer's P1P on firmware 01.09.01.00 sends `flag3` without the authorization bit (and no `fun`), so `plate status` and `plate doctor` show `developer_mode` true there, and its `get_version` `product_name` "Bambu Lab P1P" gives `reported_model` "P1P" |
 | OrcaSlicer | hermetic stub in CI; real Orca on the maintainer's machine | Install via the platform command `plate` prints when it is missing |
 
 Status is **Beta, pre-1.0**. Do not treat this matrix as a 1.0 support promise.

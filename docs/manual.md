@@ -88,12 +88,15 @@ plate doctor            # connectivity + cert-pin check (add -v for the LAN IP a
 
 `plate` slices and prints for the single-nozzle models. For the dual-nozzle
 models it monitors and uploads only: `status`, `doctor`, `upload` and
-`snapshot` work, but `slice`, `print`, and a `job` / `send` that would slice or
-start a print are refused with exit `1` (`failed_step: "config"`) before any
-work is done. Dual-nozzle jobs need a per-nozzle AMS mapping that `plate` does
-not build yet; `plate upload <file>` and start the print on the printer's
-screen. `job` / `send` of an already sliced file without `--confirm` (or with
-`--upload-only`) still uploads.
+`snapshot` work, but `slice`, `print`, and `job` / `send` with `--confirm`
+(without `--upload-only`) are refused with exit `1` (`failed_step: "config"`)
+before any download, slice or upload. Dual-nozzle jobs need a per-nozzle AMS
+mapping that `plate` does not build yet; `plate upload <file>` and start the
+print on the printer's screen. `job` / `send` of an already sliced file without
+`--confirm` (or with `--upload-only`) still uploads. A `job` / `send` without
+`--confirm` that has to slice is refused at the slice step instead (exit `1`,
+`failed_step: "slice"`), after any download, and `--dry-run` does not predict
+that.
 
 | `model` in config | Printer | Slices and prints | Camera | Needs OrcaSlicer |
 |---|---|---|---|---|
@@ -133,7 +136,7 @@ has the access code can control the printer (see [SECURITY.md](https://github.co
 `plate status` and `plate doctor` show what the printer reports: `plate status`
 warns when Developer Mode is off, and `status --json` and `doctor --json` carry
 `developer_mode` (`true`, `false`, or `null`). `null` means the printer does not
-say, as P1 and A1 firmware that does not report it. If a print is refused with
+say: its report carries neither the `fun` nor the `flag3` field. If a print is refused with
 "verify failed", or print starts time out while `status` works, see
 [Developer Mode](https://github.com/DLANSAMA/platecli/blob/main/docs/troubleshooting.md#a-print-is-refused-with-verify-failed-or-print-starts-time-out-developer-mode)
 in the troubleshooting guide.
