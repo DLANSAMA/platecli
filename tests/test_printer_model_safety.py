@@ -87,7 +87,7 @@ def test_resolve_printer_model_accepts_product_names(raw, expected):
     assert resolve_printer_model(raw) == expected
 
 
-@pytest.mark.parametrize("raw", ["H2D", "P2S", "A2", "", None, 123, "P1P 0.4 nozzle"])
+@pytest.mark.parametrize("raw", ["H3C", "Ender 3", "A2", "", None, 123, "P1P 0.4 nozzle", "H2", "P2"])
 def test_resolve_printer_model_rejects_unknown(raw):
     assert resolve_printer_model(raw) is None
 
@@ -99,7 +99,7 @@ def test_settings_resolve_product_name_to_model_key():
 def test_settings_keep_unknown_model_visible_instead_of_defaulting():
     # The raw name must survive so the slicer can refuse it by name; turning it
     # into "P1P" here is exactly the silent fallback being removed.
-    assert Settings.from_config({"model": "H2D"}).printer_model == "H2D"
+    assert Settings.from_config({"model": "H3C"}).printer_model == "H3C"
 
 
 # --- slicing -----------------------------------------------------------------
@@ -107,9 +107,9 @@ def test_settings_keep_unknown_model_visible_instead_of_defaulting():
 
 def test_unknown_model_refuses_to_slice(stub_slice):
     with pytest.raises(BambuError) as caught:
-        stub_slice("H2D")
+        stub_slice("H3C")
     assert caught.value.exit_code == EXIT_CONFIG_ERROR
-    assert "H2D" in str(caught.value)
+    assert "H3C" in str(caught.value)
     assert os.listdir(stub_slice.outdir) == []
 
 
@@ -158,8 +158,8 @@ def test_setup_normalize_model_rejects_unknown_instead_of_defaulting():
     from bambu_cli.setup_cmd.common import _normalize_model
 
     assert _normalize_model("A1 mini") == "A1M"
-    with pytest.raises(ValueError, match="H2D"):
-        _normalize_model("H2D")
+    with pytest.raises(ValueError, match="H3C"):
+        _normalize_model("H3C")
 
 
 def test_noninteractive_setup_requires_a_model(tmp_path, monkeypatch, capsys):
@@ -199,7 +199,7 @@ def test_config_validate_flags_unknown_model(tmp_path, monkeypatch):
     cfg_path = tmp_path / "config.json"
     cfg_path.write_text(
         json.dumps(
-            {"printer_ip": "192.0.2.10", "serial": "01S00A000000000", "model": "H2D", "access_code": "12345678"}
+            {"printer_ip": "192.0.2.10", "serial": "01S00A000000000", "model": "H3C", "access_code": "12345678"}
         ),
         encoding="utf-8",
     )
@@ -208,7 +208,7 @@ def test_config_validate_flags_unknown_model(tmp_path, monkeypatch):
     monkeypatch.setattr(common_mod, "_config_path", lambda: str(cfg_path))
     checks = {check["name"]: check for check in collect_preflight_checks()}
     assert checks["printer-model"]["status"] == "error"
-    assert "H2D" in checks["printer-model"]["message"]
+    assert "H3C" in checks["printer-model"]["message"]
 
 
 def test_every_supported_model_resolves_to_itself():
@@ -219,7 +219,7 @@ def test_every_supported_model_resolves_to_itself():
 def test_interactive_model_prompt_reasks_until_supported(monkeypatch):
     from bambu_cli.setup_cmd import wizard as wizard_mod
 
-    answers = iter(["H2D", "", "a1 mini"])
+    answers = iter(["H3C", "", "a1 mini"])
     monkeypatch.setattr(wizard_mod, "_prompt_text", lambda msg, args=None: next(answers))
     # Nothing detected: a blank answer is not accepted as "P1P".
     assert wizard_mod._prompt_printer_model(argparse.Namespace(json=False), None) == "A1M"
@@ -239,3 +239,126 @@ def test_interactive_model_prompt_blank_takes_detected_model(monkeypatch):
 
     monkeypatch.setattr(wizard_mod, "_prompt_text", lambda msg, args=None: "")
     assert wizard_mod._prompt_printer_model(argparse.Namespace(json=False), "X1C") == "X1C"
+
+
+# --- 2025 printers -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("model, short", [("H2D", "H2D"), ("H2DPRO", "H2D Pro"), ("H2C", "H2C"), ("X2D", "X2D")])
+def test_dual_nozzle_model_is_refused_before_any_work(stub_slice, model, short):
+    with pytest.raises(BambuError) as caught:
+        stub_slice(model)
+    assert caught.value.exit_code == EXIT_CONFIG_ERROR
+    assert str(caught.value) == (
+        f"platecli can't slice for the {short} yet: it is a dual-nozzle printer and platecli only builds "
+        "single-nozzle jobs. Slice it in Bambu Studio or OrcaSlicer; plate status, plate upload and "
+        "plate snapshot still work."
+    )
+    assert os.listdir(stub_slice.outdir) == []
+
+
+def test_dual_nozzle_refusal_carries_the_same_fields_as_the_unknown_model_one(stub_slice):
+    with pytest.raises(BambuError) as unknown:
+        stub_slice("H3C")
+    with pytest.raises(BambuError) as dual:
+        stub_slice("H2DPRO")
+    assert dual.value.failed_step == unknown.value.failed_step == "config"
+    assert dual.value.exit_code == unknown.value.exit_code == EXIT_CONFIG_ERROR
+    assert set(dual.value.extra) == set(unknown.value.extra)
+    assert dual.value.extra["model"] == "H2DPRO"
+
+
+@pytest.mark.parametrize("model, short", [("P2S", "P2S"), ("H2S", "H2S"), ("A2L", "A2L")])
+def test_missing_machine_profile_names_the_orca_release_that_has_it(stub_slice, model, short):
+    with pytest.raises(BambuError) as caught:
+        stub_slice(model)
+    assert caught.value.exit_code == EXIT_CONFIG_ERROR
+    assert f"The {short} needs OrcaSlicer 2.5.0 or newer; older OrcaSlicer releases have no profiles for it." in str(
+        caught.value
+    )
+
+
+def test_missing_machine_profile_of_an_old_model_has_no_orca_release_note(stub_slice):
+    with pytest.raises(BambuError) as caught:
+        stub_slice("A1M")
+    assert "needs OrcaSlicer" not in str(caught.value)
+
+
+def _preflight_checks(tmp_path, monkeypatch, model):
+    from bambu_cli import config as config_mod
+    from bambu_cli.setup_cmd import common as common_mod
+    from bambu_cli.setup_cmd.preflight import collect_preflight_checks
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {"printer_ip": "192.0.2.10", "serial": "01S00A000000000", "model": model, "access_code": "12345678"}
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(cfg_path, 0o600)
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", str(cfg_path))
+    monkeypatch.setattr(common_mod, "_config_path", lambda: str(cfg_path))
+    return {check["name"]: check for check in collect_preflight_checks()}
+
+
+@pytest.mark.parametrize("model", ["P2S", "H2S", "A2L", "H2DPRO"])
+def test_preflight_accepts_the_new_models(tmp_path, monkeypatch, model):
+    checks = _preflight_checks(tmp_path, monkeypatch, model)
+    assert checks["printer-model"]["status"] != "error"
+    assert model in checks["printer-model"]["message"]
+
+
+def test_preflight_warns_that_dual_nozzle_slicing_is_not_supported(tmp_path, monkeypatch):
+    checks = _preflight_checks(tmp_path, monkeypatch, "H2D Pro")
+    assert checks["printer-model"]["status"] == "ok"
+    assert checks["slicing-support"]["status"] == "warning"
+    assert "can't slice for the H2D Pro yet" in checks["slicing-support"]["message"]
+    assert "slicing-support" not in _preflight_checks(tmp_path, monkeypatch, "P2S")
+
+
+def test_preflight_profiles_check_names_the_orca_release_for_a_new_model(tmp_path):
+    from bambu_cli.setup_cmd.preflight import _profiles_dir_check
+
+    profiles = build_profiles_dir(str(tmp_path))
+    check = _profiles_dir_check(profiles, "P2S", "0.4")
+    assert check["status"] == "error"
+    assert (
+        "The P2S needs OrcaSlicer 2.5.0 or newer; older OrcaSlicer releases have no profiles for it."
+        in (check["message"])
+    )
+    assert "needs OrcaSlicer" not in _profiles_dir_check(profiles, "A1M", "0.4")["message"]
+
+
+@pytest.mark.parametrize("raw, key", [("H2D Pro", "H2DPRO"), ("P2S", "P2S"), ("Bambu Lab H2D Pro", "H2DPRO")])
+def test_setup_stores_the_key_for_the_new_models(raw, key):
+    from bambu_cli.setup_cmd.common import _normalize_model
+
+    assert _normalize_model(raw) == key
+
+
+def test_noninteractive_setup_accepts_h2d_pro_and_p2s(tmp_path, monkeypatch):
+    from bambu_cli.setup_cmd import common as common_mod
+    from bambu_cli.setup_cmd.wizard import _cmd_setup_noninteractive
+
+    cfg_path = tmp_path / "config.json"
+    monkeypatch.setattr(common_mod, "_config_path", lambda: str(cfg_path))
+    monkeypatch.setenv("PLATE_TEST_CODE", "12345678")
+    for raw, key in (("H2D Pro", "H2DPRO"), ("P2S", "P2S")):
+        args = argparse.Namespace(
+            printer_ip="192.0.2.10",
+            serial="01S00A000000000",
+            access_code=None,
+            access_code_env="PLATE_TEST_CODE",
+            access_code_file=str(tmp_path / "access_code"),
+            model=raw,
+            nozzle=None,
+            orca_slicer=str(tmp_path / "OrcaSlicer"),
+            profiles_dir=str(tmp_path / "profiles"),
+            cert_fingerprint=None,
+            insecure_tls=False,
+            force=True,
+            json=True,
+        )
+        _cmd_setup_noninteractive(args)
+        assert json.loads(cfg_path.read_text(encoding="utf-8"))["model"] == key

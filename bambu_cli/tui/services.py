@@ -388,7 +388,7 @@ def ams_view(snapshot: StatusSnapshot) -> AmsView | None:
     """The AMS units and external spool, or None when there is nothing to show."""
     if not snapshot.ok or not snapshot.ams:
         return None
-    from bambu_cli.ams import tray_label
+    from bambu_cli.ams import tray_label, unit_label
 
     units = []
     # parse_ams only emits dicts, but this runs on the UI thread: a malformed
@@ -402,8 +402,7 @@ def ams_view(snapshot: StatusSnapshot) -> AmsView | None:
             for tray in unit.get("trays") or []
             if isinstance(tray, dict)
         )
-        letter = tray_label(unit_id, 0)[:-1]
-        title = f"AMS {letter}" if len(letter) == 1 else f"AMS {unit_id}"
+        title = f"AMS {unit_label(unit_id)}"
         units.append(AmsUnitView(title=title, detail=_unit_detail(unit), trays=trays))
     raw_external = snapshot.ams.get("external_tray")
     external = _tray_view(raw_external, "Ext", external=True) if isinstance(raw_external, dict) else None

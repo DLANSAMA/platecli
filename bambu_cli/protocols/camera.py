@@ -41,7 +41,8 @@ def _grab_camera_frame_direct(
 ):
     """Grab one JPEG frame from a P1/A1 printer camera using Bambu's native TLS
     port-6000 protocol (the same one Bambu Studio uses). Returns JPEG bytes, or
-    None if no frame is obtained. Requires no Docker. X1-series use RTSP instead.
+    None if no frame is obtained. Requires no Docker. X1, P2S, H2 and X2D cameras
+    stream RTSP instead.
 
     ``create_connection`` and ``ssl_context_factory`` default to the real
     ``socket.create_connection`` / ``ssl.create_default_context``; tests inject

@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from bambu_cli.printer_models import PRINTER_MODELS
+
 
 def _version_from_pyproject() -> str | None:
     """Read project.version from the source-tree pyproject.toml, if present."""
@@ -92,6 +94,11 @@ SLICE_INFO_MAX_READ_BYTES = 65536  # 64 KB limit for .3mf slice_info.config
 BAMBU_ERROR_FILE_NOT_FOUND = 83935248  # 0x0500C010
 BAMBU_ERROR_FILE_NOT_FOUND_HEX = "0x0500C010"
 
+#: Where the printer keeps uploaded print files, as an FTPS path. The upload
+#: builds its remote path from this and the print-start URL points at the same
+#: directory, so the two cannot disagree.
+PRINTER_MODEL_DIR = "/model/"
+
 # Physical safety bounds for slice / print options (Bambu-class FDM printers).
 # Nozzle: ambient through high-temp engineering filaments (~300 °C); reject absurd values.
 # Bed: Bambu heated beds top out near 120 °C; allow headroom to 150.
@@ -100,6 +107,10 @@ MIN_NOZZLE_TEMP_C = 0
 MAX_NOZZLE_TEMP_C = 350
 MIN_BED_TEMP_C = 0
 MAX_BED_TEMP_C = 150
+# Chamber: the highest any Bambu printer heats its chamber to (H2 series and X2D 65 °C,
+# X1E 60 °C, per Bambuddy's model table). The firmware clamps printers with lower
+# ceilings, as with the global nozzle/bed ceilings above.
+MAX_CHAMBER_TEMP_C = 65
 MAX_AMS_SLOT_INDEX = 15
 
 # File-type tables
@@ -175,8 +186,9 @@ PRINTER_CONFIG_COMMANDS = {
 LOCAL_COMMANDS = {"slice", "orient", "preview", "download", "preflight", "setup", "config", "go", "tui"}
 PRINTER_NETWORK_COMMANDS = PRINTER_CONFIG_COMMANDS - LOCAL_COMMANDS
 
-# Printer families whose camera is captured with the direct port-6000 TLS grab
-# rather than the BambuP1Streamer RTSP container (X1-series fall back to Docker).
-# Lives here rather than in a command module so both `doctor` and `preflight`
-# can read it without an upward import.
-DIRECT_CAMERA_MODELS = ("P1P", "P1S", "A1", "A1M")
+# Printer models whose camera is captured with the direct port-6000 TLS grab
+# rather than the BambuP1Streamer RTSP container (the RTSP-camera models fall
+# back to Docker). Derived from the printer table. Lives here rather than in a
+# command module so both `doctor` and `preflight` can read it without an upward
+# import.
+DIRECT_CAMERA_MODELS = tuple(key for key, model in PRINTER_MODELS.items() if model.direct_camera)

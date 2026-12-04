@@ -20,7 +20,31 @@ from bambu_cli.download import (
     _sanitize_download_filename,
 )
 from bambu_cli.printables import is_printables_url
+from bambu_cli.printer_models import get_model
 from bambu_cli.slicer import _sliced_output_path
+
+
+def dual_nozzle_refusal(printer_model) -> str | None:
+    """Why platecli will not start a print on ``printer_model``, or ``None``.
+
+    The one definition behind every refusal: ``plate print`` and the job
+    pipeline (its real run and its ``--dry-run`` prediction) all ask here, so a
+    dry run reports exactly what the real run will do. A model that is not in
+    the table is not refused here; an unknown model is the slicer's to refuse.
+    """
+    model = get_model(printer_model)
+    if model is None or not model.dual_nozzle:
+        return None
+    return (
+        f"platecli can't start prints on the {model.short_name} yet: dual-nozzle printers need a per-nozzle "
+        "AMS mapping that platecli does not build. Upload with plate upload <file> and start the print "
+        "on the printer's screen."
+    )
+
+
+def job_would_print(args) -> bool:
+    """Whether this job asks to start a print: ``--confirm`` without ``--upload-only``."""
+    return bool(_namespace_get(args, "confirm", False)) and not bool(_namespace_get(args, "upload_only", False))
 
 
 def _ext_would_slice(ext):

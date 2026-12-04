@@ -11,6 +11,7 @@ def test_cmd_print_uses_context_printer():
     fake_printer = MagicMock()
     ctx = MagicMock(spec=RuntimeContext)
     ctx.printer.return_value = fake_printer
+    ctx.settings = argparse.Namespace(printer_model="P1P")
 
     args = argparse.Namespace(
         file="model.gcode",

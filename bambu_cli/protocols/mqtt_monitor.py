@@ -20,6 +20,7 @@ from bambu_cli.protocols.mqtt_cmd import (
     _teardown_mqtt_client,
     decode_report,
 )
+from bambu_cli.report_compat import normalize_report
 from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import get_sequence_id
 
@@ -112,7 +113,7 @@ def monitor_status(args, printer):
             if data is None:
                 return
             if isinstance(data.get("print"), dict):
-                merged.update(data["print"])
+                merged.update(normalize_report(data["print"]))
                 p = merged
                 state = p.get("gcode_state", "UNKNOWN")
                 pct = _coerce_int(p.get("mc_percent", 0))

@@ -20,6 +20,7 @@ from bambu_cli import config as config_mod
 from bambu_cli import setup_cmd
 from bambu_cli.constants import DIRECT_CAMERA_MODELS as _DIRECT_CAMERA_MODELS
 from bambu_cli.errors import BambuError
+from bambu_cli.printer_models import PRINTER_MODELS
 from tests.bambu_test_base import settings_ctx
 
 # Deliberately non-real values: 127.0.0.1 and CONTRACTTEST* mirror the fixture
@@ -92,10 +93,10 @@ class TestPreflightDockerCheck(unittest.TestCase):
     Verified on hardware: a P1P produced a 104 KB JPEG with no Docker present.
     """
 
-    def _docker_check(self, model):
+    def _docker_check(self, model, **settings):
         cfg = {"printer_ip": "127.0.0.1", "serial": "SN", "access_code": "x"}
         with (
-            settings_ctx(printer_model=model),
+            settings_ctx(printer_model=model, **settings),
             patch("bambu_cli.setup_cmd.preflight.load_config", return_value=cfg),
             patch("shutil.which", return_value=None),  # no docker on PATH
         ):
@@ -113,6 +114,27 @@ class TestPreflightDockerCheck(unittest.TestCase):
         check = self._docker_check("X1C")
         self.assertEqual(check["status"], "warning")
         self.assertIn("BambuP1Streamer", check["message"])
+
+    def test_every_rtsp_model_warns_and_names_the_rtsp_models(self):
+        rtsp = [m for m in PRINTER_MODELS.values() if not m.direct_camera]
+        names = [m.short_name for m in rtsp]
+        self.assertTrue(rtsp)
+        for model in rtsp:
+            with self.subTest(model=model.key):
+                check = self._docker_check(model.key)
+                self.assertEqual(check["status"], "warning")
+                for name in names:
+                    self.assertIn(name, check["message"])
+
+    def test_camera_direct_only_names_the_rtsp_models(self):
+        names = [m.short_name for m in PRINTER_MODELS.values() if not m.direct_camera]
+        for model in PRINTER_MODELS:
+            with self.subTest(model=model):
+                check = self._docker_check(model, camera_direct_only=True)
+                self.assertEqual(check["status"], "ok")
+                self.assertIn("camera_direct_only", check["message"])
+                for name in names:
+                    self.assertIn(name, check["message"])
 
 
 if __name__ == "__main__":

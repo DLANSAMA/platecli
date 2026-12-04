@@ -149,6 +149,13 @@
       "required": [],
       "additionalProperties": true,
       "description": "Normalised AMS trays and external spool for --ams-mapping; null when the printer has no AMS."
+    },
+    "developer_mode": {
+      "description": "Whether the printer's report asks for signed LAN commands. false: Developer Mode is off, so status works but print starts and controls are refused or dropped. true: the report shows no authorization requirement (Developer Mode is on, or the firmware does not ask for it). null: the printer's report does not say (the firmware did not report it).",
+      "type": [
+        "boolean",
+        "null"
+      ]
     }
   },
   "additionalProperties": true

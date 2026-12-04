@@ -60,9 +60,9 @@ __all__ = [
     "resolve_profiles_dir",
 ]
 
-# OrcaSlicer releases a real ``plate slice`` has been run against (2026-11-24,
-# Linux AppImages). 2.4.x was never tried, so it is not listed.
-SUPPORTED_ORCA_VERSIONS = ("2.3.1", "2.5.0", "2.5.1", "2.5.2")
+# OrcaSlicer releases a real ``plate slice`` has been run against (2026-12-02,
+# Linux AppImages only). 2.4.x was never tried, so it is not listed.
+SUPPORTED_ORCA_VERSIONS = ("2.3.1", "2.5.0", "2.5.1", "2.5.2", "2.5.3")
 NEWEST_SUPPORTED_ORCA = SUPPORTED_ORCA_VERSIONS[-1]
 
 _MAGIC = 0x4F52435A  # the bytes "ZCRO"

@@ -27,6 +27,20 @@
     },
     "printer_reachable": {
       "type": "boolean"
+    },
+    "developer_mode": {
+      "description": "Whether the printer's MQTT report asks for signed LAN commands. false: Developer Mode is off (print starts and controls are refused or dropped; doctor still exits 0). true: the report shows no authorization requirement. null: the report does not say (the firmware did not report it).",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "reported_model": {
+      "description": "The model key (for example H2DPRO) the printer's get_version reply names, or null when the firmware reports no recognisable product name.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "additionalProperties": true

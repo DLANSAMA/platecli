@@ -5,7 +5,13 @@ import sys
 
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.config import get_upload_timeout
-from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR, EXIT_NETWORK_ERROR, EXIT_PRINTER_ERROR
+from bambu_cli.constants import (
+    EXIT_COMMAND_ERROR,
+    EXIT_FILE_ERROR,
+    EXIT_NETWORK_ERROR,
+    EXIT_PRINTER_ERROR,
+    PRINTER_MODEL_DIR,
+)
 from bambu_cli.context import RuntimeContext
 from bambu_cli.download.naming import (
     _is_print_ready_name,
@@ -236,7 +242,7 @@ def cmd_upload(args, ctx=None):
             on_resume = lambda n: progress.update(task_id, completed=n)
         success = printer.upload_file(
             filepath,
-            f"/model/{filename}",
+            f"{PRINTER_MODEL_DIR}{filename}",
             timeout=get_upload_timeout(args),
             progress_callback=upload_callback,
             on_resume=on_resume,
@@ -279,7 +285,7 @@ def cmd_files(args, ctx=None):
     json_mode = bool(_namespace_get(args, "json", False))
     try:
         printer = ctx.printer()
-        files = printer.list_files("/model/")
+        files = printer.list_files(PRINTER_MODEL_DIR)
         if files is None:
             raise Exception("Failed to list files via printer API")
         remote_files = [{"name": _portable_basename(path), "path": path} for path in files]
@@ -345,7 +351,7 @@ def cmd_delete(args, ctx=None):
 
     try:
         printer = ctx.printer()
-        if printer.delete_file(f"/model/{filename}"):
+        if printer.delete_file(f"{PRINTER_MODEL_DIR}{filename}"):
             logger.info(f"🗑️  Deleted {filename} from printer")
             if bool(_namespace_get(args, "json", False)):
                 from bambu_cli.contracts import Delete

@@ -55,6 +55,30 @@ class _Ctx:
         "M140 T0 S200",
         "M190 T0 S900",
         "M104 S200 T1 S9999",
+        "M141 S70",  # chamber
+        "M141 S65.5",
+        "M191 S90",
+        "M191 R90",
+        "m141 s500",
+        "M141 T0 S99",
+        "M104 B400",  # Marlin autotemp maximum
+        "M109 B351",
+        "M104 S200 B9999",
+        "M104 B2e3",
+        "M104 B250T0",
+        "M109 B-5",
+        "M104 S220 ;S999",
+        "M104 S200 ; from 3 then S999",
+        "M104 S220 ; Set nozzle ; M104 S999",
+        "M140 S60 ; bed ; M141 S70",  # an M word in the comment switches heater
+        "G28 ; M104 S999",
+        "M141 S40 ; R70",
+        "M104 S200 ; B999",
+        "M104 S2e3 ; fine",  # the code part is still read strictly
+        "M104 S(Set) nozzle 220",
+        "M104 (Set nozzle) S2e3",  # parenthesised comments are code
+        "M104 S220 ; layer 5 ; then S9999",
+        "M104 S220 ; " + "9" * 400 + " S" + "9" * 400,
     ],
 )
 def test_out_of_range_or_unreadable_heater_values_are_refused_before_sending(gcode):
@@ -75,3 +99,69 @@ def test_ordinary_g_code_still_passes(gcode):
     ctx = _Ctx()
     cmd_gcode(argparse.Namespace(code=gcode, confirm=True, json=False), ctx=ctx)
     assert len(ctx.printer_obj.sent) == 1
+
+
+@pytest.mark.parametrize(
+    "gcode",
+    [
+        "M141 S65",
+        "M141 S0",
+        "M191 S60",
+        "M191 R65",
+        "M141 B500",  # B is a temperature word on M104/M109 only
+        "M190 B500",
+        "M140 B500",
+        "M104 B350",
+        "M109 B250 S200",
+        "M104 S220 ; Set nozzle",
+        "M104 S220 ; Set nozzle temperature",
+        "M140 S60 ; Bed temp, wait",
+        "M104 S220;Set nozzle",
+        "M104 S220 ;S220",
+        "M104 S220 ; S-5",
+        "M104 S220 ; S",
+        "M104 S220 ; Move S99.x later",  # prose M without a number is not a command
+        "M104 S220 ; Set nozzle ; M141 S40",
+        "G28 ; S999",
+        "M190 S60 ; wait for 180 s",  # prose: a unit after a number is not a temperature word
+        "M104 S220 ; takes 400 ms",
+        "M140 S60 ; timeout is 300",
+        "M104 S200 ; from 3 S 999",
+        "M104 S220 ; M106 S999",  # a fan command in the comment
+        "M104 S220 ; G1 S999",
+        "M106 S255 ; B999",
+        "M" + "9" * 400,
+    ],
+)
+def test_comments_and_new_words_that_are_fine_pass(gcode):
+    assert _heater_problem(gcode) is None
+    ctx = _Ctx()
+    cmd_gcode(argparse.Namespace(code=gcode, confirm=True, json=False), ctx=ctx)
+    assert len(ctx.printer_obj.sent) == 1
+
+
+def test_chamber_refusal_names_the_heater_and_limit():
+    assert _heater_problem("M141 S70") == "Chamber temperature 70 °C is above the 65 °C limit."
+    assert _heater_problem("M191 S90") == "Chamber temperature 90 °C is above the 65 °C limit."
+
+
+def test_unreadable_word_message_ignores_the_comment():
+    assert _heater_problem("M104 S2e3 ; note") == "Unreadable nozzle temperature 'S2e3'; write it as a plain number such as S220."
+    assert _heater_problem("M104 B2e3") == "Unreadable nozzle temperature 'B2e3'; write it as a plain number such as B220."
+
+
+def test_over_limit_in_a_comment_reports_the_number():
+    assert _heater_problem("M104 S200 ; S999") == "Nozzle temperature 999 °C is above the 350 °C limit."
+    assert _heater_problem("M104 B999 ; x") == "Nozzle temperature 999 °C is above the 350 °C limit."
+
+
+def test_chamber_limit_matches_the_constant():
+    from bambu_cli.constants import MAX_CHAMBER_TEMP_C
+
+    assert MAX_CHAMBER_TEMP_C == 65
+    assert _heater_problem(f"M141 S{MAX_CHAMBER_TEMP_C}") is None
+    assert _heater_problem(f"M141 S{MAX_CHAMBER_TEMP_C + 1}") is not None
+
+
+def test_non_ascii_gcode_is_still_refused_even_in_a_comment():
+    assert _heater_problem("M104 S220 ; caf\u00e9") == "G-code must be plain ASCII."

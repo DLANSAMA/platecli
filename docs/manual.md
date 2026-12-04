@@ -35,6 +35,8 @@ Four steps, in order. None of them needs a slicer setting or a flag.
    shown next to it: the **IP address**, the **serial number**, and the
    **LAN access code**. The access code is *not* your Bambu account password,
    and it changes whenever LAN mode is toggled or the printer is factory-reset.
+   If the printer's firmware has Bambu's authorization control, also turn on
+   Developer Mode (see [Developer Mode](#developer-mode)).
 3. **Run `plate setup`.** It asks for those three values and auto-detects
    OrcaSlicer. `plate doctor` afterwards checks the connection end to end
    (see [Setup](#setup)).
@@ -82,6 +84,64 @@ plate doctor            # connectivity + cert-pin check (add -v for the LAN IP a
   <img alt="plate doctor: config, MQTT, and FTPS health checks with TLS-pin verification against a real printer" src="https://raw.githubusercontent.com/DLANSAMA/platecli/main/docs/doctor-dark.gif">
 </picture>
 
+### Supported printers
+
+`plate` slices and prints for the single-nozzle models. For the dual-nozzle
+models it monitors and uploads only: `status`, `doctor`, `upload` and
+`snapshot` work, but `slice`, `print`, and `job` / `send` with `--confirm`
+(without `--upload-only`) are refused with exit `1` (`failed_step: "config"`)
+before any download, slice or upload. Dual-nozzle jobs need a per-nozzle AMS
+mapping that `plate` does not build yet; `plate upload <file>` and start the
+print on the printer's screen. `job` / `send` of an already sliced file without
+`--confirm` (or with `--upload-only`) still uploads. A `job` / `send` without
+`--confirm` that has to slice is refused too (exit `1`, `failed_step: "slice"`),
+before any download, and `--dry-run` predicts it; a `.3mf`, a ZIP holding a
+`.3mf`, and a URL whose path names no model file are judged after the download
+or extraction, since their contents are unknown until then.
+
+| `model` in config | Printer | Slices and prints | Camera | Needs OrcaSlicer |
+|---|---|---|---|---|
+| `P1P`, `P1S` | P1P, P1S | yes (run on real hardware) | direct | no minimum |
+| `X1C`, `X1`, `X1E` | X1 Carbon, X1, X1E | yes | RTSP, opt-in streamer | no minimum |
+| `A1`, `A1M` | A1, A1 mini | yes | direct | no minimum |
+| `P2S` | P2S | yes | RTSP, opt-in streamer | 2.5.0 or newer |
+| `H2S` | H2S | yes | RTSP, opt-in streamer | 2.5.0 or newer |
+| `A2L` | A2L | yes | direct | 2.5.0 or newer |
+| `H2D`, `H2DPRO`, `H2C`, `X2D` | H2D, H2D Pro, H2C, X2D | no: dual nozzle, monitor and upload only | RTSP, opt-in streamer | 2.5.0 or newer |
+
+Only the P1P and P1S have run `plate`. For every other model, the profile
+names, camera type and print-start format come from OrcaSlicer 2.5.2's
+profiles and from the open-source ha-bambulab and Bambuddy clients, not from
+hardware, so treat them as unverified. `plate setup --model` also accepts
+`A1 mini`, `X1 Carbon` and `H2D Pro` as spellings. A model that is not in the
+table is refused for slicing rather than guessed.
+
+The 2025 printers (P2S, H2S, A2L, H2D, H2D Pro, H2C, X2D) have no profiles in
+OrcaSlicer older than 2.5.0. With an older OrcaSlicer, `plate preflight` and
+`plate slice` report the missing machine profile and add "needs OrcaSlicer
+2.5.0 or newer".
+
+### Developer Mode
+
+Printers whose firmware has Bambu's authorization control require every LAN
+command to be signed. `plate` does not sign commands, so on such a printer
+`plate status` still works but print starts and controls are refused or
+dropped until Developer Mode is on. On the printer's screen, turn on **LAN Only
+Mode** in the network (WLAN) settings, then **Developer Mode** below it.
+
+This has a cost: with LAN Only Mode on, the printer leaves Bambu's cloud. The
+Bambu Handy app and cloud printing stop working until you turn it off again.
+Developer Mode also turns command signing off, so anyone on your network who
+has the access code can control the printer (see [SECURITY.md](https://github.com/DLANSAMA/platecli/blob/main/SECURITY.md)).
+
+`plate status` and `plate doctor` show what the printer reports: `plate status`
+warns when Developer Mode is off, and `status --json` and `doctor --json` carry
+`developer_mode` (`true`, `false`, or `null`). `null` means the printer does not
+say: its report carries no usable `fun` or `flag3` field. If a print is refused with
+"verify failed", or print starts time out while `status` works, see
+[Developer Mode](https://github.com/DLANSAMA/platecli/blob/main/docs/troubleshooting.md#a-print-is-refused-with-verify-failed-or-print-starts-time-out-developer-mode)
+in the troubleshooting guide.
+
 ## OrcaSlicer
 
 Slicing shells out to OrcaSlicer, so `plate` needs two paths: the **binary** and
@@ -101,7 +161,7 @@ loads; a folder that merely exists is not enough.
 
 ### Supported versions
 
-Slicing is tested with OrcaSlicer **2.3.1** and **2.5.0 to 2.5.2** (Linux
+Slicing is tested with OrcaSlicer **2.3.1** and **2.5.0 to 2.5.3** (Linux
 AppImage builds; 2.4.x and the macOS and Windows builds of 2.5 have not been
 run, and the Flatpak is [not supported yet](#install)).
 
@@ -252,7 +312,7 @@ The wizard walks these steps:
 1. **Source** — paste a Printables page, a direct STL/3MF/ZIP link, or a local file path (re-prompts on a bad URL, up to three tries).
 2. **Printer** — shows the configured printer and asks you to confirm it. If no printer is configured yet, it offers to run `plate setup` for you first.
 3. **Material** — `PLA` / `PETG` / `ABS` / `TPU`. Each preset carries the correct nozzle and bed temperatures. If your printer has an AMS, the currently-loaded filament is detected and offered as the default (marked *(detected in AMS)*); if that read fails for any reason, it falls back to `PLA` without slowing you down.
-4. **Quality** — `draft` / `standard` / `fine` (mapping to OrcaSlicer's 0.28 / 0.20 / 0.12 mm profiles).
+4. **Quality** — `draft` / `standard` / `fine` (mapping to OrcaSlicer's 0.28 / 0.20 / 0.12 mm profiles). The 2025 printers have no 0.28 mm preset, so `draft` picks the coarsest of the 0.28 and 0.24 mm presets the model has, which is 0.24 mm there. Their 0.12 mm preset is called "High Quality" (the H2D and H2D Pro call it "Fine"); `plate` finds a preset by its layer height.
 5. **Supports** — one yes/no question for models with big overhangs.
 6. **Preview** — it downloads and slices, then shows an estimated print time and filament weight *before* anything is sent.
 7. **Confirm** — a default-**No** gate. Answering Yes is the deliberate-action equivalent of `job --confirm` and starts the print. Declining offers an upload-only path; declining that keeps the sliced file rather than deleting it.
@@ -355,7 +415,7 @@ plate snapshot --json                   # machine-readable result
 
 Every `--json` response includes `captured_at` (ISO-8601 UTC timestamp) and `sha256` (hex digest of the JPEG bytes). Agents should compare these fields across captures to confirm a fresh frame was received before sending the image to a user. Use `--unique` when taking repeated snapshots — it inserts a UTC timestamp into the filename so successive captures never silently overwrite each other.
 
-P1/A1-class printers are captured directly over TLS port 6000 — no extra software. X1-series cameras are RTSP and need the Docker streamer, which is **opt-in** (`camera_allow_streamer` or `--allow-camera-streamer`) because it does not honour `cert_fingerprint`. A failed direct grab aborts unless you opt in. `camera_port` defaults to loopback-only (`127.0.0.1:1985:1984`); set it to `0.0.0.0:1985:1984` only if you deliberately want the unauthenticated feed on the LAN.
+P1, A1 and A2L cameras are captured directly over TLS port 6000 — no extra software. X1, P2S, H2 and X2D cameras stream RTSP and need the Docker streamer, which is **opt-in** (`camera_allow_streamer` or `--allow-camera-streamer`) because it does not honour `cert_fingerprint`. A failed direct grab aborts unless you opt in. The H2 series (H2S, H2D, H2D Pro, H2C) also needs **LAN Only Liveview** turned on in the printer's LAN settings, or the camera does not answer. `camera_port` defaults to loopback-only (`127.0.0.1:1985:1984`); set it to `0.0.0.0:1985:1984` only if you deliberately want the unauthenticated feed on the LAN.
 
 ## Global flags
 
@@ -372,7 +432,7 @@ P1/A1-class printers are captured directly over TLS port 6000 — no extra softw
 `slice` accepts common mesh formats in the precedence order STL > STEP/STP > OBJ > 3MF > G-code. It decides which way up the model prints, and shows you, before OrcaSlicer runs; see [Orientation](#orientation-how-the-model-sits-on-the-plate). When mapping filaments to AMS slots, mapping arguments take zero-or-positive slot indexes.
 
 To decide that mapping, read what is actually loaded first: `plate status`
-shows each AMS unit's trays (filament type, colour, and remaining %), and
+shows each AMS unit's trays (filament type, colour, and remaining %), labelled the way the printer and Bambu Studio label them (`AMS A`, trays `A1` to `A4`), and
 `status --json` includes a normalized `ams` block agents can consume directly:
 
 ```json
@@ -482,15 +542,15 @@ or manually.
 | `insecure_tls` | no | `false` | Disable TLS verification (last resort; CLI warns when true) |
 | `username` | no | `bblp` | MQTT username |
 | `mqtt_port` | no | `8883` | MQTTS port |
-| `model` / `printer_model` | no | `P1P` | Printer model token for slicing |
+| `model` / `printer_model` | no | `P1P` | Printer model key: `P1P`, `P1S`, `X1C`, `X1`, `X1E`, `A1`, `A1M`, `P2S`, `H2S`, `A2L`, `H2D`, `H2DPRO`, `H2C`, `X2D` (see [Supported printers](#supported-printers)). Dual-nozzle models cannot be sliced or printed to |
 | `nozzle` / `nozzle_size` | no | `0.4` | Nozzle diameter string |
 | `orca_slicer` | for slice | auto-detect | Path to OrcaSlicer binary |
 | `profiles_dir` | for slice | auto-detect | Path to OrcaSlicer `profiles/BBL` directory |
-| `camera_image` | no | `bambu_p1_streamer` | Docker image for the opt-in X1-style streamer |
+| `camera_image` | no | `bambu_p1_streamer` | Docker image for the opt-in RTSP-camera streamer |
 | `camera_container_name` | no | `bambu_camera` | Docker container name |
 | `camera_port` | no | `127.0.0.1:1985:1984` | Docker publish mapping; loopback-only by default. Set to `0.0.0.0:1985:1984` to expose on the LAN (see [SECURITY.md](https://github.com/DLANSAMA/platecli/blob/main/SECURITY.md)) |
 | `camera_stream_url` | no | derived | Must be localhost if set; used for Docker frame fetch |
-| `camera_allow_streamer` | no | `false` | Opt in to the unpinned Docker/RTSP streamer when the direct grab fails. Required for X1-series. Also available as `--allow-camera-streamer`. |
+| `camera_allow_streamer` | no | `false` | Opt in to the unpinned Docker/RTSP streamer when the direct grab fails. Required for the RTSP-camera printers (X1, P2S, H2, X2D). Also available as `--allow-camera-streamer`. |
 | `camera_direct_only` | no | `false` | When `true`, forbids the Docker streamer even if `camera_allow_streamer` is set. Does not imply TLS verification — combine with `cert_fingerprint`. |
 | Timeouts | no | package defaults | Optional `network_timeout`, `slicer_timeout`, `command_timeout`, `upload_timeout` (seconds) |
 
@@ -545,7 +605,7 @@ pip install .
 
 ## Support matrix
 
-OS × Python is what CI runs. Printers: the P1 series is tested on real hardware, everything else is best-effort. The full table (including camera caveats and firmware) lives in [docs/api.md](api.md#support-matrix).
+OS × Python is what CI runs. Printers: only the P1P and P1S are tested on real hardware, everything else is best-effort. The full table (including camera caveats and firmware) lives in [docs/api.md](api.md#support-matrix).
 
 ## Project layout
 

@@ -5,6 +5,76 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Added
+
+- **P2S, H2S and A2L can be sliced for and printed to; H2D, H2D Pro, H2C and X2D can be monitored and uploaded to.** One table of printers (`bambu_cli/printer_models.py`)
+  now holds each model's OrcaSlicer names, nozzle count, camera type, print-start
+  format and the OrcaSlicer release it needs; `plate setup`, `--model` help and the
+  `preflight` / `doctor` camera notes read it. The 2025 printers need OrcaSlicer 2.5.0
+  or newer, and `preflight` / `slice` say so when the machine profile is missing
+  ("needs OrcaSlicer 2.5.0 or newer"). Only the P1P and P1S have run `plate`: the
+  rest comes from OrcaSlicer 2.5.2's profiles and the open-source ha-bambulab and
+  Bambuddy clients, not from hardware. `--quality draft` picks the coarsest of the
+  0.28 and 0.24 mm presets a model has (0.24 mm on the 2025 printers), and the 0.12
+  and 0.16 mm presets are found by height under their 2025 names.
+- **OrcaSlicer 2.5.3 is supported.** A real slice with the 2.5.3 Linux AppImage for the P1P
+  and the P2S matched 2.5.2's G-code (only the `M73` progress markers and the time estimate
+  changed), so `newest_supported_orca` is now `2.5.3`.
+- **`plate status` and `plate doctor` report Developer Mode.** On a printer whose
+  firmware has Bambu's authorization control, print starts and controls are refused
+  until LAN Only Mode and Developer Mode are on. `status --json` and `doctor --json`
+  gain `developer_mode` (`true`, `false` or `null` when the report carries no usable `fun`
+  or `flag3`), and the human output warns when it is `false`. `doctor --json`
+  also gains `reported_model`, and `doctor` warns when the printer names a different
+  model from `config.json`. `doctor` reads a full status snapshot for these, falling back
+  to its quick connectivity check only when the printer sends nothing but partial updates.
+- **Status reads 2025 firmware.** Nozzle, bed and chamber temperatures that arrive
+  packed under `device` are unpacked before the snapshot is checked, so `plate status`,
+  `--monitor` and the held TUI session complete on those printers.
+
+### Changed
+
+- **A dual-nozzle printer is refused before any work, with a plain message.** `plate slice`,
+  `plate print`, and `job` / `send` with `--confirm` (without `--upload-only`) exit `1`
+  with `failed_step: "config"` on the H2D, H2D Pro, H2C and X2D, before any download,
+  slice or upload, because dual-nozzle jobs need a per-nozzle AMS mapping `plate` does
+  not build. `--dry-run` predicts that refusal. A `job` / `send` without `--confirm` that
+  has to slice is refused with `failed_step: "slice"`, also before any download, slice or
+  upload and in `--dry-run` too. A `.3mf`, a ZIP holding a `.3mf`, and a URL whose path
+  names no model file (a Printables page, an `?id=` link) are judged after the download
+  or extraction instead, since their contents are unknown until then. Uploads still work, and `preflight` adds a
+  non-fatal warning.
+- **Print start on the 2025 printers uses `ftp:///model/<file>`** instead of
+  `file:///sdcard/model/<file>`, with integer `auto_bed_leveling` and
+  `extrude_cali_flag` and `vibration_cali` off. The P1, X1 and A1 payload is byte for
+  byte what it was.
+- **A print that fails because Developer Mode is off says so.** The print start
+  exits `4` (`detail.cause: "developer_mode_off"`) when the printer rejects it with
+  "verify failed", or when a report shows Developer Mode off and the printer sends no
+  answer within about 2 seconds (a success acknowledgement that follows within that time still counts as success), instead of waiting out the acknowledgement timeout; a timeout adds a Developer
+  Mode hint unless Developer Mode was seen on. Before uploading a print they will start,
+  `plate go` and `plate tui` read the printer's status and stop there ("Not starting the
+  print: Developer Mode is off...", sliced file kept) when it shows Developer Mode off, for
+  AMS and external-spool prints alike; if that read fails or does not say, the print start
+  itself catches it.
+- **`plate status` names AMS trays like the TUI** (`AMS A`, `A1` to `A4`). The JSON is unchanged.
+- **`plate gcode` and the pre-sliced file scan hold the chamber to 65 °C.** `M141` and
+  `M191` above `MAX_CHAMBER_TEMP_C` are refused, and `B` on `M104` / `M109` is read as a temperature.
+
+### Fixed
+
+- **`plate gcode "M104 S220 ; Set nozzle"` is no longer refused.** Words in a `;` comment
+  are only checked for over-limit numbers glued to `S`, `R` or `B`; a comment such as
+  `; S999` on a heater line is still refused.
+- **`plate config show` no longer prints credentials in URLs.** `camera_stream_url` and any
+  other `*_url` key lose a `user:password@` part and every query-string and fragment value
+  (`?token=<redacted>`, names kept), in human and `--json` output.
+- **AMS HT units are named and tracked.** A unit with id 128-135 shows as `AMS HT-A`
+  (BambuStudio's name) instead of `128·1`, and its tray is marked active when it feeds.
+  How a print command numbers an AMS HT tray is not known yet, so `--ams-mapping`
+  refuses 128-135 with a message that says so, and `plate go` / `plate tui` neither feed
+  from one nor offer its filament as detected.
+
 ## [0.7.0] - 2026-12-02
 
 ### Agent safety

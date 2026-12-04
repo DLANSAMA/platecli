@@ -3,8 +3,9 @@
 ``plate gcode`` sends one line straight to the printer, and a pre-sliced 3MF
 (downloaded, or exported by another slicer) carries G-code that platecli never
 generated. Both must stay under the 350 °C nozzle / 150 °C bed ceilings that
-``slice --set`` already enforces: a typo such as ``M104 S2200`` must not reach
-the heater because it came in by another path.
+``slice --set`` already enforces, and under the 65 °C chamber ceiling: a typo
+such as ``M104 S2200`` must not reach the heater because it came in by another
+path.
 
 Rank 10: stdlib and ``constants`` only.
 """
@@ -13,7 +14,7 @@ import re
 import zipfile
 import zlib
 
-from bambu_cli.constants import MAX_BED_TEMP_C, MAX_NOZZLE_TEMP_C
+from bambu_cli.constants import MAX_BED_TEMP_C, MAX_CHAMBER_TEMP_C, MAX_NOZZLE_TEMP_C
 
 __all__ = [
     "MAX_LINE_BYTES",
@@ -25,47 +26,87 @@ __all__ = [
 
 # One G-code word: a letter and the numeric text right after it.
 _WORD = re.compile(r"([A-Za-z])[ \t]*([-+]?[0-9.]*)", re.ASCII)
+# In a comment a word is a letter with a number glued to it ("S999"): "180 s" or "400 ms" is prose.
+_COMMENT_WORD = re.compile(r"([A-Za-z])([-+]?[0-9.]*)", re.ASCII)
 _PLAIN_TEMPERATURE = re.compile(r"\+?[0-9]+(?:\.[0-9]+)?", re.ASCII)
-# Heater commands and the limit their S (and Marlin's R) temperature must stay under.
+# Heater commands: (label, limit, temperature letters). S is the target and R
+# Marlin's wait-for-target; B is Marlin's autotemp maximum on M104/M109.
 _HEATERS = {
-    104: ("nozzle", MAX_NOZZLE_TEMP_C),
-    109: ("nozzle", MAX_NOZZLE_TEMP_C),
-    140: ("bed", MAX_BED_TEMP_C),
-    190: ("bed", MAX_BED_TEMP_C),
+    104: ("nozzle", MAX_NOZZLE_TEMP_C, "SRB"),
+    109: ("nozzle", MAX_NOZZLE_TEMP_C, "SRB"),
+    140: ("bed", MAX_BED_TEMP_C, "SR"),
+    190: ("bed", MAX_BED_TEMP_C, "SR"),
+    141: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
+    191: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
 }
 # A file line whose command is a heater command (after an optional line number).
 # Firmware runs the first word of a line, so only those lines can set a heater.
-_HEATER_LINE = re.compile(rb"[ \t]*(?:[Nn][0-9]+[ \t]*)?[Mm][ \t]*0*1(?:04|09|40|90)(?![0-9])")
+_HEATER_LINE = re.compile(rb"[ \t]*(?:[Nn][0-9]+[ \t]*)?[Mm][ \t]*0*1(?:04|09|40|41|90|91)(?![0-9])")
+# The number a comment word starts with ("S999", "S999x"); signs and exponents do not count.
+_LEADING_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
+
+
+def _heater_for(value):
+    """The heater table row for the M-code number text ``value``, or None."""
+    if _PLAIN_TEMPERATURE.fullmatch(value):
+        try:
+            return _HEATERS.get(int(float(value)))
+        except OverflowError:  # a few hundred digits: float() gives inf
+            return None
+    return None
+
+
+def _comment_problem(comment, heater):
+    """Over-limit temperatures in a ``;`` comment, which the firmware never runs.
+
+    Comments are prose ("Set nozzle"), so unreadable words are not refused; only
+    a temperature letter immediately followed by a number above the limit is.
+    An M or G word with a number glued to it switches the heater context, as it
+    would in code.
+    """
+    for match in _COMMENT_WORD.finditer(comment):
+        letter, value = match.group(1).upper(), match.group(2)
+        if letter in ("G", "M"):
+            if value:
+                heater = _heater_for(value) if letter == "M" else None
+            continue
+        if heater is None or letter not in heater[2]:
+            continue
+        number = _LEADING_NUMBER.match(value)
+        if number and float(number.group()) > heater[1]:
+            return f"{heater[0].capitalize()} temperature {number.group()} °C is above the {heater[1]} °C limit."
+    return None
 
 
 def heater_problem(gcode):
     """Why ``gcode`` would set a heater past the limits, or None.
 
-    Deliberately conservative: comments are scanned too, and a temperature
-    that is not a plain decimal (``S2e3``, ``S0x3E8``, ``S250T0``) is refused
-    because firmware parsers read those forms differently.
+    Deliberately conservative: a temperature that is not a plain decimal
+    (``S2e3``, ``S0x3E8``, ``S250T0``) is refused because firmware parsers read
+    those forms differently. Text after the first ``;`` is a comment: it is only
+    checked for over-limit numbers (``M104 S200 ; S999`` is refused), never for
+    readability. Parenthesised comments are part of the code and read strictly.
     """
     if not gcode.isascii():
         return "G-code must be plain ASCII."
+    code, _, comment = gcode.partition(";")
     heater = None
-    for match in _WORD.finditer(gcode):
+    for match in _WORD.finditer(code):
         letter, value = match.group(1).upper(), match.group(2)
         # T is a parameter here, not a new command: "M104 T0 S3000" heats tool 0.
         if letter in ("G", "M"):
-            heater = None
-            if letter == "M" and _PLAIN_TEMPERATURE.fullmatch(value):
-                heater = _HEATERS.get(int(float(value)))
+            heater = _heater_for(value) if letter == "M" else None
             continue
-        if heater is None or letter not in ("S", "R"):
+        if heater is None or letter not in heater[2]:
             continue
-        label, limit = heater
+        label, limit, _letters = heater
         end = match.end()
-        if not _PLAIN_TEMPERATURE.fullmatch(value) or (end < len(gcode) and gcode[end].isalpha()):
-            token = gcode[match.start() :].split(None, 1)[0].split(";", 1)[0]
+        if not _PLAIN_TEMPERATURE.fullmatch(value) or (end < len(code) and code[end].isalpha()):
+            token = code[match.start() :].split(None, 1)[0]
             return f"Unreadable {label} temperature '{token}'; write it as a plain number such as {letter}220."
         if float(value) > limit:
             return f"{label.capitalize()} temperature {value} °C is above the {limit} °C limit."
-    return None
+    return _comment_problem(comment, heater) if comment else None
 
 
 # Firmware ends a line at LF, CR or CRLF. Files are read in bounded chunks so a
@@ -185,16 +226,16 @@ def _targets(code):
     for match in _WORD.finditer(code):
         letter, value = match.group(1).upper(), match.group(2)
         if letter in ("G", "M"):
-            heater = None
-            if letter == "M" and _PLAIN_TEMPERATURE.fullmatch(value):
-                heater = _HEATERS.get(int(float(value)))
-        elif heater is not None and letter in ("S", "R") and _PLAIN_TEMPERATURE.fullmatch(value):
+            heater = _heater_for(value) if letter == "M" else None
+        elif heater is not None and letter in heater[2] and _PLAIN_TEMPERATURE.fullmatch(value):
             yield heater[0], float(value)
 
 
 def _peaks_in(fh, peaks):
     for _number, code in _heater_codes(fh):
         for label, value in _targets(code):
+            if label == "chamber":  # confirmation screens show nozzle and bed only
+                continue
             peaks[label] = max(value, peaks.get(label, value))
 
 

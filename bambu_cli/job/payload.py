@@ -7,6 +7,8 @@ import re
 from urllib.parse import quote
 
 from bambu_cli.argutils import namespace_get as _namespace_get
+from bambu_cli.constants import PRINTER_MODEL_DIR
+from bambu_cli.printer_models import PrinterModel
 
 
 def _print_next_command(args, basename, plate=None):
@@ -30,26 +32,47 @@ def _print_next_command(args, basename, plate=None):
 
 
 def generate_print_payload(
-    basename, use_ams=False, ams_mapping=None, timelapse=False, bed_leveling=True, flow_cali=True, plate=1
+    basename,
+    use_ams=False,
+    ams_mapping=None,
+    timelapse=False,
+    bed_leveling=True,
+    flow_cali=True,
+    plate=1,
+    *,
+    model: PrinterModel | None = None,
 ):
     """Generate the JSON payload for the print command.
 
     ``plate`` picks ``Metadata/plate_<n>.gcode`` inside the 3MF. It was always
     plate 1, which the printer rejects when only another plate is sliced.
+
+    ``model`` is the configured printer's row in ``printer_models``. ``None``
+    (and any model with ``sdcard_url``) keeps the payload the P1 printers were
+    tested with. Newer printers refuse ``file:///sdcard/...`` and want
+    ``ftp:///...``; they also decide bed leveling and flow calibration from
+    ``auto_bed_leveling`` / ``extrude_cali_flag`` and calibrate anyway when those
+    are missing, so those are sent as integers, with vibration calibration off.
     """
-    # Files are stored in /sdcard/model/ on the printer (referenced via the url field below).
+    # The directory is the one the FTPS upload writes to (PRINTER_MODEL_DIR).
     encoded_basename = quote(basename, safe="")
+    newer_firmware = model is not None and not model.sdcard_url
+    url = (
+        f"ftp://{PRINTER_MODEL_DIR}{encoded_basename}"
+        if newer_firmware
+        else (f"file:///sdcard{PRINTER_MODEL_DIR}{encoded_basename}")
+    )
     print_cmd = {
         "sequence_id": "0",
         "command": "project_file",
         "param": f"Metadata/plate_{int(plate)}.gcode",
         "subtask_name": basename,
-        "url": f"file:///sdcard/model/{encoded_basename}",
+        "url": url,
         "bed_type": "auto",
         "timelapse": timelapse,
         "bed_leveling": bed_leveling,
         "flow_cali": flow_cali,
-        "vibration_cali": True,
+        "vibration_cali": not newer_firmware,
         "layer_inspect": False,
         "use_ams": use_ams,
         "profile_id": "0",
@@ -57,6 +80,9 @@ def generate_print_payload(
         "subtask_id": "0",
         "task_id": "0",
     }
+    if newer_firmware:
+        print_cmd["auto_bed_leveling"] = 1 if bed_leveling else 0
+        print_cmd["extrude_cali_flag"] = 1 if flow_cali else 0
 
     if use_ams and ams_mapping is not None:
         print_cmd["ams_mapping"] = ams_mapping
@@ -67,6 +93,7 @@ def generate_print_payload(
 
 def _parse_print_options(args):
     """Validate print-only options and return the parsed AMS mapping."""
+    from bambu_cli.ams import is_ams_ht
     from bambu_cli.constants import MAX_AMS_SLOT_INDEX
 
     raw_mapping = getattr(args, "ams_mapping", None)
@@ -86,6 +113,13 @@ def _parse_print_options(args):
     if not all(re.fullmatch(r"[0-9]+", part) for part in parts):
         return None, "Invalid AMS mapping format. Use comma-separated integers like '0' or '0,1,2'"
     mapping = [int(part) for part in parts]
+    if any(is_ams_ht(slot) for slot in mapping):
+        return (
+            None,
+            "AMS HT trays (128-135) can't be used in --ams-mapping yet: platecli does not know how a print "
+            "command numbers them. Start this print from the printer's screen or Bambu Studio, or load the "
+            "filament in an AMS slot (0-15) or the external spool.",
+        )
     if any(slot > MAX_AMS_SLOT_INDEX for slot in mapping):
         return (
             None,
