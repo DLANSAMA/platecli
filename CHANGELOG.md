@@ -7,6 +7,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Added
 
+- **`plate ams` controls the AMS: status, filament settings, slot switch.** `plate ams status`
+  shows the normalised tray view (the same shape `status --json` carries under `ams`): what
+  filament is in which slot, what is active, and the external spool. `plate ams set --slot N
+  --type PLA [--tray-info-idx GFA01] [--color F2F2F2] [--nozzle-temp-min 190 --nozzle-temp-max 240]`
+  sends `ams_filament_setting` — the same edit Bambu Studio's slot editor does, so a re-labelled
+  spool feeds with the right profile; it is metadata only and needs no `--confirm`. The firmware
+  needs the profile code with the identity (`--tray-info-idx`, e.g. `GFA01` for Bambu PLA Matte):
+  without it the tested A1 (01.05.00.00) silently ignores the setting.
+  `plate ams change --slot N [--temp 230]` sends `ams_change_filament` and moves filament, so it
+  needs `--confirm`. **`plate ams retry-load --confirm` is runout recovery**: after a spool runs out
+  and the print pauses, it sends the `ams_control` `resume` action the printer's own pause screen
+  uses — the printer auto-matches a backup spool (same filament type, nearest colour), feeds it, and
+  resumes printing. AMS commands get no MQTT acknowledgement, so all of them verify by reading the
+  printer's state back (`"applied"`; true means the effect was seen in the report). `--unit` selects
+  an AMS unit (default 0); AMS HT units are refused for now the way `--ams-mapping` is. Verified
+  live on the A1 with a BMCU (a community AMS Lite clone reported as AMS Lite): `ams status`,
+  `ams set` (with `--tray-info-idx`), and the full runout-recovery flow — a runout-paused print at
+  81% auto-matched another slot's PLA on `ams retry-load` and resumed; a direct `ams_change_filament`
+  slot command was ignored by the tested firmware in that paused state. Other models are believed to
+  use the same commands but have not run them.
 - **P2S, H2S and A2L can be sliced for and printed to; H2D, H2D Pro, H2C and X2D can be monitored and uploaded to.** One table of printers (`bambu_cli/printer_models.py`)
   now holds each model's OrcaSlicer names, nozzle count, camera type, print-start
   format and the OrcaSlicer release it needs; `plate setup`, `--model` help and the
