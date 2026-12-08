@@ -295,3 +295,251 @@ class TestCmdPrintLocalPathHint(unittest.TestCase):
         self.assertEqual(exc.exit_code, 3)
         self.assertIn("unsafe name", str(exc))
         self.assertIsNone(exc.next_command)
+
+
+class TestPrintStructuredErrors(unittest.TestCase):
+    """Structured BambuError metadata and --json envelopes for execute_print_command."""
+
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_dry_run_file_not_found_structured_error(self, mock_logger):
+        from bambu_cli.constants import EXIT_FILE_ERROR
+        from bambu_cli.protocols.mqtt import execute_print_command
+
+        mock_ftp = MagicMock()
+        mock_ftp.nlst.return_value = ["other.3mf"]
+        mock_get_ftp = MagicMock()
+        mock_get_ftp.return_value.__enter__.return_value = mock_ftp
+        printer = _test_printer()
+        printer.get_ftp_client = mock_get_ftp
+
+        with self.assertRaises(BambuError) as cm:
+            execute_print_command(printer, "payload", "missing.3mf", dry_run=True)
+
+        exc = cm.exception
+        self.assertEqual(exc.exit_code, EXIT_FILE_ERROR)
+        self.assertEqual(str(exc), "File missing.3mf was not found on printer. Upload it first.")
+        self.assertEqual(exc.failed_step, "dry_run")
+        self.assertEqual(exc.extra, {"file": "missing.3mf", "printed": False})
+        self.assertTrue(exc.logged)
+        mock_logger.error.assert_called_once_with("   ❌ File missing.3mf NOT found on printer. Upload it first.")
+
+    @patch("bambu_cli.protocols.mqtt.get_status", return_value=None)
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_dry_run_mqtt_fail_structured_error(self, mock_logger, _mock_status):
+        from bambu_cli.constants import EXIT_NETWORK_ERROR
+        from bambu_cli.protocols.mqtt import execute_print_command
+
+        mock_ftp = MagicMock()
+        mock_ftp.nlst.return_value = ["test.3mf"]
+        mock_get_ftp = MagicMock()
+        mock_get_ftp.return_value.__enter__.return_value = mock_ftp
+        printer = _test_printer()
+        printer.get_ftp_client = mock_get_ftp
+
+        with self.assertRaises(BambuError) as cm:
+            execute_print_command(printer, "payload", "test.3mf", dry_run=True)
+
+        exc = cm.exception
+        self.assertEqual(exc.exit_code, EXIT_NETWORK_ERROR)
+        self.assertEqual(str(exc), "MQTT connection failed.")
+        self.assertEqual(exc.failed_step, "dry_run")
+        self.assertEqual(exc.extra, {"file": "test.3mf", "printed": False})
+        self.assertTrue(exc.logged)
+        mock_logger.error.assert_called_once_with("   ❌ MQTT connection failed.")
+
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_dry_run_exception_structured_error(self, mock_logger):
+        from bambu_cli.constants import EXIT_NETWORK_ERROR
+        from bambu_cli.protocols.mqtt import execute_print_command
+
+        printer = _test_printer()
+        printer.get_ftp_client = MagicMock(side_effect=OSError("FTP Error"))
+
+        with self.assertRaises(BambuError) as cm:
+            execute_print_command(printer, "payload", "test.3mf", dry_run=True)
+
+        exc = cm.exception
+        self.assertEqual(exc.exit_code, EXIT_NETWORK_ERROR)
+        self.assertEqual(str(exc), "Dry run failed: FTP Error")
+        self.assertEqual(exc.failed_step, "dry_run")
+        self.assertEqual(exc.extra, {"file": "test.3mf", "printed": False})
+        self.assertTrue(exc.logged)
+        mock_logger.error.assert_called_once_with("Dry run failed: FTP Error")
+
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_simulation_file_not_found_structured_error(self, mock_logger):
+        from bambu_cli.constants import EXIT_FILE_ERROR
+        from bambu_cli.protocols.mqtt import execute_print_command
+
+        printer = _test_printer(simulation_mode=True)
+        with self.assertRaises(BambuError) as cm:
+            execute_print_command(printer, "payload", "missing.3mf", dry_run=False)
+
+        exc = cm.exception
+        self.assertEqual(exc.exit_code, EXIT_FILE_ERROR)
+        self.assertEqual(str(exc), "File missing.3mf not found on simulated printer. Upload it first.")
+        self.assertEqual(exc.failed_step, "print")
+        self.assertEqual(exc.extra, {"file": "missing.3mf", "printed": False})
+        self.assertTrue(exc.logged)
+        mock_logger.error.assert_called_once_with("File missing.3mf not found on simulated printer. Upload it first.")
+
+    def test_cli_sim_print_missing_json_envelope_and_single_stderr_log(self):
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        script = Path(__file__).resolve().parent.parent / "scripts" / "bambu.py"
+        proc = subprocess.run(
+            [sys.executable, str(script), "--sim", "print", "missing.3mf", "--confirm", "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(proc.returncode, 3)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["command"], "print")
+        self.assertEqual(payload["exit_code"], 3)
+        self.assertEqual(payload["error"], "File missing.3mf not found on simulated printer. Upload it first.")
+        self.assertEqual(payload["failed_step"], "print")
+        self.assertEqual(payload["file"], "missing.3mf")
+        self.assertIs(payload["printed"], False)
+        self.assertEqual(proc.stderr.count("not found on simulated printer"), 1)
+
+    def test_cli_print_dry_run_json_envelope_and_no_duplicate_log(self):
+        import io
+        import json
+        import sys
+        from contextlib import redirect_stdout
+
+        from bambu_cli import cli as cli_mod
+        from bambu_cli import context as context_mod
+        from bambu_cli import utils as utils_mod
+
+        printer = _test_printer()
+        mock_ftp = MagicMock()
+        mock_ftp.nlst.return_value = []
+        mock_get_ftp = MagicMock()
+        mock_get_ftp.return_value.__enter__.return_value = mock_ftp
+        printer.get_ftp_client = mock_get_ftp
+
+        prev_ctx = context_mod.get_current()
+        ctx = context_mod.RuntimeContext(
+            settings=context_mod.Settings(
+                printer_ip="192.168.1.50",
+                serial="01P00A000000000",
+            )
+        )
+        ctx.printer = lambda: printer
+        stdout = io.StringIO()
+        utils_mod._JSON_EMITTED = False
+        try:
+            with (
+                patch.object(sys, "argv", ["plate", "print", "missing.3mf", "--dry-run", "--json"]),
+                patch("bambu_cli.config.load_config", side_effect=lambda **_k: context_mod.set_current(ctx)),
+                patch("bambu_cli.cli.setup_logging"),
+                patch("bambu_cli.logging_utils._BACKEND") as mock_logger,
+                redirect_stdout(stdout),
+                self.assertRaises(SystemExit) as cm,
+            ):
+                cli_mod.main()
+        finally:
+            context_mod.set_current(prev_ctx)
+
+        self.assertEqual(cm.exception.code, 3)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["command"], "print")
+        self.assertEqual(payload["exit_code"], 3)
+        self.assertEqual(payload["error"], "File missing.3mf was not found on printer. Upload it first.")
+        self.assertEqual(payload["failed_step"], "dry_run")
+        self.assertEqual(payload["file"], "missing.3mf")
+        self.assertIs(payload["printed"], False)
+        mock_logger.error.assert_called_once_with("   ❌ File missing.3mf NOT found on printer. Upload it first.")
+
+    def test_job_json_print_step_failure_includes_printer_error_codes(self):
+        import argparse
+        import io
+        import json
+        import tempfile
+        import zipfile
+        from contextlib import redirect_stdout
+        from pathlib import Path
+
+        from bambu_cli import utils as utils_mod
+        from bambu_cli.context import RuntimeContext
+        from bambu_cli.job import JobSteps, _run_job
+        from bambu_cli.protocols import mqtt as mqtt_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            model = Path(tmpdir) / "cube.gcode.3mf"
+            with zipfile.ZipFile(model, "w") as zf:
+                zf.writestr("Metadata/plate_1.gcode", "G28\n")
+
+            printer = _test_printer(simulation_mode=False)
+            client = MagicMock()
+
+            def connect(*_a, **_k):
+                client.on_connect(client, None, None, 0)
+
+            def loop_start():
+                msg = MagicMock()
+                msg.payload = json.dumps({"print": {"command": "project_file", "print_error": 83935248}}).encode()
+                client.on_message(client, None, msg)
+
+            client.connect.side_effect = connect
+            client.loop_start.side_effect = loop_start
+
+            def fail_print(print_args):
+                with (
+                    patch.object(mqtt_mod, "create_mqtt_client", return_value=client),
+                    patch.object(mqtt_mod, "_mqtt_connect"),
+                ):
+                    mqtt_mod.execute_print_command(printer, "{}", print_args.file, dry_run=False, command_timeout=1)
+
+            args = argparse.Namespace(
+                source=str(model),
+                confirm=True,
+                upload_only=False,
+                dry_run=False,
+                json=True,
+                keep_local=True,
+                no_slice=True,
+                plate=None,
+                use_ams=False,
+                ams_mapping=None,
+                timelapse=False,
+                skip_bed_leveling=False,
+                skip_flow_cali=False,
+                output_dir=tmpdir,
+                max_download_mb=None,
+            )
+            steps = JobSteps(upload=lambda _upload_args: "cube.gcode.3mf", print_=fail_print)
+            ctx = RuntimeContext()
+            stdout = io.StringIO()
+            utils_mod._JSON_EMITTED = False
+            with (
+                patch("bambu_cli.logging_utils._BACKEND"),
+                redirect_stdout(stdout),
+                self.assertRaises(BambuError) as cm,
+            ):
+                _run_job(ctx, args, steps)
+
+        self.assertEqual(cm.exception.exit_code, 3)
+        payload = json.loads(stdout.getvalue())
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["command"], "job")
+        self.assertEqual(payload["exit_code"], 3)
+        self.assertEqual(payload["failed_step"], "print")
+        self.assertEqual(payload["error"], "File not found on printer SD card. Check filename with 'files' command.")
+        self.assertEqual(
+            payload["print_error"]["error"],
+            "File not found on printer SD card. Check filename with 'files' command.",
+        )
+        self.assertEqual(payload["print_error"]["file"], "cube.gcode.3mf")
+        self.assertIs(payload["print_error"]["printed"], False)
+        self.assertEqual(payload["print_error"]["printer_error_code"], 83935248)
+        self.assertEqual(payload["print_error"]["printer_error_code_hex"], "0x0500C010")
+
