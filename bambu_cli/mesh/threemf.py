@@ -33,6 +33,7 @@ _UNITS_MM = {
     "meter": 1000.0,
 }
 _MAX_COMPONENT_DEPTH = 16
+_MAX_COMPONENT_VISITS = 100_000
 _MAX_RELS_BYTES = 1024 * 1024
 
 Affine = tuple[Matrix, Vec3]
@@ -82,6 +83,13 @@ class _Object:
     zs: array = field(default_factory=lambda: array("d"))
     tris: array = field(default_factory=lambda: array("l"))
     components: list[tuple[str, str, Affine]] = field(default_factory=list)
+
+
+@dataclass
+class _FlattenBudget:
+    triangles: int
+    vertices: int
+    visits: int
 
 
 @dataclass(frozen=True)
@@ -284,12 +292,29 @@ def load_3mf(path: str) -> ThreeMF:
             raise MeshError("The 3MF has no build items (nothing is placed on the plate).")
 
         item_meshes: list[Mesh] = []
+        flatten_budget = _FlattenBudget(
+            triangles=MAX_TRIANGLES,
+            vertices=MAX_TRIANGLES * 3,
+            visits=_MAX_COMPONENT_VISITS,
+        )
         for item in root_part.items:
             xs = array("d")
             ys = array("d")
             zs = array("d")
             tris = array("l")
-            _flatten(part, root, item.objectid, item.transform, xs, ys, zs, tris, depth=0, seen=())
+            _flatten(
+                part,
+                root,
+                item.objectid,
+                item.transform,
+                xs,
+                ys,
+                zs,
+                tris,
+                depth=0,
+                seen=(),
+                budget=flatten_budget,
+            )
             if unit_mm != 1.0:
                 xs = array("d", [v * unit_mm for v in xs])
                 ys = array("d", [v * unit_mm for v in ys])
@@ -314,7 +339,14 @@ def _flatten(
     *,
     depth: int,
     seen: tuple[tuple[str, str], ...],
+    budget: _FlattenBudget,
 ) -> None:
+    budget.visits -= 1
+    if budget.visits < 0:
+        raise MeshError(
+            f"The 3MF component tree exceeds {_MAX_COMPONENT_VISITS:,} component visits; "
+            "platecli will not orient a model this complex."
+        )
     key = (part_name, obj_id)
     if depth > _MAX_COMPONENT_DEPTH or key in seen:
         raise MeshError("The 3MF component tree is cyclic or too deep.")
@@ -322,6 +354,16 @@ def _flatten(
     if obj is None:
         raise MeshError(f"The 3MF refers to object {obj_id} in {part_name}, which does not exist.")
     if obj.tris:
+        budget.triangles -= len(obj.tris) // 3
+        if budget.triangles < 0:
+            raise MeshError(
+                f"The 3MF has more than {MAX_TRIANGLES:,} triangles; platecli will not orient a mesh that large."
+            )
+        budget.vertices -= len(obj.xs)
+        if budget.vertices < 0:
+            raise MeshError(
+                f"The 3MF has more than {MAX_TRIANGLES * 3:,} vertices; platecli will not orient a mesh that large."
+            )
         base = len(xs)
         count = len(obj.xs)
         (r0, r1, r2), (tx, ty, tz) = affine
@@ -345,6 +387,7 @@ def _flatten(
             tris,
             depth=depth + 1,
             seen=(*seen, key),
+            budget=budget,
         )
 
 
