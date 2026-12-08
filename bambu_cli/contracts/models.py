@@ -434,6 +434,22 @@ class Slice(Contract):
     bytes: int = spec(required=True)
     step_converted: bool = spec(required=True)
     orientation: Orientation | None = None
+    quality: str | None = spec(
+        default=None,
+        description="Normalized quality preset or layer height requested for slicing.",
+    )
+    layer_height: str | None = spec(
+        default=None,
+        description="Resolved layer height from the selected process profile (e.g. '0.20mm').",
+    )
+    process_profile: str | None = spec(
+        default=None,
+        description="Resolved OrcaSlicer process profile name used for slicing.",
+    )
+    filament_profile: str | None = spec(
+        default=None,
+        description="Resolved OrcaSlicer filament profile name used for slicing.",
+    )
 
 
 @dataclass(frozen=True)

@@ -105,6 +105,11 @@ def _process_profile_compatible(path: str, compatible_printer: str | None) -> bo
     return compatible_printer in compatible
 
 
+def normalize_quality(quality: object) -> str:
+    """Normalize a ``--quality`` value by trimming whitespace and lowercasing."""
+    return str(quality).strip().lower()
+
+
 def quality_map_for(model_code: str) -> dict[str, str]:
     """The preset each ``--quality`` word names for the printer whose preset token is ``model_code``.
 
@@ -117,6 +122,7 @@ def quality_map_for(model_code: str) -> dict[str, str]:
         "draft": f"0.28mm Extra Draft @BBL {model_code}",
         "standard": f"0.20mm Standard @BBL {model_code}",
         "high": f"0.12mm Fine @BBL {model_code}",
+        "fine": f"0.12mm Fine @BBL {model_code}",
         "0.28": f"0.28mm Extra Draft @BBL {model_code}",
         "0.20": f"0.20mm Standard @BBL {model_code}",
         "0.12": f"0.12mm Fine @BBL {model_code}",
@@ -158,6 +164,7 @@ def _discover_process_profile(
         from bambu_cli.context import current_settings
 
         profiles_dir = current_settings().profiles_dir
+    quality_arg = normalize_quality(quality_arg)
     requested = quality_map.get(quality_arg, f"0.20mm Standard @BBL {model_code}")
     layer_height = quality_arg if quality_arg.startswith("0.") else requested.split(" ")[0]
     if not fallback:

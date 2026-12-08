@@ -11,11 +11,60 @@ from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
 from bambu_cli.errors import FileError, SliceError
 from bambu_cli.fsutil import _remove_partial_file
+from bambu_cli.jsonio import redact_url_credentials
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json
+
+_GL_NOISE_MARKERS = ("glfw", "glew", "init opengl failed", "skip thumbnail")
+_SLICER_DIAGNOSTIC_TAIL_LIMIT = 10
+
+
+def _sanitize_slicer_line(line: str) -> str:
+    """Sanitize a single OrcaSlicer output line for safe stderr logging and JSON."""
+    clean = display_safe(line.strip())
+    if not clean:
+        return ""
+    clean = str(redact_url_credentials(clean))
+    home = os.path.expanduser("~")
+    if home and len(home) > 1:
+        for prefix in (home + os.sep, home.replace("\\", "/") + "/"):
+            if prefix in clean:
+                clean = clean.replace(prefix, "~/")
+        if clean == home:
+            clean = "~"
+    return clean
+
+
+def _extract_slicer_diagnostics(stdout_stderr: str, max_tail: int = _SLICER_DIAGNOSTIC_TAIL_LIMIT) -> list[str]:
+    """Return matched OrcaSlicer error lines, or a bounded non-GL output tail."""
+    lines = stdout_stderr.splitlines()
+    matched: list[str] = []
+    for line in lines:
+        lower_line = line.lower()
+        if "[error]" in lower_line or "nothing to be sliced" in lower_line or "error:" in lower_line:
+            msg = line.split("] ")[-1].strip() if "] " in line else line.strip()
+            sanitized = _sanitize_slicer_line(msg)
+            if sanitized:
+                matched.append(sanitized)
+    if matched:
+        return matched
+
+    tail: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        lower_line = stripped.lower()
+        if any(marker in lower_line for marker in _GL_NOISE_MARKERS):
+            continue
+        sanitized = _sanitize_slicer_line(stripped)
+        if sanitized:
+            tail.append(sanitized)
+    return tail[-max_tail:] if max_tail > 0 else []
 
 
 class SliceOutcome(Enum):
@@ -28,19 +77,36 @@ class SliceOutcome(Enum):
 
 
 class SliceResult(str):
-    """Sliced output path carrying typed orientation metadata.
+    """Sliced output path carrying typed orientation and resolved-profile metadata.
 
     Subclasses ``str`` so callers and tests treating ``cmd_slice``'s return
     value as a path string keep working unchanged, while orchestrators read
-    ``result.orientation`` directly instead of a mutated attribute on the
-    input ``argparse.Namespace``.
+    ``result.orientation`` and resolved profile attributes directly instead of
+    mutated attributes on the input ``argparse.Namespace``.
     """
 
     orientation: dict[str, Any] | None
+    quality: str | None
+    layer_height: str | None
+    process_profile: str | None
+    filament_profile: str | None
 
-    def __new__(cls, path: str, *, orientation: dict[str, Any] | None = None) -> SliceResult:
+    def __new__(
+        cls,
+        path: str,
+        *,
+        orientation: dict[str, Any] | None = None,
+        quality: str | None = None,
+        layer_height: str | None = None,
+        process_profile: str | None = None,
+        filament_profile: str | None = None,
+    ) -> SliceResult:
         obj = super().__new__(cls, path)
         obj.orientation = orientation
+        obj.quality = quality
+        obj.layer_height = layer_height
+        obj.process_profile = process_profile
+        obj.filament_profile = filament_profile
         return obj
 
 
@@ -61,7 +127,7 @@ def _classify_slice_result(
         return SliceOutcome.STALE_OUTPUT
 
     blob = (stdout_stderr or "").lower()
-    gl_noise = any(k in blob for k in ("glfw", "glew", "init opengl failed", "skip thumbnail"))
+    gl_noise = any(k in blob for k in _GL_NOISE_MARKERS)
     real_err = ("nothing to be sliced" in blob) or ("slicing error" in blob)
 
     if returncode != 0:
@@ -141,6 +207,11 @@ def _finalize_slice(
     step_converted: bool,
     pre_snapshot: tuple[bool, float, int] | None = None,
     orientation: dict | None = None,
+    *,
+    quality: str | None = None,
+    layer_height: str | None = None,
+    process_profile: str | None = None,
+    filament_profile: str | None = None,
 ) -> SliceResult:
     """Evaluate the OrcaSlicer result, emit success/error output, and return the .3mf path."""
     _fresh = _was_written_this_run(outpath, pre_snapshot)
@@ -219,28 +290,37 @@ def _finalize_slice(
                     bytes=file_size,
                     step_converted=step_converted,
                     orientation=Orientation.from_summary(orientation),
+                    quality=quality,
+                    layer_height=layer_height,
+                    process_profile=process_profile,
+                    filament_profile=filament_profile,
                 )
             )
-        return SliceResult(outpath, orientation=orientation)
+        return SliceResult(
+            outpath,
+            orientation=orientation,
+            quality=quality,
+            layer_height=layer_height,
+            process_profile=process_profile,
+            filament_profile=filament_profile,
+        )
 
     # outcome == SliceOutcome.SLICER_ERROR
     message = f"Slicing failed (RC={rc})"
     safe_log_error(message)
-    error_found = False
-    for line in stdout_stderr.split("\n"):
-        lower_line = line.lower()
-        if "[error]" in lower_line or "nothing to be sliced" in lower_line or "error:" in lower_line:
-            msg = line.split("] ")[-1].strip() if "] " in line else line.strip()
-            if msg:
-                safe_log_error(f"   {msg}")
-                error_found = True
+    diagnostic_lines = _extract_slicer_diagnostics(stdout_stderr)
+    for msg in diagnostic_lines:
+        safe_log_error(f"   {msg}")
 
-    if not error_found:
+    if not diagnostic_lines:
         logger.info("   Check OrcaSlicer profiles or syntax.")
+    extra: dict[str, Any] = {"file": filepath, "output": outpath, "returncode": rc}
+    if diagnostic_lines:
+        extra["slicer_output"] = diagnostic_lines
     raise SliceError(
         message,
         exit_code=EXIT_COMMAND_ERROR,
         failed_step="slicer",
-        extra={"file": filepath, "output": outpath, "returncode": rc},
+        extra=extra,
         logged=True,
     )

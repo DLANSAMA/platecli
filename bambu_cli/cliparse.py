@@ -273,7 +273,11 @@ def _add_job_arguments(parser):
         default=DEFAULT_MAX_DOWNLOAD_MB,
         help=f"Maximum URL download and ZIP extraction size in MB (default: {DEFAULT_MAX_DOWNLOAD_MB})",
     )
-    parser.add_argument("--quality", default="standard", help="draft/standard/high (default: standard)")
+    parser.add_argument(
+        "--quality",
+        default="standard",
+        help="draft/standard/high/fine or numeric layer height like 0.12, 0.16, 0.20, 0.24, 0.28 (default: standard)",
+    )
     parser.add_argument("--filament", type=str, default="PLA Basic", help="Filament type (e.g. 'PLA Basic', 'PETG')")
     parser.add_argument("--infill", type=int, default=15, help="Infill density %% (default: 15)")
     parser.add_argument("--pattern", default="3dhoneycomb", help="Infill pattern (default: 3dhoneycomb)")
@@ -497,7 +501,11 @@ def build_parser():
 
     p_slice = sub.add_parser("slice", parents=[get_global_parser()], help="Slice a model file into .3mf")
     p_slice.add_argument("file", nargs="?", help="Path to .stl, .step, .stp, .obj, or .3mf file")
-    p_slice.add_argument("--quality", default="standard", help="draft/standard/high (default: standard)")
+    p_slice.add_argument(
+        "--quality",
+        default="standard",
+        help="draft/standard/high/fine or numeric layer height like 0.12, 0.16, 0.20, 0.24, 0.28 (default: standard)",
+    )
     p_slice.add_argument("--filament", type=str, default="PLA Basic", help="Filament type (e.g. 'PLA Basic', 'PETG')")
     p_slice.add_argument("--infill", type=int, default=15, help="Infill density %% (default: 15)")
     p_slice.add_argument("--pattern", default="3dhoneycomb", help="Infill pattern (default: 3dhoneycomb)")

@@ -633,4 +633,56 @@ def test_finalize_slice_slicer_error_with_lines(tmp_path):
     assert exc_info.value.exit_code == 5
     assert "Slicing failed (RC=1)" in str(exc_info.value)
     assert exc_info.value.logged is True
+    assert exc_info.value.extra["slicer_output"] == [
+        "Could not slice geometry",
+        "Nothing to be sliced",
+        "error: fatal",
+    ]
+
+
+def test_finalize_slice_unmatched_error_emits_bounded_sanitized_tail(tmp_path, caplog):
+    import logging
+    import os
+    import subprocess
+    from bambu_cli.errors import SliceError
+
+    home = os.path.expanduser("~")
+    cred_url = "https://" + "alice" + ":" + "secret" + "@" + "example.invalid/a.stl"
+    lines = [
+        "Failed to create GLFW window",
+        "GLEW init failed",
+        "init opengl failed",
+        "skip thumbnail generation",
+        *(f"diagnostic line {i}" for i in range(1, 13)),
+        f"cannot open {home}/secret/model.stl from {cred_url} \x1b[31mred\x1b[0m",
+    ]
+    proc = subprocess.CompletedProcess(["orca"], 2, stdout="\n".join(lines), stderr="")
+    with caplog.at_level(logging.ERROR, logger="bambu"):
+        with pytest.raises(SliceError) as exc_info:
+            S._finalize_slice(proc, str(tmp_path / "out.3mf"), Namespace(file="m.stl"), "m.stl", False)
+
+    payload = exc_info.value.to_error_payload("slice")
+    out_lines = payload["slicer_output"]
+    assert len(out_lines) == 10
+    assert out_lines[0] == "diagnostic line 4"
+    assert "GLFW" not in "\n".join(out_lines)
+    assert "GLEW" not in "\n".join(out_lines)
+    assert "secret@" not in out_lines[-1]
+    assert "\x1b" not in out_lines[-1]
+    if home and len(home) > 1:
+        assert home not in out_lines[-1]
+        assert "~/secret/model.stl" in out_lines[-1]
+    err_messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("diagnostic line 12" in m for m in err_messages), err_messages
+
+
+def test_quality_map_includes_fine_and_normalizes():
+    from bambu_cli.slicer.profiles import normalize_quality, quality_map_for
+
+    qmap = quality_map_for("P1P")
+    assert qmap["fine"] == "0.12mm Fine @BBL P1P"
+    assert qmap["high"] == qmap["fine"]
+    assert normalize_quality("  Fine ") == "fine"
+    assert normalize_quality("HIGH") == "high"
+
 
