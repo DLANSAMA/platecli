@@ -19,8 +19,18 @@ from dataclasses import dataclass, field
 from typing import IO
 from xml.parsers import expat
 
+from bambu_cli.constants import MAX_3MF_ARCHIVE_BYTES
 from bambu_cli.mesh.formats import MAX_MODEL_FILE_BYTES
 from bambu_cli.mesh.geometry import IDENTITY, MAX_TRIANGLES, Matrix, Mesh, MeshError, Vec3, apply, matmul
+from bambu_cli.ziputil import (
+    DEFAULT_CHUNK_BYTES,
+    ZIP_READ_ERRORS,
+    BoundedZipStream,
+    ZipBudget,
+    ZipSizeLimitError,
+    format_byte_limit,
+    open_bounded_member,
+)
 
 ROOT_MODEL_DEFAULT = "3D/3dmodel.model"
 _MODEL_REL_TYPE = "http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"
@@ -133,21 +143,47 @@ def _safe_parser() -> expat.XMLParserType:
     return parser
 
 
-def _open_member(zf: zipfile.ZipFile, name: str, limit: int) -> IO[bytes]:
+def _size_limit_error(exc: ZipSizeLimitError, *, copying: bool = False) -> MeshError:
+    if exc.cumulative:
+        verb = "copying" if copying else "reading"
+        return MeshError(
+            f"The 3MF exceeds the {format_byte_limit(exc.limit)} total decompressed size limit "
+            f"while {verb} {exc.member}."
+        )
+    if copying:
+        return MeshError(f"{exc.member} inside the 3MF is too large to copy.")
+    return MeshError(f"{exc.member} inside the 3MF is larger than {format_byte_limit(exc.limit)}.")
+
+
+def _open_member(
+    zf: zipfile.ZipFile,
+    name: str,
+    limit: int,
+    *,
+    budget: ZipBudget | None = None,
+) -> BoundedZipStream:
     try:
         info = zf.getinfo(name)
     except KeyError as exc:
         raise MeshError(f"The 3MF is missing {name}.") from exc
-    if info.file_size > limit:
-        raise MeshError(f"{name} inside the 3MF is larger than {limit // (1024 * 1024)} MB.")
-    return zf.open(info)
+    try:
+        return open_bounded_member(zf, info, limit, budget=budget)
+    except ZipSizeLimitError as exc:
+        raise _size_limit_error(exc) from exc
+    except ZIP_READ_ERRORS as exc:
+        raise MeshError(f"Could not read {name} from the 3MF: {exc}") from exc
 
 
-def _root_model_path(zf: zipfile.ZipFile) -> str:
+def _root_model_path(zf: zipfile.ZipFile, *, budget: ZipBudget | None = None) -> str:
     names = set(zf.namelist())
     if "_rels/.rels" in names:
-        with _open_member(zf, "_rels/.rels", _MAX_RELS_BYTES) as fh:
-            text = fh.read().decode("utf-8", "replace")
+        try:
+            with _open_member(zf, "_rels/.rels", _MAX_RELS_BYTES, budget=budget) as fh:
+                text = fh.read().decode("utf-8", "replace")
+        except ZipSizeLimitError as exc:
+            raise _size_limit_error(exc) from exc
+        except ZIP_READ_ERRORS as exc:
+            raise MeshError(f"Could not read _rels/.rels from the 3MF: {exc}") from exc
         for match in re.finditer(r"<Relationship\b[^>]*>", text):
             tag = match.group(0)
             rel_type = re.search(r'\bType="([^"]*)"', tag)
@@ -224,16 +260,25 @@ class _PartParser:
         elif tag == "build":
             self._in_build = False
 
-    def parse(self, fh: IO[bytes]) -> None:
+    def parse(self, fh: IO[bytes] | BoundedZipStream) -> None:
         parser = _safe_parser()
         parser.StartElementHandler = self.start
         parser.EndElementHandler = self.end
         try:
-            parser.ParseFile(fh)
+            while True:
+                chunk = fh.read(DEFAULT_CHUNK_BYTES)
+                if not chunk:
+                    break
+                parser.Parse(chunk, False)
+            parser.Parse(b"", True)
         except _Rejected as exc:
             raise MeshError(str(exc)) from exc
         except expat.ExpatError as exc:
             raise MeshError(f"{self.part} is not well-formed XML: {exc}") from exc
+        except ZipSizeLimitError as exc:
+            raise _size_limit_error(exc) from exc
+        except ZIP_READ_ERRORS as exc:
+            raise MeshError(f"Could not read {self.part} from the 3MF: {exc}") from exc
 
 
 def is_3mf_sliced(path: str) -> bool:
@@ -261,17 +306,18 @@ def is_unsliced_3mf(path: str) -> bool:
 def load_3mf(path: str) -> ThreeMF:
     try:
         zf = zipfile.ZipFile(path)
-    except (OSError, zipfile.BadZipFile) as exc:
+    except ZIP_READ_ERRORS as exc:
         raise MeshError(f"Not a readable 3MF (zip) file: {exc}") from exc
+    archive_budget = ZipBudget(MAX_3MF_ARCHIVE_BYTES)
     with zf:
-        root = _root_model_path(zf)
+        root = _root_model_path(zf, budget=archive_budget)
         budget = [MAX_TRIANGLES]
         parts: dict[str, _PartParser] = {}
 
         def part(name: str) -> _PartParser:
             if name not in parts:
                 parser = _PartParser(name, budget)
-                with _open_member(zf, name, MAX_MODEL_FILE_BYTES) as fh:
+                with _open_member(zf, name, MAX_MODEL_FILE_BYTES, budget=archive_budget) as fh:
                     parser.parse(fh)
                 parts[name] = parser
             return parts[name]
@@ -373,9 +419,19 @@ def rewrite_item_transforms(src: str, dst: str, root_path: str, transforms: dict
     round-trip: re-serialising would rename namespace prefixes, which the
     Bambu/Orca loaders are not obliged to accept.
     """
-    with zipfile.ZipFile(src) as zin:
-        with _open_member(zin, root_path, MAX_MODEL_FILE_BYTES) as fh:
-            raw = fh.read()
+    try:
+        zin = zipfile.ZipFile(src)
+    except ZIP_READ_ERRORS as exc:
+        raise MeshError(f"Not a readable 3MF (zip) file: {exc}") from exc
+    archive_budget = ZipBudget(MAX_3MF_ARCHIVE_BYTES)
+    with zin:
+        try:
+            with _open_member(zin, root_path, MAX_MODEL_FILE_BYTES, budget=archive_budget) as fh:
+                raw = fh.read()
+        except ZipSizeLimitError as exc:
+            raise _size_limit_error(exc) from exc
+        except ZIP_READ_ERRORS as exc:
+            raise MeshError(f"Could not read {root_path} from the 3MF: {exc}") from exc
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -406,10 +462,26 @@ def rewrite_item_transforms(src: str, dst: str, root_path: str, transforms: dict
             for info in zin.infolist():
                 if info.filename == root_path:
                     zout.writestr(info, new_text.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+                elif info.is_dir():
+                    zout.writestr(info, b"")
                 else:
-                    if info.file_size > MAX_MODEL_FILE_BYTES:
-                        raise MeshError(f"{info.filename} inside the 3MF is too large to copy.")
-                    zout.writestr(info, zin.read(info), compress_type=info.compress_type)
+                    out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+                    out_info.compress_type = info.compress_type
+                    out_info.external_attr = info.external_attr
+                    try:
+                        with (
+                            open_bounded_member(zin, info, MAX_MODEL_FILE_BYTES, budget=archive_budget) as src_fh,
+                            zout.open(out_info, "w") as dst_fh,
+                        ):
+                            while True:
+                                chunk = src_fh.read(DEFAULT_CHUNK_BYTES)
+                                if not chunk:
+                                    break
+                                dst_fh.write(chunk)
+                    except ZipSizeLimitError as exc:
+                        raise _size_limit_error(exc, copying=True) from exc
+                    except ZIP_READ_ERRORS as exc:
+                        raise MeshError(f"Could not read {info.filename} from the 3MF: {exc}") from exc
 
 
 def item_affine_mm(item: BuildItem, unit_mm: float) -> Affine:
