@@ -425,3 +425,273 @@ def test_a_slab_thinner_than_a_pixel_still_shows_edge_on():
     ]
     assert len(drawn) >= 15
     assert {y for _x, y in drawn} <= {6, 7}
+
+
+def _reference_render(
+    mesh: Mesh,
+    pose=IDENTITY,
+    width: int = 120,
+    height: int = 90,
+    *,
+    view: str = "iso",
+    background=BACKGROUND,
+    margin: float = 0.08,
+    grid: bool = True,
+) -> Image:
+    """Straightforward mathematical reference implementation of ``render``."""
+    import math
+
+    from bambu_cli.mesh.geometry import matmul
+    from bambu_cli.mesh.orient import CONTACT_EPS_MM, OVERHANG_COS
+    from bambu_cli.mesh.render import _LIGHT, BED, BED_GRID, _view_matrix
+
+    img = Image.blank(width, height, background)
+    if width < 2 or height < 2 or mesh.triangle_count == 0:
+        return img
+    view_m = _view_matrix(view)
+    full = matmul(view_m, pose)
+    xs, ys, zs = mesh.xs, mesh.ys, mesh.zs
+
+    pz = mesh.projection(pose[2])
+    zmin = min(pz)
+    px = mesh.projection(pose[0])
+    py = mesh.projection(pose[1])
+    cx = (min(px) + max(px)) / 2.0
+    cy = (min(py) + max(py)) / 2.0
+    half = max(max(px) - min(px), max(py) - min(py)) * 0.62 + 1.0
+
+    r0, r1, r2 = full
+    v0, v1, v2 = view_m
+    ox = v0[0] * cx + v0[1] * cy + v0[2] * zmin
+    oy = v1[0] * cx + v1[1] * cy + v1[2] * zmin
+    oz = v2[0] * cx + v2[1] * cy + v2[2] * zmin
+    sx = [r0[0] * x + r0[1] * y + r0[2] * z - ox for x, y, z in zip(xs, ys, zs, strict=True)]
+    sy = [r1[0] * x + r1[1] * y + r1[2] * z - oy for x, y, z in zip(xs, ys, zs, strict=True)]
+    sz = [r2[0] * x + r2[1] * y + r2[2] * z - oz for x, y, z in zip(xs, ys, zs, strict=True)]
+
+    bed = [(-half, -half, 0.0), (half, -half, 0.0), (half, half, 0.0), (-half, half, 0.0)]
+    bed_s = [(v0[0] * a + v0[1] * b + v0[2] * c, v1[0] * a + v1[1] * b + v1[2] * c) for a, b, c in bed]
+    min_x = min(min(sx), *(p[0] for p in bed_s))
+    max_x = max(max(sx), *(p[0] for p in bed_s))
+    min_y = min(min(sy), *(p[1] for p in bed_s))
+    max_y = max(max(sy), *(p[1] for p in bed_s))
+    span_x = max(max_x - min_x, 1e-6)
+    span_y = max(max_y - min_y, 1e-6)
+    scale = min(width * (1.0 - 2 * margin) / span_x, height * (1.0 - 2 * margin) / span_y)
+    mid_x = (min_x + max_x) / 2.0
+    mid_y = (min_y + max_y) / 2.0
+    hw, hh = width / 2.0, height / 2.0
+
+    def to_screen(x: float, y: float) -> tuple[float, float]:
+        return hw + (x - mid_x) * scale, hh - (y - mid_y) * scale
+
+    zbuf = [-math.inf] * (width * height)
+    pixels = img.pixels
+
+    def tri(p0, p1, p2, d0, d1, d2, color) -> None:
+        x0, y0 = p0
+        x1, y1 = p1
+        x2, y2 = p2
+        area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        bx0 = max(0, int(min(x0, x1, x2)))
+        bx1 = min(width - 1, int(max(x0, x1, x2)))
+        by0 = max(0, int(min(y0, y1, y2)))
+        by1 = min(height - 1, int(max(y0, y1, y2)))
+        if bx1 < bx0 or by1 < by0:
+            return
+        cbytes = bytes(color)
+        tx = max(x0, x1, x2) - min(x0, x1, x2)
+        ty = max(y0, y1, y2) - min(y0, y1, y2)
+        if abs(area) < 1.0 or (bx0 == bx1 and by0 == by1) or tx < 1.0 or ty < 1.0:
+            depth = (d0 + d1 + d2) / 3.0
+            if ty < 1.0 <= tx:
+                row_y = int((min(y0, y1, y2) + max(y0, y1, y2)) / 2.0)
+                cells = [(px_, row_y) for px_ in range(bx0, bx1 + 1)]
+            elif tx < 1.0 <= ty:
+                col_x = int((min(x0, x1, x2) + max(x0, x1, x2)) / 2.0)
+                cells = [(col_x, py_) for py_ in range(by0, by1 + 1)]
+            else:
+                cells = [(int((x0 + x1 + x2) / 3.0), int((y0 + y1 + y2) / 3.0))]
+            for px_, py_ in cells:
+                if 0 <= px_ < width and 0 <= py_ < height:
+                    idx = py_ * width + px_
+                    if depth > zbuf[idx]:
+                        zbuf[idx] = depth
+                        pixels[3 * idx : 3 * idx + 3] = cbytes
+            return
+        inv = 1.0 / area
+        for py_ in range(by0, by1 + 1):
+            fy = py_ + 0.5
+            row = py_ * width
+            for px_ in range(bx0, bx1 + 1):
+                fx = px_ + 0.5
+                w0 = ((x1 - fx) * (y2 - fy) - (x2 - fx) * (y1 - fy)) * inv
+                if w0 < 0:
+                    continue
+                w1 = ((x2 - fx) * (y0 - fy) - (x0 - fx) * (y2 - fy)) * inv
+                if w1 < 0:
+                    continue
+                w2 = 1.0 - w0 - w1
+                if w2 < 0:
+                    continue
+                depth = w0 * d0 + w1 * d1 + w2 * d2
+                idx = row + px_
+                if depth > zbuf[idx]:
+                    zbuf[idx] = depth
+                    pixels[3 * idx : 3 * idx + 3] = cbytes
+
+    bed_depth = [v2[0] * a + v2[1] * b + v2[2] * c for a, b, c in bed]
+    bed_px = [to_screen(*p) for p in bed_s]
+    for i0, i1, i2 in ((0, 1, 2), (0, 2, 3)):
+        tri(bed_px[i0], bed_px[i1], bed_px[i2], bed_depth[i0] - 1e6, bed_depth[i1] - 1e6, bed_depth[i2] - 1e6, BED)
+    step = 10.0 if half < 150 else 50.0
+    g = -math.floor(half / step) * step
+    while grid and g <= half:
+        for start, end in (((g, -half), (g, half)), ((-half, g), (half, g))):
+            ax_, ay_ = to_screen(v0[0] * start[0] + v0[1] * start[1], v1[0] * start[0] + v1[1] * start[1])
+            bx_, by_ = to_screen(v0[0] * end[0] + v0[1] * end[1], v1[0] * end[0] + v1[1] * end[1])
+            n = int(max(abs(bx_ - ax_), abs(by_ - ay_))) + 1
+            for k in range(n + 1):
+                t = k / n
+                gx = int(ax_ + (bx_ - ax_) * t)
+                gy = int(ay_ + (by_ - ay_) * t)
+                if 0 <= gx < width and 0 <= gy < height and zbuf[gy * width + gx] < -1e5:
+                    o = 3 * (gy * width + gx)
+                    pixels[o : o + 3] = bytes(BED_GRID)
+        g += step
+
+    facets = mesh.facets()
+    nxs, nys, nzs = facets.nx, facets.ny, facets.nz
+    pr = pose[2]
+    lx, ly, lz = _LIGHT
+    ll = math.sqrt(lx * lx + ly * ly + lz * lz)
+    lx, ly, lz = lx / ll, ly / ll, lz / ll
+    screen_x = [hw + (v - mid_x) * scale for v in sx]
+    screen_y = [hh - (v - mid_y) * scale for v in sy]
+    tris = mesh.tris
+    cull = facets.closed
+    for t in range(mesh.triangle_count):
+        nx, ny, nz = nxs[t], nys[t], nzs[t]
+        vz = r2[0] * nx + r2[1] * ny + r2[2] * nz
+        if cull and vz <= 0.0:
+            continue
+        vx = r0[0] * nx + r0[1] * ny + r0[2] * nz
+        vy = r1[0] * nx + r1[1] * ny + r1[2] * nz
+        if vz < 0.0:
+            vx, vy, vz = -vx, -vy, -vz
+        up = pr[0] * nx + pr[1] * ny + pr[2] * nz
+        i, j, k = tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]
+        base = MODEL
+        if up < -OVERHANG_COS and max(pz[i], pz[j], pz[k]) - zmin > CONTACT_EPS_MM:
+            base = OVERHANG
+        lk = 0.32 + 0.68 * max(0.0, vx * lx + vy * ly + vz * lz)
+        color = (min(255, int(base[0] * lk)), min(255, int(base[1] * lk)), min(255, int(base[2] * lk)))
+        tri(
+            (screen_x[i], screen_y[i]),
+            (screen_x[j], screen_y[j]),
+            (screen_x[k], screen_y[k]),
+            sz[i],
+            sz[j],
+            sz[k],
+            color,
+        )
+    return img
+
+
+def _reference_ansi_half_blocks(image: Image) -> list[str]:
+    lines = []
+    for y in range(0, image.height, 2):
+        lower_y = y + 1 if y + 1 < image.height else y
+        parts: list[str] = []
+        last = None
+        for x in range(image.width):
+            pair = (image.get(x, y), image.get(x, lower_y))
+            if pair != last:
+                (tr, tg, tb), (br, bg, bb) = pair
+                parts.append(f"\x1b[38;2;{tr};{tg};{tb};48;2;{br};{bg};{bb}m")
+                last = pair
+            parts.append("\u2580")
+        parts.append("\x1b[0m")
+        lines.append("".join(parts))
+    return lines
+
+
+def test_render_and_ansi_equivalence_across_mesh_types():
+    from bambu_cli.mesh.render import ansi_half_blocks
+
+    open_mesh = Mesh.empty()
+    for p in [(0, 0, 0), (10, 0, 0), (0, 10, 0), (10, 10, 5)]:
+        open_mesh.xs.append(p[0])
+        open_mesh.ys.append(p[1])
+        open_mesh.zs.append(p[2])
+    open_mesh.tris.extend((0, 1, 2, 1, 3, 2))
+
+    cases = [
+        # closed meshes
+        (box(), IDENTITY, 120, 90, "iso", True),
+        (box(), IDENTITY, 120, 90, "front", False),
+        (box(20, 30, 15, origin=(100, -50, 7)), rotation_about("x", 35), 100, 75, "iso", True),
+        (thin_plate(), IDENTITY, 80, 60, "side", True),
+        # open mesh (both front and back faces via two-sided shading)
+        (open_mesh, IDENTITY, 60, 45, "top", True),
+        (open_mesh, rotation_about("x", 180), 60, 45, "iso", True),
+        # overhang meshes
+        (pyramid_down(40, 10), IDENTITY, 120, 90, "front", True),
+        (flared_on_stem(), IDENTITY, 120, 90, "front", True),
+        # sub-pixel meshes (horizontal line, vertical line, and dot fallbacks)
+        (box(60, 40, 3), IDENTITY, 29, 14, "front", False),
+        (box(3, 40, 60), IDENTITY, 29, 14, "front", False),
+        (box(0.01, 0.01, 0.01), IDENTITY, 40, 31, "iso", True),
+    ]
+    for mesh, pose, w, h, view, grid in cases:
+        got = render(mesh, pose, w, h, view=view, grid=grid)
+        want = _reference_render(mesh, pose, w, h, view=view, grid=grid)
+        assert got.pixels == want.pixels
+        assert got.png() == want.png()
+        assert ansi_half_blocks(got) == _reference_ansi_half_blocks(want)
+
+
+def test_render_and_ansi_avoid_per_triangle_and_per_cell_call_amplification(monkeypatch):
+    import sys
+
+    from bambu_cli.mesh.render import ansi_half_blocks
+
+    # Build a small mesh (12 tris) and a larger mesh (120 tris) with cached facets.
+    small = box()
+    small.facets()
+
+    big = Mesh.empty()
+    for step in range(10):
+        piece = box(10, 10, 10, origin=(step * 12.0, 0.0, 0.0))
+        off = big.vertex_count
+        big.xs.extend(piece.xs)
+        big.ys.extend(piece.ys)
+        big.zs.extend(piece.zs)
+        big.tris.extend(i + off for i in piece.tris)
+    big.facets()
+
+    def count_py_calls(fn) -> int:
+        calls = 0
+
+        def profiler(_frame, event, _arg):
+            nonlocal calls
+            if event == "call":
+                calls += 1
+
+        sys.setprofile(profiler)
+        try:
+            fn()
+        finally:
+            sys.setprofile(None)
+        return calls
+
+    small_calls = count_py_calls(lambda: render(small, IDENTITY, 60, 40, grid=False))
+    big_calls = count_py_calls(lambda: render(big, IDENTITY, 60, 40, grid=False))
+    assert big.triangle_count == 10 * small.triangle_count
+    assert big_calls == small_calls
+
+    img = render(small, IDENTITY, 30, 19, grid=False)
+    monkeypatch.setattr(Image, "get", lambda *_args, **_kwargs: pytest.fail("ansi_half_blocks must not call Image.get"))
+    lines = ansi_half_blocks(img)
+    assert len(lines) == 10
+
