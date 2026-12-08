@@ -236,6 +236,42 @@ class _PartParser:
             raise MeshError(f"{self.part} is not well-formed XML: {exc}") from exc
 
 
+_PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
+
+
+def inspect_3mf(
+    path: str,
+    *,
+    archive_check: Callable[[zipfile.ZipFile], str | None] | None = None,
+) -> tuple[bool, list[int], str | None]:
+    """Inspect a 3MF archive in a single ``ZipFile`` open.
+
+    Returns ``(is_unsliced, plates, check_result)`` where ``plates`` are sorted
+    plate numbers matching ``Metadata/plate_<n>.gcode``, ``is_unsliced`` is True
+    when the archive holds a readable root model with no sliced plates, and
+    ``check_result`` is the result of ``archive_check(zf)`` when sliced plates
+    exist and ``archive_check`` is provided (otherwise ``None``).
+    """
+    try:
+        with zipfile.ZipFile(path) as zf:
+            plate_set: set[int] = set()
+            for name in zf.namelist():
+                match = _PLATE_GCODE_RE.match(name.replace("\\", "/"))
+                if match:
+                    plate_set.add(int(match.group(1)))
+            plates = sorted(plate_set)
+            if plates:
+                check_result = archive_check(zf) if archive_check is not None else None
+                return False, plates, check_result
+            try:
+                _root_model_path(zf)
+                return True, [], None
+            except MeshError:
+                return False, [], None
+    except (OSError, zipfile.BadZipFile):
+        return False, [], None
+
+
 def is_3mf_sliced(path: str) -> bool:
     """True when the package carries sliced G-code (``Metadata/plate_<n>.gcode``)."""
     try:

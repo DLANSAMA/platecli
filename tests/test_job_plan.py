@@ -131,3 +131,38 @@ def test_a_wrong_fingerprint_text_is_refused_too(ready):
     args = _args(["job", str(ready), "--json", "--expect-plan", "nope"])
     with pytest.raises(BambuError):
         _run_job(RuntimeContext(), args, JobSteps())
+
+
+@pytest.mark.parametrize("extra", [["--upload-only"], ["--dry-run"]])
+def test_job_skips_file_hashing_without_expect_plan_or_json(ready, extra, monkeypatch):
+    from bambu_cli.job import plan as job_plan
+
+    calls = []
+    real_hash = job_plan._local_file_sha256
+
+    def counting_hash(path):
+        calls.append(path)
+        return real_hash(path)
+
+    monkeypatch.setattr(job_plan, "_local_file_sha256", counting_hash)
+    args = _args(["job", str(ready), *extra])
+    _run_job(RuntimeContext(), args, JobSteps(upload=lambda _ns: "part.3mf"))
+    assert calls == []
+
+
+def test_job_hashes_when_expect_plan_set_without_json(ready, monkeypatch):
+    from bambu_cli.job import plan as job_plan
+
+    fp = _fingerprint(["job", str(ready)])
+    calls = []
+    real_hash = job_plan._local_file_sha256
+
+    def counting_hash(path):
+        calls.append(path)
+        return real_hash(path)
+
+    monkeypatch.setattr(job_plan, "_local_file_sha256", counting_hash)
+    args = _args(["job", str(ready), "--dry-run", "--expect-plan", fp])
+    _run_job(RuntimeContext(), args, JobSteps())
+    assert len(calls) == 1
+

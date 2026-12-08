@@ -79,18 +79,19 @@ def _job_fail(args, summary, failed_step, exit_code, message):
     abort("", exit_code=exit_code)
 
 
-def _choose_plate(args, summary, path):
+def _choose_plate(args, summary, path, plates=None):
     """Pick the plate of a pre-sliced 3MF to print, or fail the job before upload.
 
     The print payload names ``Metadata/plate_<n>.gcode``; it was always plate 1,
     which the printer rejects when only another plate is sliced, and a 3MF with
     no sliced plate at all was uploaded and sent to print anyway.
     """
-    from bambu_cli.slicer.estimate import sliced_plates
-
     name = _portable_basename(path)
     requested = _namespace_get(args, "plate")
-    plates = sliced_plates(path)
+    if plates is None:
+        from bambu_cli.slicer.estimate import sliced_plates
+
+        plates = sliced_plates(path)
     if not plates:
         _job_fail(
             args,
