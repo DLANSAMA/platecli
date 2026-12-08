@@ -190,9 +190,36 @@ def test_preflight_problem_reports_missing_profiles(tmp_path):
     import shutil
 
     shutil.rmtree(os.path.join(settings.profiles_dir, "process"))
-    problem = core.preflight_problem(_args())
+    # Default preflight_problem checks only printer config so pre-sliced files can proceed.
+    assert core.preflight_problem(_args()) is None
+    # Slicer readiness is checked separately (or with require_slicer=True).
+    problem = core.preflight_problem(_args(), require_slicer=True)
     assert problem is not None
     assert "profiles" in problem.lower()
+    assert core.slicer_preflight_problem(settings) == problem
+
+
+def test_slice_fetched_model_missing_slicer_allows_presliced_and_blocks_stl(tmp_path):
+    _install_ready_settings(tmp_path, orca_slicer="/no/such/orca")
+    workdir = str(tmp_path / "work")
+    os.makedirs(workdir)
+
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    slicer = Recorder()
+    state = core.WizardState(source=presliced)
+    result = core.slice_fetched_model(core.GoSteps(slice=slicer), state, workdir, presliced)
+    assert result == presliced
+    assert state.printable_path == presliced
+    assert state.sliced is False
+    assert slicer.calls == []
+
+    stl = _make_stl(tmp_path)
+    stl_state = core.WizardState(source=stl)
+    with pytest.raises(BambuError) as ei:
+        core.slice_fetched_model(core.GoSteps(slice=slicer), stl_state, workdir, stl)
+    assert ei.value.exit_code == 1
+    assert "OrcaSlicer" in str(ei.value)
+    assert slicer.calls == []
 
 
 # ---------------------------------------------------------------------------

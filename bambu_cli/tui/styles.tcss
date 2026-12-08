@@ -308,6 +308,17 @@ TrayCard > .tray--muted { color: $text-muted; }
     height: auto;
 }
 
+#slicer-notice {
+    display: none;
+    color: $warning;
+    height: auto;
+    padding: 0 0 1 0;
+}
+
+#slicer-notice.shown {
+    display: block;
+}
+
 #prepare-status {
     color: $text-muted;
     height: auto;

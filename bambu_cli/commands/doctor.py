@@ -152,7 +152,7 @@ def cmd_doctor(args, ctx=None):
 
     logger.info("🩺 Running Bambu printer health check...")
 
-    logger.info(f"   [1/3] Checking config at {_display_path(CONFIG_PATH)}...")
+    logger.info(f"   [1/4] Checking config at {_display_path(CONFIG_PATH)}...")
     try:
         load_config()
         logger.info("   ✅ Config loaded successfully.")
@@ -184,7 +184,7 @@ def cmd_doctor(args, ctx=None):
         """
         return ctx.settings.printer_ip if verbose else "<redacted>"
 
-    logger.info(f"   [2/3] Verifying MQTT connectivity to {shown_ip()}:{ctx.settings.mqtt_port}...")
+    logger.info(f"   [2/4] Verifying MQTT connectivity to {shown_ip()}:{ctx.settings.mqtt_port}...")
     printer = ctx.printer()
     net_timeout = get_network_timeout(args)
     # Ask for a full snapshot first so Developer Mode and the model fields are read:
@@ -215,7 +215,7 @@ def cmd_doctor(args, ctx=None):
         emit_doctor_failure("mqtt", EXIT_NETWORK_ERROR, message, extra=extra)
         abort("", exit_code=EXIT_NETWORK_ERROR)
 
-    logger.info(f"   [3/3] Verifying FTPS connectivity to {shown_ip()}:990...")
+    logger.info(f"   [3/4] Verifying FTPS connectivity to {shown_ip()}:990...")
     try:
         with printer.get_ftp_client(timeout=net_timeout):
             logger.info("   ✅ FTPS connection established.")
@@ -226,6 +226,16 @@ def cmd_doctor(args, ctx=None):
         extra = {"certificate_fingerprint": fp} if fp else None
         emit_doctor_failure("ftps", EXIT_NETWORK_ERROR, message, extra=extra)
         abort("", exit_code=EXIT_NETWORK_ERROR)
+
+    from bambu_cli.interactive.core import slicer_preflight_problem
+
+    logger.info("   [4/4] Checking OrcaSlicer availability...")
+    slicer_problem = slicer_preflight_problem(ctx.settings)
+    if slicer_problem is None:
+        logger.info("   ✅ OrcaSlicer and profiles found.")
+    else:
+        logger.warning(f"   ⚠️  {slicer_problem}")
+        logger.warning("      Pre-sliced .gcode and .gcode.3mf files still print without OrcaSlicer.")
 
     if fp:
         pinned = _expected_fingerprint()
@@ -288,7 +298,12 @@ def cmd_doctor(args, ctx=None):
     logger.info(
         f"\n✨ Printer Details: Model={capabilities['model']}, Firmware={capabilities['firmware']}, Serial={capabilities['serial']}"
     )
-    logger.info(f"✅ All checks passed! Printer capabilities saved to {_display_path(cap_path)}")
+    if slicer_problem is None:
+        logger.info(f"✅ All checks passed! Printer capabilities saved to {_display_path(cap_path)}")
+    else:
+        logger.warning(
+            f"⚠️  Printer checks passed, but slicing requires OrcaSlicer. Printer capabilities saved to {_display_path(cap_path)}"
+        )
     if json_mode:
         # Mask IP address inside doctor capabilities report unless --verbose is checked (A0530-SEC-16)
         reported_ip = ctx.settings.printer_ip if verbose else "<redacted>"
@@ -302,6 +317,8 @@ def cmd_doctor(args, ctx=None):
                 printer_reachable=True,
                 developer_mode=dev_mode,
                 reported_model=reported.key if reported else None,
+                slicer_ready=slicer_problem is None,
+                slicer_warning=slicer_problem,
             ).to_payload(
                 ok=True,
                 output=cap_path,
