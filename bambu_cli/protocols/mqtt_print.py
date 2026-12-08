@@ -17,6 +17,7 @@ from bambu_cli.protocols.mqtt_cmd import (
     status_is_complete,
 )
 from bambu_cli.report_compat import developer_mode, normalize_report
+from bambu_cli.textsafe import display_safe
 
 #: Shown when the printer's authorization control blocks the print start.
 #: ``interactive`` reuses it when its pre-print status read says the same thing
@@ -286,7 +287,7 @@ def execute_print_command(
         abort_developer_mode_off(basename)
 
     if reject_reason[0]:
-        message = f"Printer rejected print of {basename}: {reject_reason[0]}"
+        message = f"Printer rejected print of {basename}: {display_safe(reject_reason[0])}"
         logger.error(message)
         record_error_detail("print", EXIT_PRINTER_ERROR, message, failed_step="print", file=basename, printed=False)
         abort("", exit_code=EXIT_PRINTER_ERROR)

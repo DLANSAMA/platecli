@@ -22,6 +22,7 @@ from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printer_models import PRINTER_MODELS, PrinterModel, model_for_product_name, resolve_model
 from bambu_cli.report_compat import developer_mode
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import _ensure_parent_dir, _redacted_serial
 
 
@@ -286,7 +287,8 @@ def cmd_doctor(args, ctx=None):
         emit_doctor_failure("output", EXIT_FILE_ERROR, message, extra={"output": cap_path})
         abort("", exit_code=EXIT_FILE_ERROR)
     logger.info(
-        f"\n✨ Printer Details: Model={capabilities['model']}, Firmware={capabilities['firmware']}, Serial={capabilities['serial']}"
+        f"\n✨ Printer Details: Model={display_safe(capabilities['model'])}, "
+        f"Firmware={display_safe(capabilities['firmware'])}, Serial={capabilities['serial']}"
     )
     logger.info(f"✅ All checks passed! Printer capabilities saved to {_display_path(cap_path)}")
     if json_mode:
