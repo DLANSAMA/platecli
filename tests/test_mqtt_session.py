@@ -473,3 +473,251 @@ def test_on_publish_ignored_when_no_command_issued():
         assert session._publish_ok is False
     finally:
         printer.release_mqtt()
+
+
+class _PrintBrokerClient(FakeBrokerClient):
+    """FakeBrokerClient that also scripts replies to ``project_file`` publishes."""
+
+    def __init__(self, *, print_replies=None, publish_rc=0, publish_exc=None, delayed_replies=None, **kwargs):
+        super().__init__(**kwargs)
+        self._print_replies = list(print_replies or [])
+        self._publish_rc = publish_rc
+        self._publish_exc = publish_exc
+        self._delayed_replies = list(delayed_replies or [])
+
+    def publish(self, topic, payload, qos=0):
+        try:
+            data = json.loads(payload)
+        except (TypeError, ValueError):
+            data = {}
+        is_print = isinstance(data, dict) and isinstance(data.get("print"), dict) and (
+            data["print"].get("command") == "project_file"
+        )
+        if not is_print:
+            return super().publish(topic, payload, qos=qos)
+        self.publishes.append((topic, payload, qos))
+        if self._publish_exc is not None:
+            raise self._publish_exc
+        for reply in self._print_replies:
+            self._deliver(reply)
+        if self._delayed_replies:
+            import threading
+
+            def _send_delayed():
+                for delay_s, reply in self._delayed_replies:
+                    threading.Event().wait(delay_s)
+                    self._deliver(reply)
+
+            threading.Thread(target=_send_delayed, daemon=True).start()
+        return MagicMock(rc=self._publish_rc, mid=42)
+
+
+_PRINT_PAYLOAD = json.dumps({"print": {"sequence_id": "1", "command": "project_file", "file": "cube.3mf"}})
+
+
+def test_send_print_command_reuses_held_session_with_qos_1():
+    from bambu_cli.protocols import mqtt_print
+
+    clients: list[_PrintBrokerClient] = []
+
+    def factory(_printer):
+        client = _PrintBrokerClient(
+            print_replies=[{"print": {"command": "project_file", "result": "success"}}],
+        )
+        clients.append(client)
+        return client
+
+    printer = _printer()
+    session = _held(printer, factory)
+    try:
+        assert get_status(printer, timeout=1) is not None
+        mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.2)
+        assert len(clients) == 1
+        print_pubs = [p for p in clients[0].publishes if p[2] == 1 and "project_file" in str(p[1])]
+        assert len(print_pubs) == 1
+        assert print_pubs[0][0] == f"device/{printer.serial}/request"
+        assert session._print_ack_collector is None
+        # Subsequent status/get_version on same session still works with no stale collector state.
+        assert get_status(printer, timeout=1) is not None
+        assert len(clients) == 1
+    finally:
+        printer.release_mqtt()
+
+
+def test_send_print_command_timeout_after_publish_aborts_unconfirmed_and_resets_client():
+    import pytest
+    from bambu_cli.constants import EXIT_TIMEOUT
+    from bambu_cli.errors import BambuError
+    from bambu_cli.protocols import mqtt_print
+
+    clients: list[_PrintBrokerClient] = []
+
+    def factory(_printer):
+        client = _PrintBrokerClient(print_replies=[])
+        clients.append(client)
+        return client
+
+    printer = _printer()
+    session = _held(printer, factory)
+    try:
+        assert session.ensure_connected(1)
+        with pytest.raises(BambuError) as caught:
+            mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=-4.95)
+        assert caught.value.exit_code == EXIT_TIMEOUT
+        assert caught.value.extra["printed"] is None
+        assert caught.value.extra["sent"] is True
+        assert caught.value.extra["acknowledged"] is False
+        # Client must be torn down so paho's in-flight QoS-1 queue cannot resend.
+        assert session._client is None
+        assert clients[0].disconnects == 1
+        assert session._print_ack_collector is None
+        # Published strictly once (never retried).
+        assert len([p for p in clients[0].publishes if p[2] == 1]) == 1
+    finally:
+        printer.release_mqtt()
+
+
+def test_send_print_command_socket_error_after_publish_aborts_unconfirmed_and_resets_client():
+    import pytest
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.errors import BambuError
+    from bambu_cli.protocols import mqtt_print
+
+    clients: list[_PrintBrokerClient] = []
+
+    def factory(_printer):
+        client = _PrintBrokerClient(publish_exc=OSError("broken pipe"))
+        clients.append(client)
+        return client
+
+    printer = _printer()
+    session = _held(printer, factory)
+    try:
+        assert session.ensure_connected(1)
+        with pytest.raises(BambuError) as caught:
+            mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.2)
+        assert caught.value.exit_code == EXIT_NETWORK_ERROR
+        assert caught.value.extra["printed"] is None
+        assert caught.value.extra["sent"] is True
+        assert caught.value.extra["acknowledged"] is False
+        assert session._client is None
+        assert clients[0].disconnects == 1
+        assert len([p for p in clients[0].publishes if p[2] == 1]) == 1
+    finally:
+        printer.release_mqtt()
+
+
+def test_send_print_command_developer_mode_off_waits_grace_then_aborts(monkeypatch):
+    import pytest
+    from bambu_cli.constants import EXIT_PRINTER_ERROR
+    from bambu_cli.errors import BambuError
+    from bambu_cli.protocols import mqtt_print
+
+    monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 0.05)
+
+    def factory(_printer):
+        # fun bit 0x20000000 => developer_mode(report) is False
+        return _PrintBrokerClient(print_replies=[{"print": {"fun": f"{0x20000000:08x}"}}])
+
+    printer = _printer()
+    _held(printer, factory)
+    try:
+        with pytest.raises(BambuError) as caught:
+            mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.5)
+        assert caught.value.exit_code == EXIT_PRINTER_ERROR
+        assert caught.value.detail == {"cause": mqtt_print.DEVELOPER_MODE_OFF_CAUSE}
+        assert caught.value.extra["printed"] is False
+    finally:
+        printer.release_mqtt()
+
+
+def test_send_print_command_developer_mode_off_then_ack_within_grace_succeeds(monkeypatch):
+    from bambu_cli.protocols import mqtt_print
+
+    monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 0.5)
+
+    def factory(_printer):
+        return _PrintBrokerClient(
+            print_replies=[{"print": {"fun": f"{0x20000000:08x}"}}],
+            delayed_replies=[(0.02, {"print": {"command": "project_file", "result": "success"}})],
+        )
+
+    printer = _printer()
+    _held(printer, factory)
+    try:
+        mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.5)
+    finally:
+        printer.release_mqtt()
+
+
+def test_send_print_command_verify_failed_rejection_aborts_developer_mode_off():
+    import pytest
+    from bambu_cli.constants import EXIT_PRINTER_ERROR
+    from bambu_cli.errors import BambuError
+    from bambu_cli.protocols import mqtt_print
+
+    def factory(_printer):
+        return _PrintBrokerClient(
+            print_replies=[
+                {"print": {"command": "project_file", "result": "FAIL", "reason": "mqtt message verify failed"}}
+            ]
+        )
+
+    printer = _printer()
+    _held(printer, factory)
+    try:
+        with pytest.raises(BambuError) as caught:
+            mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.5)
+        assert caught.value.exit_code == EXIT_PRINTER_ERROR
+        assert caught.value.detail == {"cause": mqtt_print.DEVELOPER_MODE_OFF_CAUSE}
+    finally:
+        printer.release_mqtt()
+
+
+def test_send_print_command_filters_stale_snapshot_print_error():
+    from bambu_cli.protocols import mqtt_print
+
+    stale_complete = dict(_FULL, print_error=0x0500C010)
+
+    def factory(_printer):
+        return _PrintBrokerClient(
+            print_replies=[
+                {"print": stale_complete},
+                {"print": {"command": "project_file", "result": "success"}},
+            ]
+        )
+
+    printer = _printer()
+    _held(printer, factory)
+    try:
+        # Stale print_error in complete pre-ack snapshot must be ignored; success ack wins.
+        mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.5)
+    finally:
+        printer.release_mqtt()
+
+
+def test_send_print_command_reconnects_cleanly_if_dropped_before_publish():
+    from bambu_cli.protocols import mqtt_print
+
+    clients: list[_PrintBrokerClient] = []
+
+    def factory(_printer):
+        client = _PrintBrokerClient(
+            print_replies=[{"print": {"command": "project_file", "result": "success"}}],
+        )
+        clients.append(client)
+        return client
+
+    printer = _printer()
+    _held(printer, factory)
+    try:
+        assert get_status(printer, timeout=1) is not None
+        # Simulate connection drop during a long FTPS upload before project_file is published.
+        clients[0].force_drop()
+        mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.5)
+        assert len(clients) == 2
+        assert len([p for p in clients[0].publishes if p[2] == 1]) == 0
+        assert len([p for p in clients[1].publishes if p[2] == 1]) == 1
+    finally:
+        printer.release_mqtt()
+
