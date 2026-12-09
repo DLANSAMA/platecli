@@ -80,12 +80,12 @@ class PlateApp(App):
         return not any(isinstance(screen, target_types) for screen in self.screen_stack)
 
     def action_new_print(self) -> None:
-        """Open the prepare flow — or explain why the setup cannot print yet.
+        """Open the prepare flow — or explain why the printer is not configured yet.
 
-        The preflight is the wizard's step-0 checks minus the prompts (shared
-        ``interactive.core.preflight_problem``): an unconfigured printer, an
-        unusable OrcaSlicer, or a missing profiles directory sends the user to
-        ``plate setup`` rather than into a form whose answers we cannot act on.
+        Checks only printer configuration (shared ``interactive.core.preflight_problem``)
+        so pre-sliced files can still be prepared and printed without OrcaSlicer;
+        ``PrepareScreen`` surfaces a non-blocking notice and checks OrcaSlicer
+        when a sliceable model is prepared.
         """
         if not self._can_push_screen((PrepareScreen, PreflightErrorScreen)):
             return
@@ -122,10 +122,10 @@ class PlateApp(App):
         """Watch the running job. Leaving the monitor never stops the print."""
         self.open_monitor()
 
-    def open_monitor(self) -> None:
+    def open_monitor(self, *, expect_start: bool = False) -> None:
         if not self._can_push_screen(MonitorScreen):
             return
-        self.push_screen(MonitorScreen(self._args, self._deps))
+        self.push_screen(MonitorScreen(self._args, self._deps, expect_start=expect_start))
 
     def action_refresh(self) -> None:
         # Delegate to the active screen when it can refresh (the dashboard).

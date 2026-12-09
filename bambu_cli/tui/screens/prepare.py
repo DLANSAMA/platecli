@@ -50,12 +50,14 @@ from bambu_cli.interactive.core import (
     detect_ams_material,
     make_workdir,
     normalize_source_text,
+    slicer_preflight_problem,
     state_matches_prepare_inputs,
     under_workdir,
     validate_source,
 )
 from bambu_cli.mesh.render import RGB
 from bambu_cli.paths import expand_path
+from bambu_cli.tui.form_focus import apply_form_errors, clear_field_error, focus_initial_control
 from bambu_cli.tui.orient_model import DEFAULT_REQUEST, pose_line
 from bambu_cli.tui.services import PrepareResult, carry_fetched_model, needs_fetch
 from bambu_cli.tui.widgets.model_view import ModelView, draw_views
@@ -76,6 +78,11 @@ _RESULTS_PLACEHOLDER = (
 TWO_COLUMN_MIN_WIDTH = 100
 _PRESLICED_SETTINGS_CAVEAT = "Settings unavailable — pre-sliced file, material and slice settings are not applied."
 _PRESLICED_ORIENT_CAVEAT = "Pre-sliced file: its orientation is fixed in the G-code."
+_TRACKED_ERROR_IDS: tuple[str, ...] = ("source-input",)
+_SLICER_MISSING_NOTICE = (
+    "OrcaSlicer not found — pre-sliced .gcode and .gcode.3mf files still print; "
+    "slicing unsliced models requires OrcaSlicer."
+)
 
 
 class PreflightErrorScreen(Screen):
@@ -172,6 +179,7 @@ class PrepareScreen(Screen):
             # produces — so the estimate and "Start print…" land beside the form
             # instead of a screen below it.
             with VerticalScroll(id="prepare-inputs"):
+                yield Static("", id="slicer-notice", markup=False)
                 # Label beside the control (the settings-screen idiom): a stacked
                 # label over a bordered Input costs four rows for one field.
                 with Horizontal(classes="settings-row"):
@@ -255,7 +263,13 @@ class PrepareScreen(Screen):
         # same rule StatusPanel follows). round, not thick: a thick border
         # renders as solid slabs top and bottom and reads as a broken widget.
         self.query_one("#prepare-output").border_title = _RESULTS_TITLE
-        self.query_one("#source-input", Input).focus()
+        from bambu_cli.context import current_settings
+
+        if slicer_preflight_problem(current_settings()):
+            notice = self.query_one("#slicer-notice", Static)
+            notice.update(_SLICER_MISSING_NOTICE)
+            notice.set_class(True, "shown")
+        focus_initial_control(self, "#source-input")
         # The AMS read blocks on MQTT; do it off the UI thread and apply the
         # pre-selection when (and only when) it comes back with a known material.
         self.run_worker(
@@ -347,15 +361,15 @@ class PrepareScreen(Screen):
                 and self.selected_material() != self.result.state.material
             ):
                 self._invalidate_result("Material changed — prepare again to slice with it.")
-        elif event.radio_set.id == "quality-set":
-            if (
-                not self._preparing
-                and not self._fetching
-                and self.result is not None
-                and getattr(self.result.state, "sliced", False)
-                and self.selected_quality() != self.result.state.quality
-            ):
-                self._invalidate_result("Quality changed — prepare again to slice with it.")
+        elif (
+            event.radio_set.id == "quality-set"
+            and not self._preparing
+            and not self._fetching
+            and self.result is not None
+            and getattr(self.result.state, "sliced", False)
+            and self.selected_quality() != self.result.state.quality
+        ):
+            self._invalidate_result("Quality changed — prepare again to slice with it.")
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         if event.checkbox.id != "supports-check":
@@ -386,6 +400,7 @@ class PrepareScreen(Screen):
         self.app.pop_screen()
 
     def on_input_changed(self, event: Input.Changed) -> None:
+        clear_field_error(event.input)
         if event.input.id == "source-input":
             self.query_one("#source-error", Static).update("")
             if (
@@ -478,8 +493,14 @@ class PrepareScreen(Screen):
             return
         source, error = validate_source(self.query_one("#source-input", Input).value)
         if source is None:
-            self.query_one("#source-error", Static).update(error or "Invalid source.")
+            apply_form_errors(
+                self,
+                [("source-input", error or "Invalid source.")],
+                "#source-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
+        apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
         self._forget_other_pose(source)
         model_path = self._fetched_for(source)
         if model_path is None and not needs_fetch(source):
@@ -694,7 +715,7 @@ class PrepareScreen(Screen):
         self._unlock_slice_controls()
         self.query_one("#prepare-status", Static).update(outcome.message)
         if outcome.kind == PRINTED:
-            self.app.open_monitor()
+            self.app.open_monitor(expect_start=True)
 
     # --- prepare ------------------------------------------------------------
 
@@ -705,9 +726,14 @@ class PrepareScreen(Screen):
         raw = self.query_one("#source-input", Input).value
         source, error = validate_source(raw)
         if source is None:
-            self.query_one("#source-error", Static).update(error or "Invalid source.")
+            apply_form_errors(
+                self,
+                [("source-input", error or "Invalid source.")],
+                "#source-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
-        self.query_one("#source-error", Static).update("")
+        apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
         self._forget_other_pose(source)
 
         # A model fetched for this source (to pose it, or by the last prepare)

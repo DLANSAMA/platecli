@@ -40,12 +40,11 @@ from bambu_cli.download import (
     _validate_http_url_or_exit,
 )
 from bambu_cli.errors import BambuError
-from bambu_cli.gcode_limits import file_heater_problem, zip_member_heater_problem
+from bambu_cli.gcode_limits import archive_heater_problem, file_heater_problem, zip_member_heater_problem
 from bambu_cli.job.payload import _format_plate_command, _parse_print_options, _print_next_command
 from bambu_cli.job.plan import plan_fingerprint
 from bambu_cli.job.predict import (
     _ext_would_slice,
-    _path_would_slice,
     _predicted_download_slice_extension,
     _predicted_sliced_remote_name,
     _predicted_url_remote_name,
@@ -66,6 +65,7 @@ from bambu_cli.job.support import (
 )
 from bambu_cli.jsonio import redact_url_credentials as _redact_url_credentials
 from bambu_cli.logging_utils import logger
+from bambu_cli.mesh import inspect_3mf
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
@@ -92,8 +92,34 @@ class _JobState:
     ext: str = ""
     extracted_path: str | None = None
     printable_path: str | None = None
+    # Cached single-pass 3MF inspection for state.source_path:
+    # (path, would_slice, plates, heater_problem)
+    threemf_cache: tuple[str, bool, list[int], str | None] | None = None
     # Every auto-created bambu-job-* dir; ALL are cleaned up in finally, no matter how workdir is reassigned.
     temp_dirs: list[str] = field(default_factory=list)
+
+
+def _inspect_source_3mf(state: _JobState) -> tuple[str, bool, list[int], str | None]:
+    """Return cached single-pass 3MF inspection for ``state.source_path``."""
+    cached = state.threemf_cache
+    if cached is not None and cached[0] == state.source_path:
+        return cached
+    would_slice, plates, heater_problem = inspect_3mf(
+        state.source_path,
+        archive_check=archive_heater_problem,
+    )
+    cached = (state.source_path, would_slice, plates, heater_problem)
+    state.threemf_cache = cached
+    return cached
+
+
+def _source_would_slice(state: _JobState) -> bool:
+    """Return whether ``state.source_path`` needs slicing, using cached 3MF inspection."""
+    if _ext_would_slice(state.ext):
+        return True
+    if state.ext != ".3mf":
+        return False
+    return _inspect_source_3mf(state)[1]
 
 
 def _cmd_job(args, steps):
@@ -211,8 +237,9 @@ def _validate_job_inputs(state: _JobState) -> None:
         if slice_refusal and _ext_would_slice(url_ext) and url_ext != ".3mf":
             _job_fail(args, summary, "slice", EXIT_CONFIG_ERROR, slice_refusal)
 
-    summary["plan_fingerprint"] = plan_fingerprint(state.ctx, args, state.source)
     expected_plan = _namespace_get(args, "expect_plan")
+    if expected_plan is not None or bool(_namespace_get(args, "json", False)):
+        summary["plan_fingerprint"] = plan_fingerprint(state.ctx, args, state.source)
     if expected_plan is not None and str(expected_plan).strip().lower() != summary["plan_fingerprint"]:
         _job_fail(
             args,
@@ -382,9 +409,7 @@ def _resolve_source_path(state: _JobState) -> None:
         max_download_mb_error = _max_download_mb_error(state.args)
         if max_download_mb_error:
             _job_fail(state.args, state.summary, "validate", EXIT_COMMAND_ERROR, max_download_mb_error)
-    if state.ext in SLICEABLE_EXTENSIONS + ARCHIVE_DOWNLOAD_EXTENSIONS or _path_would_slice(
-        state.source_path, state.ext
-    ):
+    if state.ext in SLICEABLE_EXTENSIONS + ARCHIVE_DOWNLOAD_EXTENSIONS or _source_would_slice(state):
         _ensure_workdir(state, allow_temp=not getattr(state.args, "dry_run", False))
 
 
@@ -527,6 +552,7 @@ def _handle_zip_source(state: _JobState) -> bool:
         )
     state.source_path = extracted_path
     state.ext = _file_extension(state.source_path)
+    state.threemf_cache = None
     state.extracted_path = extracted_path
     summary["extracted_path"] = extracted_path
     summary["archive_entry"] = archive_entry
@@ -613,8 +639,9 @@ def _prepare_presliced_source(state: _JobState) -> bool:
             f"Refusing to upload file with unsafe name: {_name_for_message(remote_candidate)!r}",
         )
     summary["remote_name"] = remote_candidate
-    if state.ext == ".3mf":
-        summary["plate"] = _choose_plate(args, summary, state.source_path)
+    inspection = _inspect_source_3mf(state) if state.ext == ".3mf" else None
+    if inspection is not None:
+        summary["plate"] = _choose_plate(args, summary, state.source_path, plates=inspection[2])
     if not _is_http_url(state.source) and not state.extracted_path and getattr(args, "output", None):
         logger.warning(
             "⚠️  --output is only used when job/send downloads, extracts, or slices; ignoring it for a printer-ready local file."
@@ -629,7 +656,7 @@ def _prepare_presliced_source(state: _JobState) -> bool:
     logger.info("🚦 Job source is already printer-ready; upload will use it directly.")
     if getattr(args, "dry_run", False):
         _require_nonempty_local_file(state, state.source_path, kind="printer-ready file")
-        heater = file_heater_problem(state.source_path)
+        heater = inspection[3] if inspection is not None else file_heater_problem(state.source_path)
         if heater:
             # The real run's upload refuses this file; the dry run must say so.
             _job_fail(
@@ -655,15 +682,17 @@ def _upload_printable(state: _JobState) -> str:
     summary = state.summary
     summary["printable_path"] = state.printable_path
     summary["would_upload"] = True
+    upload_ns = argparse.Namespace(
+        file=state.printable_path,
+        dry_run=False,
+        json=False,
+        progress=not getattr(args, "json", False),
+    )
+    cached = state.threemf_cache
+    if cached is not None and cached[0] == state.printable_path and not cached[1] and cached[2] and cached[3] is None:
+        upload_ns.heater_verified_path = state.printable_path
     try:
-        remote_name = state.steps.get_upload()(
-            argparse.Namespace(
-                file=state.printable_path,
-                dry_run=False,
-                json=False,
-                progress=not getattr(args, "json", False),
-            )
-        )
+        remote_name = state.steps.get_upload()(upload_ns)
     except BambuError as exc:
         detail = _last_error_for("upload", state.ctx, exc)
         _emit_job_failure(
@@ -765,7 +794,7 @@ def _run_job(ctx, args, steps=None):
         if state.ext in ARCHIVE_DOWNLOAD_EXTENSIONS and _handle_zip_source(state):
             return state.source_path
 
-        if _path_would_slice(state.source_path, state.ext):
+        if _source_would_slice(state):
             if _prepare_sliceable_source(state):
                 return state.source_path
         elif state.ext in PRINT_READY_EXTENSIONS:

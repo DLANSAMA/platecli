@@ -317,8 +317,7 @@ async def test_footer_advertises_only_keys_that_work_on_that_screen(tmp_path):
         assert "n" not in prepare_keys
 
 async def test_monitor_and_preflight_footers(tmp_path):
-    settings = _install_ready_settings(tmp_path)
-    import shutil
+    _install_ready_settings(tmp_path)
 
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
@@ -326,11 +325,13 @@ async def test_monitor_and_preflight_footers(tmp_path):
         await pilot.press("m")
         await _settle(pilot)
         monitor_keys = _footer_keys(app)
-        assert {"escape", "q", "question_mark"} <= monitor_keys
+        assert {"r", "escape", "q", "question_mark"} <= monitor_keys
         await pilot.press("escape")
         await _settle(pilot)
-        # Preflight error screen
-        shutil.rmtree(os.path.join(settings.profiles_dir, "process"))
+        # Preflight error screen (unconfigured printer)
+        unconfigured = tmp_path / "unconfigured"
+        unconfigured.mkdir()
+        _install_ready_settings(unconfigured, printer_ip="0.0.0.0")
         await pilot.press("n")
         await _settle(pilot)
         assert isinstance(app.screen, PreflightErrorScreen)
@@ -448,6 +449,7 @@ def test_tuideps_defaults_build_the_real_collaborators():
     assert monitor._provider() is provider
     assert deps.get_ams_detector() is read_loaded_ams_material
     assert deps.get_poll_interval() == 3.0
+    assert deps.get_startup_grace_polls() == 10
 
 def test_tuideps_injection_beats_every_default():
     sentinel = object()
@@ -458,6 +460,7 @@ def test_tuideps_injection_beats_every_default():
         ams_detector=sentinel,
         monitor_service=sentinel,
         poll_interval=0.5,
+        startup_grace_polls=4,
     )
     assert deps.get_status_provider() is sentinel
     assert deps.get_steps() is sentinel
@@ -465,6 +468,7 @@ def test_tuideps_injection_beats_every_default():
     assert deps.get_ams_detector() is sentinel
     assert deps.get_monitor_service() is sentinel
     assert deps.get_poll_interval() == 0.5
+    assert deps.get_startup_grace_polls() == 4
 
 def test_run_app_constructs_and_runs_the_app(monkeypatch):
     """``run_app`` is the production entry: it builds PlateApp and runs it."""
@@ -886,10 +890,7 @@ async def test_app_level_help_and_refresh_actions_are_idempotent(tmp_path):
         assert sum(isinstance(s, HelpScreen) for s in app.screen_stack) == 1
 
 async def test_preflight_screen_quit_goes_through_the_app_guard(tmp_path):
-    settings = _install_ready_settings(tmp_path)
-    import shutil
-
-    shutil.rmtree(os.path.join(settings.profiles_dir, "process"))
+    _install_ready_settings(tmp_path, printer_ip="0.0.0.0")
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)

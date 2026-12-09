@@ -13,25 +13,34 @@ from __future__ import annotations
 import secrets
 import socket
 import ssl
+from typing import TYPE_CHECKING, Any
 
 from bambu_cli.logging_utils import logger
 from bambu_cli.utils import _resolve_ip
 
-try:
-    import paho.mqtt.client as mqtt
-except ImportError:
-    mqtt = None
+if TYPE_CHECKING:
+    mqtt: Any
+
+
+def __getattr__(name: str) -> Any:
+    if name == "mqtt":
+        try:
+            import paho.mqtt.client as paho_mqtt
+        except ImportError:
+            paho_mqtt = None
+        globals()["mqtt"] = paho_mqtt
+        return paho_mqtt
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _require_mqtt():
     """Ensure paho-mqtt is importable; abort with config exit if missing."""
-    global mqtt
-    if mqtt is not None:
+    if globals().get("mqtt") is not None:
         return
     try:
         import paho.mqtt.client as paho_mqtt
 
-        mqtt = paho_mqtt
+        globals()["mqtt"] = paho_mqtt
     except ImportError:
         logger.error(
             "Missing dependency: paho-mqtt. Reinstall the package "
@@ -141,10 +150,14 @@ def _paho_client(client_id="", *, reconnect=False):
     empty ID is a reconnect, which ``reconnect=False`` also switches off.
     """
     client_id = client_id or f"plate-{secrets.token_hex(8)}"
+    mqtt_mod = globals().get("mqtt")
+    if mqtt_mod is None:
+        _require_mqtt()
+        mqtt_mod = globals()["mqtt"]
     try:
-        return mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id, reconnect_on_failure=reconnect)
+        return mqtt_mod.Client(mqtt_mod.CallbackAPIVersion.VERSION2, client_id, reconnect_on_failure=reconnect)
     except AttributeError:
-        return mqtt.Client(client_id, reconnect_on_failure=reconnect)
+        return mqtt_mod.Client(client_id, reconnect_on_failure=reconnect)
 
 
 def create_mqtt_client(printer, client_id="", *, reconnect=False):

@@ -336,26 +336,53 @@ async def test_supports_checkbox_and_quality_reach_the_slicer(tmp_path):
     assert slicer.calls[0].supports is True
     assert slicer.calls[0].quality == "draft"
 
-async def test_preflight_failure_points_at_plate_setup(tmp_path):
+async def test_missing_slicer_opens_prepare_with_notice_and_allows_presliced(tmp_path):
     settings = _install_ready_settings(tmp_path)
     import shutil
 
     shutil.rmtree(os.path.join(settings.profiles_dir, "process"))
-    app = PlateApp(_args(), _deps())
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    stl = _make_stl(tmp_path)
+    slicer = Recorder()
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=slicer)))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        screen = await _open_prepare(pilot)
+        notice = screen.query_one("#slicer-notice", Static)
+        assert notice.has_class("shown")
+        assert "OrcaSlicer" in _text(notice)
+        assert "pre-sliced" in _text(notice).lower()
+
+        # Pre-sliced .gcode.3mf prepares and enables Start print without OrcaSlicer.
+        await _submit_source(pilot, screen, presliced)
+        assert screen.result is not None and screen.result.ok is True
+        assert screen.query_one("#print-button", Button).disabled is False
+        assert slicer.calls == []
+
+        # Local .stl renders the slicer_preflight_problem error inline instead of slicing.
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+        status = _text(screen.query_one("#prepare-status", Static))
+        assert "profiles" in status.lower()
+        assert slicer.calls == []
+
+
+async def test_missing_orca_binary_shows_install_hint_inline_for_stl(tmp_path):
+    _install_ready_settings(tmp_path, orca_slicer="/no/such/orca")
+    stl = _make_stl(tmp_path)
+    slicer = Recorder()
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=slicer)))
+    async with app.run_test() as pilot:
         await _settle(pilot)
-        screen = app.screen
-        assert isinstance(screen, PreflightErrorScreen)
-        problem = _text(screen.query_one("#preflight-problem", Static))
-        hint = _text(screen.query_one("#preflight-hint", Static))
-        assert "profiles" in problem.lower()
-        assert "plate setup" in hint
-        # Escape returns to the dashboard rather than trapping the user.
-        await pilot.press("escape")
-        await _settle(pilot)
-        assert not isinstance(app.screen, PreflightErrorScreen)
+        screen = await _open_prepare(pilot)
+        assert screen.query_one("#slicer-notice", Static).has_class("shown")
+        await _submit_source(pilot, screen, stl)
+        status = _text(screen.query_one("#prepare-status", Static))
+        assert "OrcaSlicer" in status
+        assert "plate setup" in status
+        assert slicer.calls == []
+
 
 async def test_unconfigured_printer_blocks_prepare(tmp_path):
     _install_ready_settings(tmp_path, printer_ip="0.0.0.0")
@@ -366,6 +393,11 @@ async def test_unconfigured_printer_blocks_prepare(tmp_path):
         await _settle(pilot)
         assert isinstance(app.screen, PreflightErrorScreen)
         assert "plate setup" in _text(app.screen.query_one("#preflight-problem", Static))
+        assert "plate setup" in _text(app.screen.query_one("#preflight-hint", Static))
+        # Escape returns to the dashboard rather than trapping the user.
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert not isinstance(app.screen, PreflightErrorScreen)
 
 async def test_escape_returns_to_dashboard_from_prepare(tmp_path):
     _install_ready_settings(tmp_path)
@@ -833,6 +865,40 @@ async def test_narrow_terminal_scrolls_a_failure_into_view(tmp_path):
 
         assert "disk on fire" in _text(status)
         assert app.screen.region.contains_region(status.region)
+
+
+async def test_prepare_opens_with_focus_on_source_input(tmp_path):
+    _install_ready_settings(tmp_path)
+    app = PlateApp(_args(), _deps())
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert isinstance(screen.focused, Input)
+        assert screen.focused.id == "source-input"
+
+
+@pytest.mark.parametrize("button_id", ["#prepare-button", "#orient-button"])
+async def test_empty_source_marks_invalid_and_focuses_source_input(tmp_path, button_id):
+    _install_ready_settings(tmp_path)
+    app = PlateApp(_args(), _deps())
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        source_input = screen.query_one("#source-input", Input)
+        button = screen.query_one(button_id, Button)
+        button.focus()
+        button.press()
+        await pilot.pause()
+
+        assert source_input.has_class("-invalid")
+        assert _text(screen.query_one("#source-error", Static)) != ""
+        assert screen.focused is source_input
+
+        # Editing the source clears -invalid and the error message.
+        source_input.value = "cube.stl"
+        await pilot.pause()
+        assert not source_input.has_class("-invalid")
+        assert _text(screen.query_one("#source-error", Static)) == ""
 
 
 # ---------------------------------------------------------------------------
