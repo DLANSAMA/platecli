@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from bambu_cli.constants import (
+    DEFAULT_ORIENT_MODE,
     EXIT_COMMAND_ERROR,
     EXIT_CONFIG_ERROR,
     EXIT_FILE_ERROR,
@@ -55,9 +56,10 @@ from bambu_cli.interactive.core import preview_rows as _preview_rows
 from bambu_cli.interactive.core import read_loaded_ams_material as _read_loaded_ams_material  # noqa: F401
 from bambu_cli.interactive.core import run_prepare_pipeline as _run_prepare_pipeline
 from bambu_cli.interactive.core import slicer_preflight_problem as _slicer_preflight_problem
-from bambu_cli.interactive.core import under_workdir as _under_workdir  # noqa: F401
+from bambu_cli.interactive.core import under_workdir as _under_workdir
 from bambu_cli.interactive.core import validate_source as _validate_source
 from bambu_cli.interactive.prompts import Prompts, is_cancelled
+from bambu_cli.mesh import MAX_FACES, OrientRequest
 from bambu_cli.textsafe import display_safe
 
 __all__ = [
@@ -262,6 +264,13 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
 # ---------------------------------------------------------------------------
 
 
+def _prompt_material(prompts: Any, state: WizardState, *, default: str) -> str:
+    for name in _MATERIAL_CHOICES:
+        note = "  (detected in AMS)" if name == state.detected_ams_material else ""
+        prompts.print(f"  {name} — {_MATERIAL_GUIDANCE[name]}{note}")
+    return str(_check(prompts.choice("Material", _MATERIAL_CHOICES, default=default)))
+
+
 def _step_material(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
     prompts = deps.get_prompts()
     detector = deps.get_steps().get_ams_material()
@@ -270,11 +279,7 @@ def _step_material(args: argparse.Namespace, deps: GoDeps, state: WizardState) -
     state.detected_ams_material = detected
     state.detected_ams_slot = slot
     default = detected if detected is not None else "PLA"
-    for name in _MATERIAL_CHOICES:
-        note = "  (detected in AMS)" if name == detected else ""
-        prompts.print(f"  {name} — {_MATERIAL_GUIDANCE[name]}{note}")
-    answer = _check(prompts.choice("Material", _MATERIAL_CHOICES, default=default))
-    state.material = str(answer)
+    state.material = _prompt_material(prompts, state, default=default)
 
 
 # ---------------------------------------------------------------------------
@@ -282,12 +287,15 @@ def _step_material(args: argparse.Namespace, deps: GoDeps, state: WizardState) -
 # ---------------------------------------------------------------------------
 
 
-def _step_quality(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
-    prompts = deps.get_prompts()
+def _prompt_quality(prompts: Any, *, default: str) -> str:
     for name in _QUALITY_CHOICES:
         prompts.print(f"  {name} — {_QUALITY_GUIDANCE[name]}")
-    answer = _check(prompts.choice("Quality", _QUALITY_CHOICES, default="standard"))
-    state.quality = str(answer)
+    return str(_check(prompts.choice("Quality", _QUALITY_CHOICES, default=default)))
+
+
+def _step_quality(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
+    prompts = deps.get_prompts()
+    state.quality = _prompt_quality(prompts, default="standard")
 
 
 # ---------------------------------------------------------------------------
@@ -295,10 +303,13 @@ def _step_quality(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
 # ---------------------------------------------------------------------------
 
 
+def _prompt_supports(prompts: Any, *, default: bool) -> bool:
+    return bool(_check(prompts.confirm("Does the model have big overhangs that need supports?", default=default)))
+
+
 def _step_supports(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
     prompts = deps.get_prompts()
-    answer = _check(prompts.confirm("Does the model have big overhangs that need supports?", default=False))
-    state.supports = bool(answer)
+    state.supports = _prompt_supports(prompts, default=False)
 
 
 # ---------------------------------------------------------------------------
@@ -313,9 +324,13 @@ def _step_prepare(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
     if state.workdir is None:
         state.workdir = _make_workdir()
 
-    prompts.print("Downloading and slicing — this can take a minute or two...")
+    if state.model_path is None:
+        prompts.print("Downloading and slicing — this can take a minute or two...")
+    else:
+        prompts.print("Re-slicing — this can take a minute or two...")
 
-    model_path = _run_prepare_pipeline(steps, state, state.workdir)
+    model_path = _run_prepare_pipeline(steps, state, state.workdir, model_path=state.model_path)
+    state.model_path = model_path
 
     _render_preview(prompts, state, model_path)
 
@@ -363,29 +378,110 @@ def _run_print(args: argparse.Namespace, deps: GoDeps, state: WizardState, *, co
         raise
 
 
+_EDIT_SETTING_CHOICES = ["material", "quality", "supports", "orientation", "done"]
+_ORIENTATION_CHOICES = ["auto", "keep", "face"]
+
+
+def _preview_menu_choices(state: WizardState) -> list[str]:
+    choices = ["print", "upload"]
+    if state.sliced:
+        choices.append("edit")
+    if state.printable_path and _under_workdir(state.printable_path, state.workdir):
+        choices.append("save")
+    choices.append("cancel")
+    return choices
+
+
+def _orientation_key(req: Any) -> tuple[Any, ...]:
+    if req is None:
+        return (DEFAULT_ORIENT_MODE, None, ())
+    return (req.mode, req.face, tuple(req.rotations))
+
+
+def _edit_settings_key(state: WizardState) -> tuple[Any, ...]:
+    return (state.material, state.quality, bool(state.supports), _orientation_key(state.orientation))
+
+
+def _current_orientation_choice(req: Any) -> str:
+    if req is None:
+        return DEFAULT_ORIENT_MODE
+    if req.face is not None:
+        return "face"
+    if req.mode == "keep":
+        return "keep"
+    return "auto"
+
+
+def _prompt_face_number(prompts: Any, current: int | None) -> int:
+    default = str(current) if current is not None else "1"
+    while True:
+        raw = str(_check(prompts.text(f"Face number (1-{MAX_FACES})", default=default))).strip()
+        try:
+            face = int(raw)
+        except ValueError:
+            face = 0
+        if 1 <= face <= MAX_FACES:
+            return face
+        prompts.print(f"Enter a whole number between 1 and {MAX_FACES}.")
+
+
+def _prompt_orientation(prompts: Any, state: WizardState) -> OrientRequest:
+    current = _current_orientation_choice(state.orientation)
+    chosen = str(_check(prompts.choice("Orientation", _ORIENTATION_CHOICES, default=current)))
+    if chosen == "face":
+        current_face = state.orientation.face if state.orientation is not None else None
+        face = _prompt_face_number(prompts, current_face)
+        return OrientRequest(mode=DEFAULT_ORIENT_MODE, face=face)
+    return OrientRequest(mode=chosen)
+
+
+def _step_edit_settings(deps: GoDeps, state: WizardState) -> bool:
+    """Edit slice settings in place; return True if any setting changed."""
+    prompts = deps.get_prompts()
+    before = _edit_settings_key(state)
+
+    while True:
+        setting = str(_check(prompts.choice("Edit setting", _EDIT_SETTING_CHOICES, default="done")))
+        if setting == "done":
+            return _edit_settings_key(state) != before
+        if setting == "material":
+            state.material = _prompt_material(prompts, state, default=state.material)
+        elif setting == "quality":
+            state.quality = _prompt_quality(prompts, default=state.quality)
+        elif setting == "supports":
+            state.supports = _prompt_supports(prompts, default=state.supports)
+        else:
+            state.orientation = _prompt_orientation(prompts, state)
+
+
 def _step_confirm_print(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
     prompts = deps.get_prompts()
 
-    start = _check(prompts.confirm("Start this print now?", default=False))
-    if start:
-        _run_print(args, deps, state, confirm=True)
-        prompts.print("Printing. Watch it live: plate status --monitor")
-        raise _GoDone(0)
+    while True:
+        choices = _preview_menu_choices(state)
+        action = str(_check(prompts.choice("Next action", choices, default="cancel")))
+        if action == "print":
+            _run_print(args, deps, state, confirm=True)
+            prompts.print("Printing. Watch it live: plate status --monitor")
+            raise _GoDone(0)
 
-    upload = _check(
-        prompts.confirm(
-            "Upload it to the printer anyway (start later from the screen or with 'plate print')?",
-            default=False,
-        )
-    )
-    if upload:
-        _run_print(args, deps, state, confirm=False)
-        raise _GoDone(0)
+        if action == "upload":
+            _run_print(args, deps, state, confirm=False)
+            raise _GoDone(0)
 
-    # Nothing sent. Preserve the printable file outside the temp workdir so the
-    # path we print survives cleanup (a user's own pre-sliced file stays put).
-    prompts.print(_decline_message(state))
-    raise _GoDone(0)
+        if action == "edit":
+            if _step_edit_settings(deps, state):
+                _step_prepare(args, deps, state)
+            continue
+
+        if action == "save":
+            # Preserve the printable file outside the temp workdir so the
+            # path we print survives cleanup.
+            prompts.print(_decline_message(state))
+            raise _GoDone(0)
+
+        prompts.print("Nothing sent.")
+        raise _GoDone(0)
 
 
 # ---------------------------------------------------------------------------

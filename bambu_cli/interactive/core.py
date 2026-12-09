@@ -149,6 +149,7 @@ class WizardState:
     quality: str = "standard"
     supports: bool = False
     workdir: str | None = None
+    model_path: str | None = None
     printable_path: str | None = None
     kept_path: str | None = None
     sliced: bool = False
