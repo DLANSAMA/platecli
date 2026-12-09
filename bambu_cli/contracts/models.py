@@ -165,6 +165,18 @@ class AmsState:
 
 
 @dataclass(frozen=True)
+class PrinterAlert:
+    """One decoded `print_error` or `hms` alert."""
+
+    code: str
+    source: Literal["print_error", "hms"]
+    severity: str
+    summary: str
+    hint: str
+    known: bool
+
+
+@dataclass(frozen=True)
 class PrinterState:
     """Normalised printer state under `status.printer`."""
 
@@ -260,6 +272,10 @@ class Status(Contract):
             "report does not say (the firmware did not report it)."
         ),
     )
+    alerts: list[PrinterAlert] | None = spec(
+        default=None,
+        description="Decoded active `print_error` and `hms` alerts; omitted when no alerts are active.",
+    )
 
 
 @dataclass(frozen=True)
@@ -273,6 +289,10 @@ class StatusEvent(Contract):
     command: Literal["status"]
     gcode_state: str
     mc_percent: int
+    alerts: list[PrinterAlert] | None = spec(
+        default=None,
+        description="Decoded active `print_error` and `hms` alerts; omitted when no alerts are active.",
+    )
 
 
 @dataclass(frozen=True)

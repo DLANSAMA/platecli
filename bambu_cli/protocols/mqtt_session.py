@@ -21,9 +21,11 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from bambu_cli.errors import PrinterStatusIncomplete
+from bambu_cli.fault_catalog import format_mqtt_connect_error
 from bambu_cli.logging_utils import logger
 from bambu_cli.protocols.mqtt_cmd import _REQUIRED_STATUS_KEYS, _teardown_mqtt_client, decode_report, status_is_complete
 from bambu_cli.report_compat import normalize_report
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import get_sequence_id
 
 ClientFactory = Callable[[Any], Any]
@@ -159,7 +161,7 @@ class MqttSession:
         else:
             self._live = False
             self._connect_failed = True
-            logger.error(f"Connection failed: rc={rc}")
+            logger.error(display_safe(format_mqtt_connect_error(rc)))
         self._connected_event.set()
 
     def _on_disconnect(

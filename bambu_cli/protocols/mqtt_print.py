@@ -9,6 +9,7 @@ from typing import Any, NoReturn
 
 from bambu_cli.config import get_command_timeout
 from bambu_cli.errors import BambuError, abort
+from bambu_cli.fault_catalog import decode_print_error, format_mqtt_connect_error
 from bambu_cli.logging_utils import logger
 from bambu_cli.protocols.mqtt_cmd import (
     _client_factory,
@@ -216,6 +217,7 @@ def execute_print_command(
     command_accepted = threading.Event()
     wake = threading.Event()
     connect_failed = [False]
+    connect_rc: list[Any] = [None]
     published = [False]
     ack_seen = [False]
     ack_ok = [False]
@@ -231,7 +233,8 @@ def execute_print_command(
                 published[0] = True
                 client.publish(f"device/{printer.serial}/request", payload, qos=1)
         else:
-            logger.error(f"Connection failed: rc={rc}")
+            connect_rc[0] = rc
+            logger.error(display_safe(format_mqtt_connect_error(rc)))
             connect_failed[0] = True
             command_accepted.set()
             wake.set()
@@ -309,7 +312,10 @@ def execute_print_command(
     if connect_failed[0]:
         _abort_print_error(
             basename,
-            f"Failed to connect to printer to start print for {basename} (check LAN access code)",
+            display_safe(
+                f"Failed to connect to printer to start print for {basename}: "
+                f"{format_mqtt_connect_error(connect_rc[0])}"
+            ),
             EXIT_NETWORK_ERROR,
         )
 
@@ -325,28 +331,36 @@ def execute_print_command(
         )
 
     if print_error[0]:
-        error_hex = _printer_error_hex(print_error[0])
-        message = f"Print failed with error code {print_error[0]}"
-        if error_hex:
-            message += f" (hex {error_hex})"
-        logger.error(message)
-        if print_error[0] == BAMBU_ERROR_FILE_NOT_FOUND:
-            sd_hint = "File not found on printer SD card. Check filename with 'files' command."
-            logger.info(f"   {sd_hint}")
+        raw_code = print_error[0]
+        error_hex = _printer_error_hex(raw_code)
+        fault = decode_print_error(raw_code)
+        if fault is not None and fault.known:
+            log_msg = f"Print failed with error code {raw_code}"
+            if error_hex:
+                log_msg += f" (hex {error_hex})"
+            log_msg += f": {fault.summary}"
+            logger.error(display_safe(log_msg))
+            detail_msg = f"{fault.summary}. {fault.hint}"
+            logger.info(display_safe(f"   {detail_msg}"))
+            exit_code = EXIT_FILE_ERROR if raw_code == BAMBU_ERROR_FILE_NOT_FOUND else EXIT_PRINTER_ERROR
             _abort_print_error(
                 basename,
-                sd_hint,
-                EXIT_FILE_ERROR,
+                display_safe(detail_msg),
+                exit_code,
                 already_logged=True,
-                printer_error_code=print_error[0],
+                printer_error_code=raw_code,
                 printer_error_code_hex=error_hex,
             )
+        message = f"Print failed with error code {raw_code}"
+        if error_hex:
+            message += f" (hex {error_hex})"
+        logger.error(display_safe(message))
         _abort_print_error(
             basename,
-            message,
+            display_safe(message),
             EXIT_PRINTER_ERROR,
             already_logged=True,
-            printer_error_code=print_error[0],
+            printer_error_code=raw_code,
             printer_error_code_hex=error_hex,
         )
 

@@ -8,8 +8,10 @@ import threading
 from collections.abc import Iterable
 
 from bambu_cli.errors import PrinterStatusIncomplete
+from bambu_cli.fault_catalog import format_mqtt_connect_error
 from bambu_cli.logging_utils import logger
 from bambu_cli.report_compat import normalize_report
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import get_sequence_id
 
 _REQUIRED_STATUS_KEYS = ("gcode_state", "mc_percent", "bed_temper", "nozzle_temper")
@@ -144,7 +146,7 @@ def send_command(
                     published[0] = True
                     client.publish(f"device/{printer.serial}/request", payload, qos=1)
             else:
-                logger.error(f"Connection failed: rc={rc}")
+                logger.error(display_safe(format_mqtt_connect_error(rc)))
                 publish_done.set()
 
         def on_publish(
@@ -281,7 +283,7 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True):
                 push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
                 client.publish(f"device/{printer.serial}/request", push)
             else:
-                logger.error(f"Connection failed: rc={rc}")
+                logger.error(display_safe(format_mqtt_connect_error(rc)))
                 connect_failed[0] = True
                 status_received.set()
 
@@ -369,7 +371,7 @@ def get_version(printer, timeout=5, retries=1):
                     json.dumps({"info": {"sequence_id": get_sequence_id(), "command": "get_version"}}),
                 )
             else:
-                logger.error(f"Connection failed: rc={rc}")
+                logger.error(display_safe(format_mqtt_connect_error(rc)))
                 received.set()
 
         def on_message(client, userdata, msg):
