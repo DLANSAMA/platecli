@@ -1,11 +1,197 @@
 import json
 import os
+import re
 import shutil
 import sys
 
 from bambu_cli import printer_models as _printer_models
 from bambu_cli.errors import BambuError, abort
 from bambu_cli.logging_utils import logger
+
+# Per-printer keys that belong inside ``printers.<name>`` in multi-printer
+# configs. Kept separate from shared top-level settings (``orca_slicer``,
+# ``profiles_dir``, ``*_timeout``) so credentials and TLS pins from top level
+# never silently bleed into a named profile.
+PRINTER_PROFILE_KEYS = frozenset(
+    {
+        "printer_ip",
+        "serial",
+        "username",
+        "mqtt_port",
+        "model",
+        "printer_model",
+        "nozzle",
+        "nozzle_size",
+        "access_code",
+        "access_code_file",
+        "cert_fingerprint",
+        "insecure_tls",
+        "camera_image",
+        "camera_container_name",
+        "camera_port",
+        "camera_stream_url",
+        "camera_direct_only",
+        "camera_allow_streamer",
+    }
+)
+
+_PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def is_multi_printer_config(cfg):
+    """Return True when ``cfg`` uses the multi-printer ``printers`` object."""
+    return isinstance(cfg, dict) and "printers" in cfg
+
+
+def validate_profile_name(name):
+    """Validate and normalize a printer profile name.
+
+    Raises ``ValueError`` when the name is empty, contains path separators or
+    whitespace, or starts with a punctuation character.
+    """
+    cleaned = str(name or "").strip()
+    if not cleaned or not _PROFILE_NAME_RE.match(cleaned) or ".." in cleaned:
+        raise ValueError(
+            f"Invalid printer profile name {name!r}. "
+            "Use letters, digits, hyphens, underscores, or dots (starting with a letter or digit)."
+        )
+    return cleaned
+
+
+def sanitize_profile_filename(name):
+    """Return a filesystem-safe filename suffix derived from a profile name."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "").strip()).strip("._-")
+    return cleaned or "printer"
+
+
+def config_has_inline_secret(cfg):
+    """Return True when ``cfg`` holds an inline ``access_code`` at top level or in any profile."""
+    if not isinstance(cfg, dict):
+        return False
+    if cfg.get("access_code"):
+        return True
+    printers = cfg.get("printers")
+    if isinstance(printers, dict):
+        return any(isinstance(profile, dict) and bool(profile.get("access_code")) for profile in printers.values())
+    return False
+
+
+def resolve_requested_printer(args=None):
+    """Return the explicitly requested printer profile name from CLI or env, or None.
+
+    Precedence: ``--printer`` CLI flag first, ``PLATE_PRINTER`` env var second.
+    """
+    from bambu_cli.argutils import namespace_get as _namespace_get
+
+    if args is not None:
+        cli_printer = _namespace_get(args, "printer")
+        if isinstance(cli_printer, str) and cli_printer.strip():
+            return cli_printer.strip()
+    env_printer = os.environ.get("PLATE_PRINTER")
+    if isinstance(env_printer, str) and env_printer.strip():
+        return env_printer.strip()
+    return None
+
+
+def resolve_printer_config(raw_cfg, printer_name=None):
+    """Resolve ``raw_cfg`` into ``(effective_cfg, active_profile_name)``.
+
+    Supports both flat single-printer configs (returns ``(raw_cfg, None)``) and
+    multi-printer configs with a ``printers`` mapping and optional
+    ``default_printer``.
+
+    Resolution precedence for multi-printer configs:
+    1. Explicit ``printer_name`` (from ``--printer`` or ``PLATE_PRINTER``)
+    2. ``default_printer`` in ``config.json``
+    3. Sole profile when ``printers`` has exactly one entry
+
+    Raises ``BambuError(exit_code=EXIT_CONFIG_ERROR, failed_step="config")``
+    when the requested profile does not exist or no target can be determined.
+    """
+    from bambu_cli.constants import EXIT_CONFIG_ERROR
+
+    if not isinstance(raw_cfg, dict):
+        return {}, None
+
+    explicit = printer_name.strip() if isinstance(printer_name, str) and printer_name.strip() else None
+
+    if "printers" not in raw_cfg:
+        if explicit is not None:
+            abort(
+                f"Unknown printer profile '{explicit}'. "
+                "No named printer profiles are configured in config.json "
+                "(add one with `plate setup --printer <name>`).",
+                exit_code=EXIT_CONFIG_ERROR,
+                failed_step="config",
+            )
+        return dict(raw_cfg), None
+
+    printers = raw_cfg.get("printers")
+    if not isinstance(printers, dict):
+        abort(
+            "Invalid config.json: 'printers' must be a JSON object mapping profile names to printer settings.",
+            exit_code=EXIT_CONFIG_ERROR,
+            failed_step="config",
+        )
+
+    available = sorted(printers.keys())
+    available_text = ", ".join(available) if available else "(none)"
+
+    if not printers:
+        if explicit is not None:
+            abort(
+                f"Unknown printer profile '{explicit}'. Available profiles: {available_text}.",
+                exit_code=EXIT_CONFIG_ERROR,
+                failed_step="config",
+            )
+        abort(
+            "No printer profiles configured in config.json. Run `plate setup --printer <name>` to add one.",
+            exit_code=EXIT_CONFIG_ERROR,
+            failed_step="config",
+        )
+
+    default_name = raw_cfg.get("default_printer")
+    default_name = default_name.strip() or None if isinstance(default_name, str) else None
+
+    if explicit is not None:
+        target_name = explicit
+    elif default_name is not None:
+        target_name = default_name
+    elif len(printers) == 1:
+        target_name = next(iter(printers))
+    else:
+        abort(
+            f"Multiple printer profiles are configured ({available_text}), but no default_printer is set. "
+            "Pass --printer <name>, set PLATE_PRINTER, or run `plate config use <name>`.",
+            exit_code=EXIT_CONFIG_ERROR,
+            failed_step="config",
+        )
+
+    if target_name not in printers:
+        abort(
+            f"Unknown printer profile '{target_name}'. Available profiles: {available_text}.",
+            exit_code=EXIT_CONFIG_ERROR,
+            failed_step="config",
+        )
+
+    profile = printers[target_name]
+    if not isinstance(profile, dict):
+        abort(
+            f"Invalid printer profile '{target_name}' in config.json: profile entry must be a JSON object.",
+            exit_code=EXIT_CONFIG_ERROR,
+            failed_step="config",
+        )
+
+    # Merge shared top-level settings with the selected profile. Never carry
+    # top-level printer-specific keys into a named profile so credentials and
+    # TLS pins cannot bleed across printers.
+    effective = {
+        key: value
+        for key, value in raw_cfg.items()
+        if key not in ("printers", "default_printer") and key not in PRINTER_PROFILE_KEYS
+    }
+    effective.update(profile)
+    return effective, target_name
 
 
 def _default_config_path():
@@ -53,11 +239,13 @@ def read_config_json(path):
     return data
 
 
-def load_config(exit_on_fail=True):
+def load_config(exit_on_fail=True, printer_name=None):
     """Load printer config from the platform-native config path.
 
     Uses the module-level ``CONFIG_PATH`` (tests may patch
-    ``bambu_cli.config.CONFIG_PATH``).
+    ``bambu_cli.config.CONFIG_PATH``). When ``printer_name`` is supplied (or
+    ``config.json`` contains a ``printers`` object), resolves the target
+    profile and installs it on the active :class:`RuntimeContext`.
     """
     from bambu_cli.constants import EXIT_CONFIG_ERROR
     from bambu_cli.errors import abort
@@ -128,7 +316,7 @@ def load_config(exit_on_fail=True):
         # exist. utf-8-sig reads BOM and BOM-less files identically.
         with open(config_path, encoding="utf-8-sig") as f:
             cfg = json.load(f)
-            apply_config(cfg)
+            apply_config(cfg, printer_name=printer_name)
             return cfg
 
     except BambuError:
@@ -376,11 +564,12 @@ def supported_models_text():
     return _printer_models.supported_models_text()
 
 
-def apply_config(cfg):
+def apply_config(cfg, printer_name=None):
     """Apply a configuration dictionary to the runtime state.
 
-    The dict is parsed once into a typed :class:`bambu_cli.context.Settings`
-    (the canonical parse) and installed on a fresh
+    The dict is resolved for the active printer profile (if ``printers`` is
+    present), parsed once into a typed :class:`bambu_cli.context.Settings`
+    (the canonical parse), and installed on a fresh
     :class:`bambu_cli.context.RuntimeContext` as the process-wide source of
     truth. Request-scoped flags (simulation/json_mode) already on the current
     context are preserved.
@@ -389,7 +578,8 @@ def apply_config(cfg):
 
     if not cfg:
         return
-    settings = Settings.from_config(cfg)
+    effective_cfg, active_printer = resolve_printer_config(cfg, printer_name=printer_name)
+    settings = Settings.from_config(effective_cfg)
     if settings.insecure_tls:
         logger.warning(
             "🚨 SECURITY WARNING: 'insecure_tls' is enabled! TLS certificate validation is DISABLED for all connections. Your network traffic is vulnerable to MITM attacks."
@@ -398,7 +588,9 @@ def apply_config(cfg):
     set_current(
         RuntimeContext(
             settings=settings,
-            config=cfg,
+            config=effective_cfg,
+            raw_config=dict(cfg),
+            printer_name=active_printer,
             simulation=prev.simulation,
             json_mode=prev.json_mode,
             config_path=prev.config_path,
