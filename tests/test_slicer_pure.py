@@ -270,6 +270,108 @@ def test_create_temp_profiles_applies_set_override(tmp_path):
         _os.unlink(tmp_fil.name)
 
 
+@pytest.mark.parametrize(
+    "settings_json",
+    [None, "{}", '{"process": {}, "filament": {}}'],
+)
+def test_create_temp_profiles_skips_known_setting_keys_when_overrides_empty(tmp_path, settings_json):
+    import os as _os
+
+    process = tmp_path / "process" / "p.json"
+    filament = tmp_path / "filament" / "f.json"
+    process.parent.mkdir()
+    filament.parent.mkdir()
+    process.write_text(json.dumps({"wall_loops": "2", "name": "p"}), encoding="utf-8")
+    filament.write_text(json.dumps({"nozzle_temperature": ["220"], "name": "f"}), encoding="utf-8")
+    args = Namespace(
+        infill=15,
+        pattern="3dhoneycomb",
+        supports=False,
+        nozzle_temp=None,
+        bed_temp=None,
+        set_process=None,
+        set_filament=None,
+        settings_json=settings_json,
+    )
+    with patch("bambu_cli.slicer.profiles._known_setting_keys") as mock_known:
+        tmp_proc, tmp_fil = S._create_temp_profiles(str(process), str(filament), args)
+    try:
+        mock_known.assert_not_called()
+    finally:
+        _os.unlink(tmp_proc.name)
+        _os.unlink(tmp_fil.name)
+
+
+@pytest.mark.parametrize(
+    ("set_process", "set_filament", "expected_kind"),
+    [
+        (["wall_loops=4"], None, "process"),
+        (None, ["filament_flow_ratio=0.98"], "filament"),
+    ],
+)
+def test_create_temp_profiles_scans_only_overridden_section(tmp_path, set_process, set_filament, expected_kind):
+    import os as _os
+
+    process = tmp_path / "process" / "p.json"
+    filament = tmp_path / "filament" / "f.json"
+    process.parent.mkdir()
+    filament.parent.mkdir()
+    process.write_text(json.dumps({"wall_loops": "2", "name": "p"}), encoding="utf-8")
+    filament.write_text(json.dumps({"filament_flow_ratio": "0.95", "name": "f"}), encoding="utf-8")
+    args = Namespace(
+        infill=15,
+        pattern="3dhoneycomb",
+        supports=False,
+        nozzle_temp=None,
+        bed_temp=None,
+        set_process=set_process,
+        set_filament=set_filament,
+        settings_json=None,
+    )
+    with patch("bambu_cli.slicer.profiles._known_setting_keys", return_value={}) as mock_known:
+        tmp_proc, tmp_fil = S._create_temp_profiles(str(process), str(filament), args)
+    try:
+        assert mock_known.call_count == 1
+        assert mock_known.call_args[0][1] == expected_kind
+    finally:
+        _os.unlink(tmp_proc.name)
+        _os.unlink(tmp_fil.name)
+
+
+def test_create_temp_profiles_warns_on_unknown_override_key(tmp_path):
+    import os as _os
+
+    from bambu_cli.slicer import options as slicer_options
+
+    process = tmp_path / "process" / "p.json"
+    filament = tmp_path / "filament" / "f.json"
+    process.parent.mkdir()
+    filament.parent.mkdir()
+    process.write_text(json.dumps({"wall_loops": "2", "name": "p"}), encoding="utf-8")
+    filament.write_text(json.dumps({"nozzle_temperature": ["220"], "name": "f"}), encoding="utf-8")
+    args = Namespace(
+        infill=15,
+        pattern="3dhoneycomb",
+        supports=False,
+        nozzle_temp=None,
+        bed_temp=None,
+        set_process=["wall_loopz=4"],
+        set_filament=None,
+        settings_json=None,
+    )
+    slicer_options._known_setting_keys.cache_clear()
+    with patch("bambu_cli.slicer.options.logger") as mock_logger:
+        tmp_proc, tmp_fil = S._create_temp_profiles(str(process), str(filament), args)
+    try:
+        mock_logger.warning.assert_called_once()
+        msg = mock_logger.warning.call_args[0][0]
+        assert "wall_loopz" in msg and "wall_loops" in msg
+    finally:
+        slicer_options._known_setting_keys.cache_clear()
+        _os.unlink(tmp_proc.name)
+        _os.unlink(tmp_fil.name)
+
+
 # --- Safety: overrides cannot bypass temperature bounds ----------------------
 
 
