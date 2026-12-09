@@ -25,11 +25,18 @@ class _Printer:
         self.uploads = []
         self.last_size_verified = True
         self.simulation_mode = False
+        self.model_dir = "/model/"
 
     def status(self, timeout=None, retries=2, *, require_complete=True):
         if self._status_error:
             raise self._status_error
         return self._status
+
+    def storage_layout(self, timeout=None, ftp=None):
+        return self.model_dir
+
+    def remote_file_path(self, filename, timeout=None):
+        return f"{self.model_dir}{filename}"
 
     def upload_file(self, local, remote, **kwargs):
         self.uploads.append(remote)
@@ -116,6 +123,9 @@ def test_file_listing_does_not_pass_terminal_escapes(capsys, monkeypatch):
 
     class _ListingPrinter:
         simulation_mode = False
+
+        def storage_layout(self, timeout=None, ftp=None):
+            return "/model/"
 
         def list_files(self, *args, **kwargs):
             return ["\x1b]52;c;ZWNobw==\x07evil.3mf", "\x1b[2Jcube.3mf"]

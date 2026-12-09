@@ -5,6 +5,7 @@ Re-exports are for convenient imports and CLI dispatch
 collaborators or patch the focused submodule where the name is defined/used.
 """
 
+from bambu_cli.commands.ams import cmd_ams  # noqa: F401
 from bambu_cli.commands.device import (  # noqa: F401
     cmd_light,
     cmd_pause,
