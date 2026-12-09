@@ -44,6 +44,7 @@ from textual.widgets import Button, Footer, Static
 
 from bambu_cli.errors import BambuError
 from bambu_cli.interactive.core import ams_change_problem, build_job_namespace, cleanup_workdir, decline_message
+from bambu_cli.tui.form_focus import focus_initial_control
 
 # Outcome kinds handed back to the prepare screen.
 PRINTED = "printed"
@@ -82,6 +83,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
 
     def on_mount(self) -> None:
         self.query_one("#confirm-body").border_title = "Confirm"
+        focus_initial_control(self, "#confirm-print")
 
     def compose(self) -> ComposeResult:
         yield VerticalScroll(

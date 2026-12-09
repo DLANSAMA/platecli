@@ -612,3 +612,20 @@ async def test_upload_only_does_not_read_the_ams_again(tmp_path):
 
     assert detector.calls["n"] == 1
     assert [ns.confirm for ns in job.calls] == [False]
+
+
+async def test_confirm_modal_opens_with_focus_on_confirm_print(tmp_path):
+    from textual.widgets import Button
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=Recorder())
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+        assert isinstance(modal.focused, Button)
+        assert modal.focused.id == "confirm-print"
+

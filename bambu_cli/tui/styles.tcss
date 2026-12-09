@@ -476,6 +476,30 @@ HelpScreen {
     background: $primary 40%;
 }
 
+.settings-input.-invalid {
+    background: $error 25%;
+    color: $error;
+    text-style: bold;
+}
+
+.settings-input.-invalid:focus, .settings-input.-invalid:focus-within {
+    background: $error 40%;
+    color: $foreground;
+    text-style: bold;
+}
+
+.-light-mode .settings-input.-invalid {
+    background: $error 15%;
+    color: $error;
+    text-style: bold;
+}
+
+.-light-mode .settings-input.-invalid:focus, .-light-mode .settings-input.-invalid:focus-within {
+    background: $error 25%;
+    color: $foreground;
+    text-style: bold;
+}
+
 /* Select wraps its value in SelectCurrent, which brings its own border,
    background and padding — all of which break the one-row rhythm. */
 .settings-input SelectCurrent {
@@ -487,6 +511,30 @@ HelpScreen {
 
 .settings-input:focus-within SelectCurrent {
     background: $primary 40%;
+}
+
+.settings-input.-invalid SelectCurrent {
+    background: $error 25%;
+    color: $error;
+    text-style: bold;
+}
+
+.settings-input.-invalid:focus-within SelectCurrent {
+    background: $error 40%;
+    color: $foreground;
+    text-style: bold;
+}
+
+.-light-mode .settings-input.-invalid SelectCurrent {
+    background: $error 15%;
+    color: $error;
+    text-style: bold;
+}
+
+.-light-mode .settings-input.-invalid:focus-within SelectCurrent {
+    background: $error 25%;
+    color: $foreground;
+    text-style: bold;
 }
 
 /* The override editor: a name, a bucket, and a value. */
@@ -502,6 +550,18 @@ HelpScreen {
 #override-current {
     height: 4;
     border: round $secondary;
+}
+
+#override-current.-invalid {
+    border: round $error;
+    background: $error 15%;
+    text-style: bold;
+}
+
+.-light-mode #override-current.-invalid {
+    border: round $error;
+    background: $error 10%;
+    text-style: bold;
 }
 
 

@@ -833,3 +833,38 @@ async def test_narrow_terminal_scrolls_a_failure_into_view(tmp_path):
 
         assert "disk on fire" in _text(status)
         assert app.screen.region.contains_region(status.region)
+
+
+async def test_prepare_opens_with_focus_on_source_input(tmp_path):
+    _install_ready_settings(tmp_path)
+    app = PlateApp(_args(), _deps())
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert isinstance(screen.focused, Input)
+        assert screen.focused.id == "source-input"
+
+
+@pytest.mark.parametrize("button_id", ["#prepare-button", "#orient-button"])
+async def test_empty_source_marks_invalid_and_focuses_source_input(tmp_path, button_id):
+    _install_ready_settings(tmp_path)
+    app = PlateApp(_args(), _deps())
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        source_input = screen.query_one("#source-input", Input)
+        button = screen.query_one(button_id, Button)
+        button.focus()
+        button.press()
+        await pilot.pause()
+
+        assert source_input.has_class("-invalid")
+        assert _text(screen.query_one("#source-error", Static)) != ""
+        assert screen.focused is source_input
+
+        # Editing the source clears -invalid and the error message.
+        source_input.value = "cube.stl"
+        await pilot.pause()
+        assert not source_input.has_class("-invalid")
+        assert _text(screen.query_one("#source-error", Static)) == ""
+
