@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from array import array
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from bambu_cli.constants import EXIT_FILE_ERROR
@@ -159,6 +160,8 @@ class Mesh:
     zs: array
     tris: array
     _facets: Facets | None = field(default=None, repr=False, compare=False)
+    _bounds: tuple[Vec3, Vec3] | None = field(default=None, repr=False, compare=False)
+    _bounds_len: int = field(default=-1, repr=False, compare=False)
 
     @classmethod
     def empty(cls) -> Mesh:
@@ -173,21 +176,45 @@ class Mesh:
         return len(self.tris) // 3
 
     def bounds(self) -> tuple[Vec3, Vec3]:
-        if not self.xs:
+        n = len(self.xs)
+        if n == 0:
             raise MeshError("The model has no vertices.")
-        return (
-            (min(self.xs), min(self.ys), min(self.zs)),
-            (max(self.xs), max(self.ys), max(self.zs)),
-        )
+        if self._bounds is None or self._bounds_len != n:
+            self._bounds = (
+                (min(self.xs), min(self.ys), min(self.zs)),
+                (max(self.xs), max(self.ys), max(self.zs)),
+            )
+            self._bounds_len = n
+        return self._bounds
 
     def size(self) -> Vec3:
         lo, hi = self.bounds()
         return (hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
 
+    def _project_readonly(self, d: Vec3) -> Sequence[float]:
+        """Read-only vertex coordinates along ``d``, avoiding copies on unit axes."""
+        a, b, c = d
+        if b == 0.0 and c == 0.0:
+            if a == 1.0:
+                return self.xs
+            if a == -1.0:
+                return [-x for x in self.xs]
+        elif a == 0.0 and c == 0.0:
+            if b == 1.0:
+                return self.ys
+            if b == -1.0:
+                return [-y for y in self.ys]
+        elif a == 0.0 and b == 0.0:
+            if c == 1.0:
+                return self.zs
+            if c == -1.0:
+                return [-z for z in self.zs]
+        return [a * x + b * y + c * z for x, y, z in zip(self.xs, self.ys, self.zs, strict=True)]
+
     def projection(self, d: Vec3) -> list[float]:
         """``v . d`` for every vertex (the coordinate along ``d``)."""
-        a, b, c = d
-        return [a * x + b * y + c * z for x, y, z in zip(self.xs, self.ys, self.zs, strict=True)]
+        proj = self._project_readonly(d)
+        return proj if isinstance(proj, list) else list(proj)
 
     def rotated(self, m: Matrix) -> Mesh:
         """A copy with every vertex rotated by ``m`` about the origin."""

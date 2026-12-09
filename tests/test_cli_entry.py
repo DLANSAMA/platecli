@@ -214,9 +214,10 @@ class TestBambuCmdSetup(unittest.TestCase):
             _shutil.rmtree(tmpdir, ignore_errors=True)
             del sys.modules["zeroconf"]
 
+    @patch("bambu_cli.setup_cmd.wizard._prompt_text", return_value="n")
     @patch("bambu_cli.setup_cmd.wizard.logger")
     @patch("sys.exit")
-    def test_cmd_setup_zeroconf_no_devices(self, mock_exit, mock_logger):
+    def test_cmd_setup_zeroconf_no_devices(self, mock_exit, mock_logger, mock_prompt):
         import sys
 
         mock_zc_module = MagicMock()
@@ -233,10 +234,15 @@ class TestBambuCmdSetup(unittest.TestCase):
 
         mock_exit.side_effect = SystemExit(2)
 
-        with self.assertRaises((SystemExit, BambuError)):
+        with self.assertRaises((SystemExit, BambuError)) as cm:
             cmd_setup(MagicMock())
 
-        mock_logger.error.assert_called_with("No printers found. Ensure printer is on the same network.")
+        if isinstance(cm.exception, BambuError):
+            self.assertEqual(cm.exception.exit_code, 2)
+        mock_logger.warning.assert_called_with(
+            "⚠️  No printers found via mDNS. VLANs, VPNs, and firewalls can block local network discovery."
+        )
+        mock_prompt.assert_called_once()
         del sys.modules["zeroconf"]
 
     @patch("bambu_cli.setup_cmd.wizard.logger")
