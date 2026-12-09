@@ -66,6 +66,8 @@ class TestBambuCmdUploadEdgeCases(unittest.TestCase):
         # answer locally instead of attempting a real MQTT connection.
         printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
         printer.get_ftp_client = mock_get_ftp
+        # Layout probe already answered (no FTP round-trip in these tests).
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
 
         cmd_upload(args)
@@ -94,6 +96,8 @@ class TestBambuCmdUploadEdgeCases(unittest.TestCase):
         # answer locally instead of attempting a real MQTT connection.
         printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
         printer.get_ftp_client = mock_get_ftp
+        # Layout probe already answered (no FTP round-trip in these tests).
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
         mock_exit.side_effect = SystemExit(2)
 
@@ -141,6 +145,8 @@ class TestBambuCmdUploadEdgeCases(unittest.TestCase):
         # answer locally instead of attempting a real MQTT connection.
         printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
         printer.get_ftp_client = mock_get_ftp
+        # Layout probe already answered (no FTP round-trip in these tests).
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
 
         cmd_upload(args)
@@ -180,6 +186,8 @@ class TestBambuCmdUploadEdgeCases(unittest.TestCase):
         # answer locally instead of attempting a real MQTT connection.
         printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
         printer.get_ftp_client = mock_get_ftp
+        # Layout probe already answered (no FTP round-trip in these tests).
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
         mock_exit.side_effect = SystemExit(2)
 
@@ -228,6 +236,8 @@ class TestBambuUploadRetry(unittest.TestCase):
         # answer locally instead of attempting a real MQTT connection.
         printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
         printer.get_ftp_client = mock_get_ftp
+        # Layout probe already answered (no FTP round-trip in these tests).
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
 
         cmd_upload(args)

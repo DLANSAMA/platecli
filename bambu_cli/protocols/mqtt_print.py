@@ -17,6 +17,7 @@ from bambu_cli.protocols.mqtt_cmd import (
     status_is_complete,
 )
 from bambu_cli.report_compat import developer_mode, normalize_report
+from bambu_cli.textsafe import display_safe
 
 #: Shown when the printer's authorization control blocks the print start.
 #: ``interactive`` reuses it when its pre-print status read says the same thing
@@ -120,7 +121,6 @@ def execute_print_command(
         EXIT_NETWORK_ERROR,
         EXIT_PRINTER_ERROR,
         EXIT_TIMEOUT,
-        PRINTER_MODEL_DIR,
     )
     from bambu_cli.utils import record_error_detail
 
@@ -130,8 +130,9 @@ def execute_print_command(
         logger.info(f"🔍 Dry Run: Checking if {basename} exists on printer...")
         try:
             with printer.get_ftp_client(timeout=5) as ftp:
-                files = ftp.nlst(PRINTER_MODEL_DIR)
-                if basename in files or f"{PRINTER_MODEL_DIR}{basename}" in files:
+                model_dir = printer.storage_layout(ftp=ftp)
+                files = ftp.nlst(model_dir)
+                if basename in files or f"{model_dir}{basename}" in files:
                     logger.info(f"   ✅ File {basename} found on printer.")
                 else:
                     message = f"File {basename} was not found on printer. Upload it first."
@@ -286,7 +287,7 @@ def execute_print_command(
         abort_developer_mode_off(basename)
 
     if reject_reason[0]:
-        message = f"Printer rejected print of {basename}: {reject_reason[0]}"
+        message = f"Printer rejected print of {basename}: {display_safe(reject_reason[0])}"
         logger.error(message)
         record_error_detail("print", EXIT_PRINTER_ERROR, message, failed_step="print", file=basename, printed=False)
         abort("", exit_code=EXIT_PRINTER_ERROR)
