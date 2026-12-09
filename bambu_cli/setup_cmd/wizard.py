@@ -177,8 +177,24 @@ def _same_path(first, second):
     return bool(first and second) and os.path.abspath(_expand_path(first)) == os.path.abspath(_expand_path(second))
 
 
+def _warn_if_slicer_missing(orca_slicer, profiles_dir):
+    """Warn when OrcaSlicer or its profiles were not found on disk."""
+    from bambu_cli.config import orca_install_hint
+
+    if orca_slicer and profiles_dir:
+        return
+    if not orca_slicer and not profiles_dir:
+        missing = "OrcaSlicer and its BBL profiles were not found on this machine."
+    elif not orca_slicer:
+        missing = "OrcaSlicer was not found on this machine."
+    else:
+        missing = "OrcaSlicer BBL profiles were not found on this machine."
+    logger.warning(f"⚠️  {missing} {orca_install_hint()}")
+    logger.warning("   Pre-sliced .gcode and .gcode.3mf files still print without OrcaSlicer.")
+
+
 def _cmd_setup_noninteractive(args):
-    from bambu_cli.config import _DEFAULT_ORCA, _DEFAULT_PROFILES
+    from bambu_cli.config import detect_orca_slicer, detect_profiles_dir
 
     ip = _namespace_get(args, "printer_ip")
     serial = _namespace_get(args, "serial")
@@ -289,6 +305,8 @@ def _cmd_setup_noninteractive(args):
         _setup_json_error(args, message, placeholders=placeholder_errors)
         abort("", exit_code=EXIT_CONFIG_ERROR)
 
+    orca_slicer = _namespace_get(args, "orca_slicer") or existing.get("orca_slicer") or detect_orca_slicer()
+    profiles_dir = _namespace_get(args, "profiles_dir") or existing.get("profiles_dir") or detect_profiles_dir()
     try:
         config = _build_setup_config(
             ip=ip,
@@ -298,8 +316,8 @@ def _cmd_setup_noninteractive(args):
             access_code=access_code,
             access_code_file=access_code_file,
             # Local install paths belong to this machine, not the printer.
-            orca_slicer=_namespace_get(args, "orca_slicer") or existing.get("orca_slicer") or _DEFAULT_ORCA,
-            profiles_dir=_namespace_get(args, "profiles_dir") or existing.get("profiles_dir") or _DEFAULT_PROFILES,
+            orca_slicer=orca_slicer,
+            profiles_dir=profiles_dir,
             cert_fingerprint=_namespace_get(args, "cert_fingerprint") or inherited.get("cert_fingerprint"),
             insecure_tls=bool(_namespace_get(args, "insecure_tls", False)) or inherited.get("insecure_tls") is True,
         )
@@ -330,6 +348,7 @@ def _cmd_setup_noninteractive(args):
             **_setup_path_details(config_path=_config_path(), access_code_file=expanded_access_code_file),
         )
         abort("", exit_code=EXIT_FILE_ERROR)
+    _warn_if_slicer_missing(orca_slicer, profiles_dir)
     if _namespace_get(args, "json", False):
         emit_json(_setup_summary(config))
 
@@ -400,7 +419,7 @@ def _prompt_interactive_access_code(args, max_attempts=3):
 
 def _cmd_setup_interactive(args):
     """TTY-only guided setup (mDNS + prompts). Unit-tested via headless rejection + noninteractive."""
-    from bambu_cli.config import _DEFAULT_ORCA, _DEFAULT_PROFILES
+    from bambu_cli.config import detect_orca_slicer, detect_profiles_dir
 
     discovered = []
     use_manual = bool(_namespace_get(args, "manual", False))
@@ -542,6 +561,8 @@ def _cmd_setup_interactive(args):
         logger.warning("   Connections may fail if the fingerprint is required.")
         cert_fingerprint = None
 
+    orca_slicer = detect_orca_slicer()
+    profiles_dir = detect_profiles_dir()
     try:
         config = _build_setup_config(
             ip=ip,
@@ -550,8 +571,8 @@ def _cmd_setup_interactive(args):
             nozzle=nozzle_input,
             access_code=access_code,
             access_code_file=access_code_file,
-            orca_slicer=_DEFAULT_ORCA,
-            profiles_dir=_DEFAULT_PROFILES,
+            orca_slicer=orca_slicer,
+            profiles_dir=profiles_dir,
             cert_fingerprint=cert_fingerprint,
         )
     except ValueError as exc:
@@ -570,6 +591,7 @@ def _cmd_setup_interactive(args):
             **_setup_path_details(config_path=_config_path(), access_code_file=access_code_file),
         )
         abort("", exit_code=EXIT_FILE_ERROR)
+    _warn_if_slicer_missing(orca_slicer, profiles_dir)
     if _namespace_get(args, "json", False):
         emit_json(_setup_summary(config))
 

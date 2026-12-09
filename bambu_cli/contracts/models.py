@@ -668,6 +668,17 @@ class Doctor(Contract):
             "firmware reports no recognisable product name."
         ),
     )
+    slicer_ready: bool | None = spec(
+        default=None,
+        description=(
+            "Whether OrcaSlicer and its BBL profiles are ready for slicing. false does not fail doctor "
+            "because pre-sliced .gcode and .gcode.3mf files still print without OrcaSlicer."
+        ),
+    )
+    slicer_warning: str | None = spec(
+        default=None,
+        description="Diagnostic message (including install steps) when OrcaSlicer or its profiles are missing.",
+    )
 
 
 # ---------------------------------------------------------------------------
