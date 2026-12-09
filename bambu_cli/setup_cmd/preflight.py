@@ -198,9 +198,177 @@ def _camera_port_check(cfg):
     return _preflight_result("ok", "camera-port", "camera_port is valid or not set.")
 
 
-def collect_preflight_checks():
+def _tag_check(check, profile_name):
+    """Annotate a check dict with its printer profile name when validating multiple profiles."""
+    if not profile_name:
+        return check
+    tagged = dict(check)
+    tagged["message"] = f"[{profile_name}] {check['message']}"
+    detail = dict(check.get("detail") or {})
+    detail["printer"] = profile_name
+    tagged["detail"] = detail
+    return tagged
+
+
+def _collect_profile_checks(cfg, profile_name=None):
+    """Collect per-printer config checks for a single resolved printer config dict."""
+    checks = []
+    if "insecure_tls" in cfg and not isinstance(cfg["insecure_tls"], bool):
+        # Say what the runtime actually does, using the same reading it uses.
+        reading = insecure_tls_reading(cfg["insecure_tls"])
+        if reading is None:
+            outcome = "it is ignored and TLS certificate validation stays ENABLED"
+        elif reading:
+            outcome = "it is honoured as true and TLS certificate validation is DISABLED"
+        else:
+            outcome = "it is read as false and TLS certificate validation stays ENABLED"
+        checks.append(
+            _tag_check(
+                _preflight_result(
+                    "warning",
+                    "insecure-tls",
+                    f"config.json 'insecure_tls' is not a JSON boolean ({cfg['insecure_tls']!r}); "
+                    f"{outcome}. Use true/false.",
+                ),
+                profile_name,
+            )
+        )
+    printer_ip = cfg.get("printer_ip")
+    if printer_ip is not None and not isinstance(printer_ip, str):
+        checks.append(
+            _tag_check(
+                _preflight_result(
+                    "error", "printer-ip", "config.json 'printer_ip' must be a string address or hostname."
+                ),
+                profile_name,
+            )
+        )
+    elif _looks_like_placeholder(printer_ip, {"0.0.0.0", "192.168.0.XXX", "PRINTER_IP"}):
+        checks.append(
+            _tag_check(
+                _preflight_result("error", "printer-ip", "Config must contain a real printer_ip or hostname."),
+                profile_name,
+            )
+        )
+    else:
+        checks.append(_tag_check(_preflight_result("ok", "printer-ip", "Printer address is configured."), profile_name))
+
+    serial = cfg.get("serial")
+    if _looks_like_placeholder(serial, {"UNKNOWN", "YOUR_SERIAL", "YOUR_PRINTER_SERIAL", "<REDACTED>"}):
+        checks.append(
+            _tag_check(
+                _preflight_result("error", "serial", "Config must contain the printer serial number."),
+                profile_name,
+            )
+        )
+    else:
+        checks.append(_tag_check(_preflight_result("ok", "serial", "Printer serial is configured."), profile_name))
+
+    checks.append(_tag_check(_printer_model_check(cfg), profile_name))
+    slicing_support = _slicing_support_check(cfg)
+    if slicing_support:
+        checks.append(_tag_check(slicing_support, profile_name))
+    checks.append(_tag_check(_timeouts_check(cfg), profile_name))
+    checks.append(_tag_check(_cert_fingerprint_check(cfg), profile_name))
+    checks.append(_tag_check(_camera_port_check(cfg), profile_name))
+
+    access_code = cfg.get("access_code")
+    has_inline_code = bool(access_code)
+    access_file = cfg.get("access_code_file")
+    if access_file is not None and not isinstance(access_file, str):
+        access_file = None  # not a path: treated as unset, as at runtime
+    if access_file:
+        expanded = _expand_path(access_file)
+        if os.path.exists(expanded):
+            try:
+                with open(expanded, encoding="utf-8-sig") as f:
+                    access_code_problem = _access_code_value_problem(f.read().strip())
+            except OSError as exc:
+                access_code_problem = f"Access code file could not be read: {_exception_for_message(exc)}"
+            if access_code_problem:
+                checks.append(_tag_check(_preflight_result("error", "access-code", access_code_problem), profile_name))
+            else:
+                checks.append(
+                    _tag_check(
+                        _preflight_result(
+                            "ok",
+                            "access-code",
+                            "Access code file exists and contains a non-placeholder value.",
+                            {"access_code_file": access_file},
+                        ),
+                        profile_name,
+                    )
+                )
+                access_permissions = _file_permission_check(expanded, "access-code-permissions")
+                if access_permissions:
+                    checks.append(_tag_check(access_permissions, profile_name))
+                if has_inline_code:
+                    checks.append(
+                        _tag_check(
+                            _preflight_result(
+                                "warning",
+                                "access-code-inline-conflict",
+                                "config.json has BOTH an inline access_code and an access_code_file; "
+                                "the file is used and the inline value is ignored. Remove the stale "
+                                "inline key (run: plate setup --migrate-access-code).",
+                            ),
+                            profile_name,
+                        )
+                    )
+        else:
+            checks.append(
+                _tag_check(
+                    _preflight_result(
+                        "error", "access-code", f"Access code file not found: {_display_path(access_file)}"
+                    ),
+                    profile_name,
+                )
+            )
+    elif "access_code" in cfg and not isinstance(access_code, str):
+        checks.append(
+            _tag_check(
+                _preflight_result(
+                    "error", "access-code", "config.json 'access_code' must be a string (or use access_code_file)."
+                ),
+                profile_name,
+            )
+        )
+    elif has_inline_code and _access_code_value_problem(access_code):
+        checks.append(
+            _tag_check(_preflight_result("error", "access-code", _access_code_value_problem(access_code)), profile_name)
+        )
+    elif has_inline_code:
+        checks.append(
+            _tag_check(
+                _preflight_result(
+                    "warning",
+                    "access-code",
+                    "config.json contains an inline access_code; move it to an access_code_file "
+                    "(run: plate setup --migrate-access-code or edit config). "
+                    "Inline support will be removed in a future release.",
+                ),
+                profile_name,
+            )
+        )
+    else:
+        checks.append(
+            _tag_check(
+                _preflight_result("error", "access-code", "Config must contain access_code or access_code_file."),
+                profile_name,
+            )
+        )
+    return checks
+
+
+def collect_preflight_checks(printer_name=None, *, all_profiles=False):
     """Collect local install/config checks without contacting the printer."""
-    from bambu_cli.context import current_config, current_settings
+    from bambu_cli.config import (
+        is_multi_printer_config,
+        read_config_json,
+        resolve_printer_config,
+    )
+    from bambu_cli.context import Settings, current_config, current_settings
+    from bambu_cli.errors import BambuError
     from bambu_cli.protocols import mqtt as mqtt_protocol
     from bambu_cli.slicer import _slicer_executable_problem
 
@@ -231,122 +399,70 @@ def collect_preflight_checks():
             )
         )
 
-    cfg = load_config(exit_on_fail=False)
+    cfg = None
+    profile_error = None
+    try:
+        if printer_name is not None:
+            cfg = load_config(exit_on_fail=False, printer_name=printer_name)
+        else:
+            cfg = load_config(exit_on_fail=False)
+    except BambuError as exc:
+        if printer_name is not None:
+            raise
+        profile_error = str(exc)
+        try:
+            cfg = read_config_json(_config_path())
+        except (OSError, ValueError):
+            cfg = None
+
+    validated_profiles = []
     if cfg:
         checks.append(_preflight_result("ok", "config", f"Config found at {_display_path(_config_path())}."))
         config_permissions = _file_permission_check(_config_path(), "config-permissions")
         if config_permissions:
             checks.append(config_permissions)
-        if "insecure_tls" in cfg and not isinstance(cfg["insecure_tls"], bool):
-            # Say what the runtime actually does, using the same reading it uses.
-            reading = insecure_tls_reading(cfg["insecure_tls"])
-            if reading is None:
-                outcome = "it is ignored and TLS certificate validation stays ENABLED"
-            elif reading:
-                outcome = "it is honoured as true and TLS certificate validation is DISABLED"
-            else:
-                outcome = "it is read as false and TLS certificate validation stays ENABLED"
-            checks.append(
-                _preflight_result(
-                    "warning",
-                    "insecure-tls",
-                    f"config.json 'insecure_tls' is not a JSON boolean ({cfg['insecure_tls']!r}); "
-                    f"{outcome}. Use true/false.",
-                )
-            )
-        printer_ip = cfg.get("printer_ip")
-        if printer_ip is not None and not isinstance(printer_ip, str):
-            checks.append(
-                _preflight_result(
-                    "error", "printer-ip", "config.json 'printer_ip' must be a string address or hostname."
-                )
-            )
-        elif _looks_like_placeholder(printer_ip, {"0.0.0.0", "192.168.0.XXX", "PRINTER_IP"}):
-            checks.append(
-                _preflight_result("error", "printer-ip", "Config must contain a real printer_ip or hostname.")
-            )
-        else:
-            checks.append(_preflight_result("ok", "printer-ip", "Printer address is configured."))
 
-        serial = cfg.get("serial")
-        if _looks_like_placeholder(serial, {"UNKNOWN", "YOUR_SERIAL", "YOUR_PRINTER_SERIAL", "<REDACTED>"}):
-            checks.append(_preflight_result("error", "serial", "Config must contain the printer serial number."))
-        else:
-            checks.append(_preflight_result("ok", "serial", "Printer serial is configured."))
-
-        checks.append(_printer_model_check(cfg))
-        slicing_support = _slicing_support_check(cfg)
-        if slicing_support:
-            checks.append(slicing_support)
-        checks.append(_timeouts_check(cfg))
-        checks.append(_cert_fingerprint_check(cfg))
-        checks.append(_camera_port_check(cfg))
-
-        access_code = cfg.get("access_code")
-        has_inline_code = bool(access_code)
-        access_file = cfg.get("access_code_file")
-        if access_file is not None and not isinstance(access_file, str):
-            access_file = None  # not a path: treated as unset, as at runtime
-        if access_file:
-            expanded = _expand_path(access_file)
-            if os.path.exists(expanded):
-                try:
-                    with open(expanded, encoding="utf-8-sig") as f:
-                        access_code_problem = _access_code_value_problem(f.read().strip())
-                except OSError as exc:
-                    access_code_problem = f"Access code file could not be read: {_exception_for_message(exc)}"
-                if access_code_problem:
-                    checks.append(_preflight_result("error", "access-code", access_code_problem))
-                else:
-                    checks.append(
-                        _preflight_result(
-                            "ok",
-                            "access-code",
-                            "Access code file exists and contains a non-placeholder value.",
-                            {"access_code_file": access_file},
-                        )
-                    )
-                    access_permissions = _file_permission_check(expanded, "access-code-permissions")
-                    if access_permissions:
-                        checks.append(access_permissions)
-                    if has_inline_code:
-                        checks.append(
-                            _preflight_result(
-                                "warning",
-                                "access-code-inline-conflict",
-                                "config.json has BOTH an inline access_code and an access_code_file; "
-                                "the file is used and the inline value is ignored. Remove the stale "
-                                "inline key (run: plate setup --migrate-access-code).",
-                            )
-                        )
-            else:
+        if is_multi_printer_config(cfg):
+            printers = cfg.get("printers")
+            if not isinstance(printers, dict) or not printers:
                 checks.append(
                     _preflight_result(
-                        "error", "access-code", f"Access code file not found: {_display_path(access_file)}"
+                        "error",
+                        "config",
+                        profile_error or "config.json 'printers' must be a non-empty object of printer profiles.",
                     )
                 )
-        elif "access_code" in cfg and not isinstance(access_code, str):
-            checks.append(
-                _preflight_result(
-                    "error", "access-code", "config.json 'access_code' must be a string (or use access_code_file)."
-                )
-            )
-        elif has_inline_code and _access_code_value_problem(access_code):
-            checks.append(_preflight_result("error", "access-code", _access_code_value_problem(access_code)))
-        elif has_inline_code:
-            checks.append(
-                _preflight_result(
-                    "warning",
-                    "access-code",
-                    "config.json contains an inline access_code; move it to an access_code_file "
-                    "(run: plate setup --migrate-access-code or edit config). "
-                    "Inline support will be removed in a future release.",
-                )
-            )
+            elif all_profiles and printer_name is None:
+                default_name = cfg.get("default_printer")
+                if default_name is not None and (not isinstance(default_name, str) or default_name not in printers):
+                    checks.append(
+                        _preflight_result(
+                            "error",
+                            "config",
+                            f"default_printer {default_name!r} does not match any profile in printers "
+                            f"({', '.join(sorted(printers))}).",
+                        )
+                    )
+                for pname, pdata in printers.items():
+                    if not isinstance(pdata, dict):
+                        checks.append(
+                            _tag_check(
+                                _preflight_result("error", "config", "Profile entry must be a JSON object."),
+                                pname,
+                            )
+                        )
+                        continue
+                    effective_cfg, _ = resolve_printer_config(cfg, printer_name=pname)
+                    checks.extend(_collect_profile_checks(effective_cfg, profile_name=pname))
+                    validated_profiles.append((pname, effective_cfg))
+            else:
+                if profile_error:
+                    checks.append(_preflight_result("error", "config", profile_error))
+                else:
+                    effective_cfg = current_config()
+                    checks.extend(_collect_profile_checks(effective_cfg))
         else:
-            checks.append(
-                _preflight_result("error", "access-code", "Config must contain access_code or access_code_file.")
-            )
+            checks.extend(_collect_profile_checks(cfg))
     elif os.path.exists(_config_path()):
         # The file is right there — it just did not parse. Saying "not found"
         # here sends the user to `setup`, which would overwrite it.
@@ -416,7 +532,28 @@ def collect_preflight_checks():
             message += f" {orca_install_hint()}"
         checks.append(_preflight_result("error", "profiles-dir", message))
     elif os.path.isdir(profiles_dir):
-        checks.append(_profiles_dir_check(profiles_dir, settings.printer_model, settings.nozzle_size))
+        if validated_profiles:
+            for pname, pcfg in validated_profiles:
+                psettings = Settings.from_config(pcfg)
+                pdir = _expand_path(pcfg.get("profiles_dir", profiles_dir))
+                if os.path.isdir(pdir):
+                    checks.append(
+                        _tag_check(
+                            _profiles_dir_check(pdir, psettings.printer_model, psettings.nozzle_size),
+                            pname,
+                        )
+                    )
+                else:
+                    checks.append(
+                        _tag_check(
+                            _preflight_result(
+                                "error", "profiles-dir", f"OrcaSlicer BBL profiles not found at {_display_path(pdir)}."
+                            ),
+                            pname,
+                        )
+                    )
+        else:
+            checks.append(_profiles_dir_check(profiles_dir, settings.printer_model, settings.nozzle_size))
     else:
         message = f"OrcaSlicer BBL profiles not found at {_display_path(profiles_dir)}."
         detected_profiles = detect_profiles_dir()
@@ -487,7 +624,13 @@ def collect_preflight_checks():
 
 def _cmd_preflight(args):
     """Check local install readiness without contacting the printer."""
-    checks = collect_preflight_checks()
+    from bambu_cli.config import resolve_requested_printer
+
+    requested_printer = resolve_requested_printer(args)
+    if requested_printer is not None:
+        checks = collect_preflight_checks(printer_name=requested_printer)
+    else:
+        checks = collect_preflight_checks()
     error_count = sum(1 for check in checks if check["status"] == "error")
     warning_count = sum(1 for check in checks if check["status"] == "warning")
     strict_failed = bool(getattr(args, "strict", False) and warning_count)

@@ -472,37 +472,57 @@ def slicer_preflight_problem(settings: Any) -> str | None:
     from bambu_cli.slicer.packed_profiles import resolve_profiles_dir
     from bambu_cli.slicer.profiles import _profiles_dir_diagnostic, _slicer_executable_problem
 
-    problem = _slicer_executable_problem(settings.orca_slicer)
+    orca_slicer = getattr(settings, "orca_slicer", None)
+    problem = _slicer_executable_problem(orca_slicer)
     if problem:
         return problem
 
+    configured_profiles = getattr(settings, "profiles_dir", "") or ""
     try:
         # A packed install (OrcaSlicer 2.5.x) is checked through its unpacked copy.
-        profiles_dir = resolve_profiles_dir(settings.profiles_dir)
+        profiles_dir = resolve_profiles_dir(configured_profiles)
     except BambuError as exc:
         return str(exc)
     if not os.path.isdir(os.path.join(profiles_dir, "process")):
-        hint, _detected = _profiles_dir_diagnostic(settings.profiles_dir)
-        return hint or (
-            f"OrcaSlicer profiles not found under {settings.profiles_dir}. "
+        from bambu_cli.config import orca_install_hint
+
+        hint, detected = _profiles_dir_diagnostic(configured_profiles)
+        if hint:
+            return hint
+        if not detected:
+            return f"OrcaSlicer profiles not found under {configured_profiles}. {orca_install_hint()}"
+        return (
+            f"OrcaSlicer profiles not found under {configured_profiles}. "
             "Run 'plate setup' to configure a profiles directory."
         )
     return None
 
 
-def preflight_problem(args: argparse.Namespace) -> str | None:
-    """Return the first blocking configuration problem, or None when ready.
-
-    The non-interactive form of the wizard's step 0, for front-ends that cannot
-    prompt mid-check (the TUI points the user at ``plate setup`` instead of
-    embedding it).
-    """
+def printer_preflight_problem(args: argparse.Namespace) -> str | None:
+    """Return a message when no printer is configured, or None when ready."""
     from bambu_cli.context import current_settings
 
     settings = current_settings()
     if settings.printer_ip == "0.0.0.0" and not bool(getattr(args, "sim", False)):
         return "No printer configured yet. Run 'plate setup', then start the TUI again."
-    return slicer_preflight_problem(settings)
+    return None
+
+
+def preflight_problem(args: argparse.Namespace, *, require_slicer: bool = False) -> str | None:
+    """Return the first blocking configuration problem, or None when ready.
+
+    By default this checks only printer configuration so pre-sliced workflows
+    can proceed without OrcaSlicer. Pass ``require_slicer=True`` when a caller
+    needs OrcaSlicer and its profiles upfront.
+    """
+    problem = printer_preflight_problem(args)
+    if problem:
+        return problem
+    if require_slicer:
+        from bambu_cli.context import current_settings
+
+        return slicer_preflight_problem(current_settings())
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +623,12 @@ def slice_fetched_model(steps: Any, state: WizardState, workdir: str, model_path
 
     # An STL/STEP/OBJ, or a 3MF that holds a model but no sliced plate.
     if _path_would_slice(model_path, ext):
+        from bambu_cli.constants import EXIT_CONFIG_ERROR
+        from bambu_cli.context import current_settings
+
+        problem = slicer_preflight_problem(current_settings())
+        if problem:
+            abort(problem, exit_code=EXIT_CONFIG_ERROR, failed_step="config")
         try:
             slice_ns = _slice_args_for_job(model_path, preset_ns, workdir)
             slice_ns.orient_preview = state.orient_preview

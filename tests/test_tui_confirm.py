@@ -129,6 +129,7 @@ def _slicer_into_workdir(tmp_path):
 
 
 def _deps(steps, ams_detector=None, **kwargs):
+    kwargs.setdefault("poll_interval", 0.01)
     return TuiDeps(
         status_provider=FakeStatusProvider(),
         steps=steps,
