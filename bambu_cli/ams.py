@@ -6,7 +6,12 @@ normalizes it into a compact form an agent can use to reason about what
 filament is loaded where and to build a correct ``--ams-mapping`` argument.
 """
 
+from __future__ import annotations
+
 import math
+import re
+
+from bambu_cli.constants import MAX_AMS_SLOT_INDEX
 
 # Bambu firmware reports two sentinel values in ``tray_now`` that are not AMS
 # slot indices. They are distinct states and must not be conflated: 254 means
@@ -16,11 +21,28 @@ EXTERNAL_SPOOL_TRAY_ID = 254
 NOTHING_LOADED_TRAY_ID = 255
 
 
+# Standard AMS hubs support up to 4 units (A-D, ids 0-3) with 4 slots each
+# (1-4, local slots 0-3), giving flat indexes 0-15.
+AMS_MAX_UNITS = 4
+AMS_SLOTS_PER_UNIT = 4
+
 # An AMS HT reports as its own unit with id 128-135 and a single tray (id 0).
 # While one of its trays feeds, ``tray_now`` holds the unit id itself rather
 # than ``unit * 4 + slot``.
 AMS_HT_FIRST_ID = 128
 AMS_HT_LAST_ID = 135
+
+_STANDARD_TRAY_RE = re.compile(r"^([A-D])([1-4])$")
+_AMS_HT_LABEL_RE = re.compile(r"^HT-[A-H]$")
+_ASCII_SIGNED_INT_RE = re.compile(r"^-?[0-9]+$")
+
+
+class TrayAddressError(ValueError):
+    """Raised when an AMS tray label, slot index, or unit/slot pair is invalid."""
+
+    def __init__(self, message: str, *, kind: str = "format") -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 def is_ams_ht(unit_id) -> bool:
@@ -54,6 +76,119 @@ def tray_label(unit_id, slot):
             return unit_label(unit)
         return f"{unit_label(unit)}{index + 1}"
     return f"{unit}·{index + 1}"
+
+
+def _validate_explicit_unit(unit: int) -> int:
+    """Validate an explicit ``--unit`` value against standard AMS units (0-3)."""
+    if isinstance(unit, bool) or not isinstance(unit, int):
+        raise TrayAddressError(
+            f"Invalid AMS unit {unit!r}: must be an integer between 0 and {AMS_MAX_UNITS - 1} (units A-D).",
+            kind="unit",
+        )
+    if is_ams_ht(unit):
+        raise TrayAddressError(
+            "AMS HT units (128-135) are not supported yet: platecli does not know how "
+            "those commands number an AMS HT tray. Use the printer's screen or Bambu Studio instead.",
+            kind="ht",
+        )
+    if not 0 <= unit < AMS_MAX_UNITS:
+        raise TrayAddressError(
+            f"Invalid AMS unit {unit}: must be between 0 and {AMS_MAX_UNITS - 1} (units A-D).",
+            kind="unit",
+        )
+    return unit
+
+
+def parse_tray_address(value: str | int, *, unit: int | None = None) -> tuple[int, int, int]:
+    """Resolve a tray label (``A1``-``D4``) or slot index into ``(unit, local_slot, absolute_index)``.
+
+    When ``unit`` is omitted (``None``):
+    - Case-insensitive tray labels ``A1``-``D4`` resolve to ``(0..3, 0..3, 0..15)``.
+    - Flat ASCII integers ``0``-``15`` decompose via ``divmod(slot, 4)``.
+
+    When ``unit`` is explicitly provided:
+    - ``unit`` must be in ``0``-``3`` (AMS HT ``128``-``135`` is rejected).
+    - Tray labels ``A1``-``D4`` must match the explicit ``unit``.
+    - Integer slots must be local slots ``0``-``3``.
+    """
+    validated_unit = _validate_explicit_unit(unit) if unit is not None else None
+
+    if isinstance(value, bool):
+        raise TrayAddressError(
+            f"Invalid AMS tray {value!r}: use a tray label (A1-D4) or slot index (0-{MAX_AMS_SLOT_INDEX}).",
+            kind="format",
+        )
+
+    num: int | None = None
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str):
+        raw = value.strip()
+        upper = raw.upper()
+        if _AMS_HT_LABEL_RE.fullmatch(upper):
+            raise TrayAddressError(
+                f"AMS HT trays (128-135) and labels (HT-A-HT-H) are not supported yet (got {raw!r}): "
+                "platecli does not know how firmware commands number an AMS HT tray. "
+                "Use the printer's screen or Bambu Studio instead.",
+                kind="ht",
+            )
+        label_match = _STANDARD_TRAY_RE.fullmatch(upper)
+        if label_match:
+            parsed_unit = ord(label_match.group(1)) - ord("A")
+            local_slot = int(label_match.group(2)) - 1
+            if validated_unit is not None and validated_unit != parsed_unit:
+                raise TrayAddressError(
+                    f"Conflicting AMS unit and tray: --unit {validated_unit} (AMS {unit_label(validated_unit)}) "
+                    f"does not match tray {upper} (unit {parsed_unit}). "
+                    f"Omit --unit or pass --unit {parsed_unit}.",
+                    kind="conflict",
+                )
+            return parsed_unit, local_slot, parsed_unit * AMS_SLOTS_PER_UNIT + local_slot
+        # ASCII digits only: int() alone reads "1_0" as 10 and fullwidth "１" as 1,
+        # so a typo could silently select a different tray (and material).
+        if _ASCII_SIGNED_INT_RE.fullmatch(raw):
+            num = int(raw)
+        else:
+            raise TrayAddressError(
+                f"Invalid AMS tray {value!r}: use a tray label (A1-D4) or slot index (0-{MAX_AMS_SLOT_INDEX}).",
+                kind="format",
+            )
+    else:
+        raise TrayAddressError(
+            f"Invalid AMS tray {value!r}: use a tray label (A1-D4) or slot index (0-{MAX_AMS_SLOT_INDEX}).",
+            kind="format",
+        )
+
+    if num < 0:
+        raise TrayAddressError(
+            f"Invalid AMS slot {num}: slot indexes must be zero or positive integers "
+            f"(0-{MAX_AMS_SLOT_INDEX}) or tray labels (A1-D4).",
+            kind="negative",
+        )
+    if is_ams_ht(num):
+        raise TrayAddressError(
+            f"AMS HT trays (128-135) are not supported yet (got {num}): platecli does not know how "
+            "firmware commands number an AMS HT tray. Use the printer's screen or Bambu Studio instead.",
+            kind="ht",
+        )
+    if validated_unit is not None:
+        if num >= AMS_SLOTS_PER_UNIT:
+            raise TrayAddressError(
+                f"Invalid AMS slot {num} for explicit --unit {validated_unit}: local slot must be "
+                f"between 0 and {AMS_SLOTS_PER_UNIT - 1}. To use a flat slot index (0-{MAX_AMS_SLOT_INDEX}) "
+                "or tray label (A1-D4), omit --unit.",
+                kind="range",
+            )
+        return validated_unit, num, validated_unit * AMS_SLOTS_PER_UNIT + num
+
+    if num > MAX_AMS_SLOT_INDEX:
+        raise TrayAddressError(
+            f"Invalid AMS slot {num}: must be between 0 and {MAX_AMS_SLOT_INDEX} "
+            "(4 slots per AMS unit, up to 4 units; or use a tray label A1-D4).",
+            kind="range",
+        )
+    parsed_unit, local_slot = divmod(num, AMS_SLOTS_PER_UNIT)
+    return parsed_unit, local_slot, num
 
 
 def _to_int(value, default=None):

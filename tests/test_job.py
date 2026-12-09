@@ -1179,6 +1179,21 @@ def test_parse_print_options_requires_use_ams_pairing():
     mapping, err = job._parse_print_options(Namespace(use_ams=True, ams_mapping="0,1,2"))
     assert err is None and mapping == [0, 1, 2]
 
+    mapping, err = job._parse_print_options(Namespace(use_ams=True, ams_mapping="A1,B2"))
+    assert err is None and mapping == [0, 5]
+
+    mapping, err = job._parse_print_options(Namespace(use_ams=True, ams_mapping="a1, 5, D4"))
+    assert err is None and mapping == [0, 5, 15]
+
+    mapping, err = job._parse_print_options(Namespace(use_ams=True, ams_mapping="E1"))
+    assert mapping is None and err is not None
+
+    mapping, err = job._parse_print_options(Namespace(use_ams=True, ams_mapping="1_0"))
+    assert mapping is None and err is not None
+
+    mapping, err = job._parse_print_options(Namespace(use_ams=True, ams_mapping="\uff11"))
+    assert mapping is None and err is not None
+
     mapping, err = job._parse_print_options(Namespace(use_ams=True, ams_mapping=f"{MAX_AMS_SLOT_INDEX + 1}"))
     assert mapping is None and err is not None
 

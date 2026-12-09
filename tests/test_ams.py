@@ -138,3 +138,57 @@ def test_sim_status_exposes_parseable_ams():
     types_loaded = [t["type"] for t in ams["units"][0]["trays"]]
     assert "PLA" in types_loaded
     assert any(t["empty"] for t in ams["units"][0]["trays"])
+
+
+def test_parse_tray_address_labels_and_flat_indexes():
+    import pytest
+
+    from bambu_cli.ams import TrayAddressError, parse_tray_address
+
+    assert parse_tray_address("A1") == (0, 0, 0)
+    assert parse_tray_address("a4") == (0, 3, 3)
+    assert parse_tray_address("B2") == (1, 1, 5)
+    assert parse_tray_address(" d4 ") == (3, 3, 15)
+    assert parse_tray_address(0) == (0, 0, 0)
+    assert parse_tray_address("5") == (1, 1, 5)
+    assert parse_tray_address(15) == (3, 3, 15)
+
+    # Explicit matching unit + local slot or label
+    assert parse_tray_address(2, unit=0) == (0, 2, 2)
+    assert parse_tray_address("1", unit=1) == (1, 1, 5)
+    assert parse_tray_address("B2", unit=1) == (1, 1, 5)
+
+    # Conflicts and out-of-range
+    with pytest.raises(TrayAddressError) as exc_conflict:
+        parse_tray_address("B2", unit=0)
+    assert exc_conflict.value.kind == "conflict"
+
+    with pytest.raises(TrayAddressError) as exc_unit_slot:
+        parse_tray_address(5, unit=1)
+    assert exc_unit_slot.value.kind == "range"
+
+    for bad in ("E1", "A0", "A5", "", "nope", "1_0", "\uff11", True):
+        with pytest.raises(TrayAddressError) as exc_bad:
+            parse_tray_address(bad)
+        assert exc_bad.value.kind == "format"
+
+    with pytest.raises(TrayAddressError) as exc_neg:
+        parse_tray_address("-1")
+    assert exc_neg.value.kind == "negative"
+
+    with pytest.raises(TrayAddressError) as exc_high:
+        parse_tray_address("16")
+    assert exc_high.value.kind == "range"
+
+    for ht in ("HT-A", "ht-h", "128", 135):
+        with pytest.raises(TrayAddressError) as exc_ht:
+            parse_tray_address(ht)
+        assert exc_ht.value.kind == "ht"
+
+    with pytest.raises(TrayAddressError) as exc_ht_unit:
+        parse_tray_address("A1", unit=128)
+    assert exc_ht_unit.value.kind == "ht"
+
+    with pytest.raises(TrayAddressError) as exc_bad_unit:
+        parse_tray_address(0, unit=4)
+    assert exc_bad_unit.value.kind == "unit"
