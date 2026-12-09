@@ -13,11 +13,12 @@ take ``_op_lock``. Reconnect cannot re-issue a state-changing command: each
 
 from __future__ import annotations
 
+import contextlib
 import json
 import ssl
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -84,14 +85,6 @@ class _PrintAckCollector:
             self.wake.set()
 
 
-def _sleep_fn(sleep: Callable[[float], None] | None):
-    if sleep is not None:
-        return sleep
-    from bambu_cli.protocols import mqtt as mqtt_mod
-
-    return mqtt_mod.time.sleep
-
-
 class MqttSession:
     """One paho client, reused until ``close()``."""
 
@@ -124,6 +117,7 @@ class MqttSession:
         self._print_ack_collector: _PrintAckCollector | None = None
         self._connect_failed = False
         self._closed: bool = False
+        self._close_event = threading.Event()
         self._connected_event = threading.Event()
 
     def _make_client(self) -> Any:
@@ -139,10 +133,51 @@ class MqttSession:
         mqtt_mod._mqtt_connect(self._printer, client)
 
     def close(self) -> None:
-        """Stop the loop and disconnect. Safe to call twice."""
-        with self._op_lock:
+        """Signal cancellation and tear down the client without blocking on ``_op_lock``.
+
+        Safe to call twice or concurrently with an active status/command wait.
+        """
+        with self._state_lock:
             self._closed = True
-            self._reset_client()
+            self._close_event.set()
+            self._connected_event.set()
+            self._status_event.set()
+            self._publish_event.set()
+            self._version_event.set()
+            if self._print_ack_collector is not None:
+                self._print_ack_collector.wake.set()
+                self._print_ack_collector.command_accepted.set()
+        if self._op_lock.acquire(blocking=False):
+            try:
+                self._reset_client()
+            finally:
+                self._op_lock.release()
+
+    @contextlib.contextmanager
+    def _op_scope(self) -> Iterator[None]:
+        """Serialize one operation on ``_op_lock`` and tear down if closed."""
+        with self._op_lock:
+            try:
+                yield
+            finally:
+                if self._close_event.is_set():
+                    self._reset_client()
+        # Close the micro-window where close() set _close_event and failed
+        # acquire(blocking=False) right before _op_lock was released above.
+        if self._close_event.is_set() and self._op_lock.acquire(blocking=False):
+            try:
+                self._reset_client()
+            finally:
+                self._op_lock.release()
+
+    def _sleep_or_cancel(self, delay: float) -> bool:
+        """Wait ``delay`` seconds unless closed; returns True when cancelled."""
+        if self._close_event.is_set():
+            return True
+        if self._sleep is not None:
+            self._sleep(delay)
+            return self._close_event.is_set()
+        return self._close_event.wait(delay)
 
     def _reset_client(self) -> None:
         client = self._client
@@ -254,7 +289,7 @@ class MqttSession:
     def _issue_pending(self) -> None:
         """Publish a queued command once. Called from the paho network thread."""
         with self._state_lock:
-            if not self._live or self._pending_payload is None or self._command_issued:
+            if self._closed or not self._live or self._pending_payload is None or self._command_issued:
                 return
             client = self._client
             payload = self._pending_payload
@@ -293,6 +328,8 @@ class MqttSession:
 
     def _snapshot_or_arm(self, require_complete: bool) -> tuple[dict[str, Any] | None, threading.Event | None]:
         with self._state_lock:
+            if self._closed or self._close_event.is_set():
+                return None, None
             if self._print_state and (not require_complete or status_is_complete(self._print_state)):
                 return dict(self._print_state), None
             self._awaiting_status = True
@@ -302,7 +339,7 @@ class MqttSession:
 
     def ensure_connected(self, timeout: float) -> bool:
         """Connect (or reconnect after a drop). Returns False on broker rc != 0."""
-        if self._closed:
+        if self._closed or self._close_event.is_set():
             return False
         if self._client is not None and self._live:
             return True
@@ -310,7 +347,11 @@ class MqttSession:
         client = self._make_client()
         if hasattr(client, "user_data_set"):
             client.user_data_set({})
-        self._connected_event = threading.Event()
+        with self._state_lock:
+            if self._closed or self._close_event.is_set():
+                return False
+            self._connected_event = threading.Event()
+            connected_event = self._connected_event
         self._bind_callbacks(client)
         self._client = client
         self._connect(client)
@@ -320,7 +361,9 @@ class MqttSession:
             pass
         # connect() may already have fired on_connect (tests); real paho fires
         # after loop_start. Wait so we never publish before the subscribe.
-        if not self._connected_event.wait(timeout):
+        if not connected_event.wait(timeout):
+            return False
+        if self._close_event.is_set():
             return False
         return self._live
 
@@ -331,31 +374,39 @@ class MqttSession:
         *,
         require_complete: bool = True,
     ) -> dict[str, Any] | None:
-        sleeper = _sleep_fn(self._sleep)
-        with self._op_lock:
+        with self._op_scope():
             for attempt in range(retries + 1):
+                if self._close_event.is_set():
+                    return None
                 try:
                     if not self.ensure_connected(timeout):
                         failed_broker = getattr(self, "_connect_failed", False)
                         self._reset_client()
-                        if failed_broker:
+                        if failed_broker or self._close_event.is_set():
                             return None
                         if attempt < retries:
                             logger.warning(f"MQTT connection timeout on attempt {attempt + 1}. Retrying...")
-                            sleeper(2**attempt)
+                            if self._sleep_or_cancel(2**attempt):
+                                return None
                             continue
                         return None
                     # Background reports may already have assembled a usable
                     # snapshot. Request a refresh, but do not block or raise
                     # if the printer stays silent on this pushall.
                     ready, event = self._snapshot_or_arm(require_complete)
+                    if self._close_event.is_set():
+                        return None
                     self._publish_pushall()
                     if ready is not None:
                         return ready
                     if event is not None and event.wait(timeout):
+                        if self._close_event.is_set():
+                            return None
                         ready = self._ready_snapshot(require_complete)
                         if ready is not None:
                             return ready
+                    if self._close_event.is_set():
+                        return None
                     if attempt < retries:
                         with self._state_lock:
                             saw_partial = bool(self._print_state)
@@ -366,14 +417,20 @@ class MqttSession:
                             )
                         else:
                             logger.warning(f"MQTT status timeout on attempt {attempt + 1}. Retrying...")
-                        sleeper(2**attempt)
+                        if self._sleep_or_cancel(2**attempt):
+                            return None
                 except (OSError, ssl.SSLError) as exc:
                     self._reset_client()
+                    if self._close_event.is_set():
+                        return None
                     if attempt < retries:
                         logger.warning(f"MQTT status attempt {attempt + 1} failed: {exc}. Retrying...")
-                        sleeper(2**attempt)
+                        if self._sleep_or_cancel(2**attempt):
+                            return None
                     else:
                         logger.error(f"MQTT status error: {exc}")
+            if self._close_event.is_set():
+                return None
             partial = self._snapshot()
             if status_is_complete(partial):
                 return partial
@@ -396,8 +453,9 @@ class MqttSession:
         raises ``CommandUnconfirmed`` instead of publishing it again: the
         printer may already have run it.
         """
-        sleeper = _sleep_fn(self._sleep)
-        with self._op_lock:
+        with self._op_scope():
+            if self._close_event.is_set():
+                return False
             with self._state_lock:
                 self._pending_payload = payload
                 self._pending_mid = None
@@ -406,41 +464,62 @@ class MqttSession:
                 self._command_issued = False
             try:
                 for attempt in range(retries + 1):
+                    if self._close_event.is_set():
+                        return False
                     try:
-                        self._publish_ok = False
-                        self._publish_event = threading.Event()
+                        with self._state_lock:
+                            if self._closed or self._close_event.is_set():
+                                return False
+                            self._publish_ok = False
+                            self._publish_event = threading.Event()
+                            publish_event = self._publish_event
                         if not self.ensure_connected(timeout):
                             failed_broker = getattr(self, "_connect_failed", False)
                             self._reset_client()
-                            if failed_broker:
+                            if failed_broker or self._close_event.is_set():
                                 return False
                             if attempt < retries:
                                 logger.warning(f"MQTT command connection timeout on attempt {attempt + 1}. Retrying...")
-                                sleeper(2**attempt)
+                                if self._sleep_or_cancel(2**attempt):
+                                    return False
                                 continue
                             return False
                         self._issue_pending()
-                        if self._publish_event.wait(timeout):
-                            return self._publish_ok
+                        if publish_event.wait(timeout):
+                            if self._publish_ok:
+                                return True
+                            if self._close_event.is_set():
+                                if self._command_issued:
+                                    from bambu_cli.protocols.mqtt_cmd import _unconfirmed
+
+                                    raise _unconfirmed(timeout)
+                                return False
+                            return False
                     except (OSError, ssl.SSLError) as exc:
                         self._reset_client()
                         if not self._command_issued:
+                            if self._close_event.is_set():
+                                return False
                             if attempt < retries:
                                 logger.warning(f"MQTT command attempt {attempt + 1} failed: {exc}. Retrying...")
-                                sleeper(2**attempt)
+                                if self._sleep_or_cancel(2**attempt):
+                                    return False
                                 continue
                             logger.error(f"MQTT command error: {exc}")
                             return False
                     if self._command_issued:
                         # A PUBACK that landed just after the wait timed out still counts.
-                        if self._publish_event.is_set():
-                            return self._publish_ok
+                        if self._publish_ok:
+                            return True
                         from bambu_cli.protocols.mqtt_cmd import _unconfirmed
 
                         raise _unconfirmed(timeout)
+                    if self._close_event.is_set():
+                        return False
                     if attempt < retries:
                         logger.warning(f"MQTT command timeout on attempt {attempt + 1}. Retrying...")
-                        sleeper(2**attempt)
+                        if self._sleep_or_cancel(2**attempt):
+                            return False
                 return False
             finally:
                 with self._state_lock:
@@ -449,33 +528,45 @@ class MqttSession:
                     self._command_issued = False
 
     def get_version(self, timeout: float, retries: int = 1) -> Any:
-        sleeper = _sleep_fn(self._sleep)
         request = json.dumps({"info": {"sequence_id": get_sequence_id(), "command": "get_version"}})
-        with self._op_lock:
+        with self._op_scope():
             for attempt in range(retries + 1):
+                if self._close_event.is_set():
+                    return None
                 try:
-                    self._version_modules = None
-                    self._version_event = threading.Event()
+                    with self._state_lock:
+                        if self._closed or self._close_event.is_set():
+                            return None
+                        self._version_modules = None
+                        self._version_event = threading.Event()
+                        version_event = self._version_event
                     if not self.ensure_connected(timeout):
                         failed_broker = getattr(self, "_connect_failed", False)
                         self._reset_client()
-                        if failed_broker or self._closed:
+                        if failed_broker or self._closed or self._close_event.is_set():
                             return None
                         if attempt < retries:
-                            sleeper(2**attempt)
+                            if self._sleep_or_cancel(2**attempt):
+                                return None
                             continue
                         return None
                     if self._client is not None:
                         info = self._client.publish(f"device/{self._printer.serial}/request", request)
                         self._record_non_command_mid(info)
-                    if self._version_event.wait(timeout):
+                    if version_event.wait(timeout):
+                        if self._close_event.is_set():
+                            return None
                         return self._version_modules
-                    if attempt < retries:
-                        sleeper(2**attempt)
+                    if self._close_event.is_set():
+                        return None
+                    if attempt < retries and self._sleep_or_cancel(2**attempt):
+                        return None
                 except (OSError, ssl.SSLError):
                     self._reset_client()
-                    if attempt < retries:
-                        sleeper(2**attempt)
+                    if self._close_event.is_set():
+                        return None
+                    if attempt < retries and self._sleep_or_cancel(2**attempt):
+                        return None
             return None
 
     def send_print_command(self, payload: str, *, timeout: float) -> PrintCommandResult:
@@ -489,7 +580,9 @@ class MqttSession:
         """
         from bambu_cli.protocols.mqtt_print import DEVELOPER_MODE_ACK_GRACE_S
 
-        with self._op_lock:
+        with self._op_scope():
+            if self._close_event.is_set():
+                return PrintCommandResult(accepted=False, published=False)
             collector = _PrintAckCollector()
             published = False
             try:
@@ -507,6 +600,8 @@ class MqttSession:
                     return PrintCommandResult(accepted=False, published=False)
 
                 with self._state_lock:
+                    if self._closed or self._close_event.is_set():
+                        return PrintCommandResult(accepted=False, published=False)
                     self._print_ack_collector = collector
 
                 if not published:
@@ -523,11 +618,22 @@ class MqttSession:
 
                 started = time.monotonic()
                 accepted = collector.wake.wait(timeout)
-                if accepted and collector.developer_off and not collector.command_accepted.is_set():
+                if (
+                    accepted
+                    and not self._close_event.is_set()
+                    and collector.developer_off
+                    and not collector.command_accepted.is_set()
+                ):
                     remaining = max(0.0, timeout - (time.monotonic() - started))
                     collector.command_accepted.wait(min(DEVELOPER_MODE_ACK_GRACE_S, remaining))
 
-                if not accepted and not collector.wake.is_set():
+                has_reply = bool(
+                    collector.ack_ok
+                    or collector.print_error
+                    or collector.reject_reason is not None
+                    or collector.developer_off
+                )
+                if (not accepted and not collector.wake.is_set()) or (self._close_event.is_set() and not has_reply):
                     self._reset_client()
                     return PrintCommandResult(
                         accepted=False,

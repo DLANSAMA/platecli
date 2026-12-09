@@ -276,8 +276,9 @@ def test_run_job_confirm_reuses_single_mqtt_session_across_upload_and_print(monk
     finally:
         set_current(prev_ctx)
 
-    # 1 reused MQTTS (active-print guard in upload + project_file in print) + 1 FTPS = 2 total.
+    # 1 reused MQTTS (active-print guard in upload + project_file in print) + 2 FTPS
+    # (one-time storage_layout probe + upload_file) = 3 total.
     assert spy.mqtt_opens == 1
-    assert spy.ftps_opens == 1
-    assert spy.total_opens == 2
+    assert spy.ftps_opens == 2
+    assert spy.total_opens == 3
     assert printer.mqtt_held is False

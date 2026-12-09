@@ -13,6 +13,7 @@ from bambu_cli.constants import (
     EXIT_CONFIG_ERROR,
     EXIT_FILE_ERROR,
     EXIT_NETWORK_ERROR,
+    FTP_ROOT_DIR,
 )
 from bambu_cli.context import RuntimeContext
 from bambu_cli.errors import BambuError, PrinterStatusIncomplete, abort
@@ -23,6 +24,7 @@ from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printer_models import PRINTER_MODELS, PrinterModel, model_for_product_name, resolve_model
 from bambu_cli.report_compat import developer_mode
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import _ensure_parent_dir, _redacted_serial
 
 
@@ -192,9 +194,11 @@ def cmd_doctor(args, ctx=None):
         try:
             with printer.get_ftp_client(timeout=net_timeout) as ftp:
                 raw_fp = getattr(ftp, "peer_fingerprint", None)
-                return (raw_fp if isinstance(raw_fp, str) and raw_fp else None), None
+                get_layout = getattr(printer, "storage_layout", None)
+                layout = get_layout(ftp=ftp) if callable(get_layout) else None
+                return (raw_fp if isinstance(raw_fp, str) and raw_fp else None), layout, None
         except Exception as exc:
-            return None, exc
+            return None, None, exc
 
     hold_mqtt = getattr(printer, "hold_mqtt", None)
     release_mqtt = getattr(printer, "release_mqtt", None)
@@ -205,7 +209,7 @@ def cmd_doctor(args, ctx=None):
             mqtt_future = pool.submit(_check_mqtt)
             ftps_future = pool.submit(_check_ftps)
             status, modules = mqtt_future.result()
-            fp, ftps_error = ftps_future.result()
+            fp, storage_layout, ftps_error = ftps_future.result()
     finally:
         if callable(release_mqtt):
             release_mqtt()
@@ -247,6 +251,11 @@ def cmd_doctor(args, ctx=None):
     logger.info(f"   [3/3] Verifying FTPS connectivity to {shown_ip()}:990...")
     if ftps_error is None:
         logger.info("   ✅ FTPS connection established.")
+        # Reuse the open session to learn the storage layout (no /model/
+        # directory means A1-style root storage) so upload failures on a
+        # reshuffled firmware are diagnosable in one glance.
+        if storage_layout == FTP_ROOT_DIR:
+            logger.info("   ℹ️ Root storage layout detected: uploads go to the FTP root instead of /model/.")
     else:
         message = f"FTPS connection failed: {ftps_error}"
         logger.error(f"   ❌ {message}")
@@ -313,7 +322,8 @@ def cmd_doctor(args, ctx=None):
         emit_doctor_failure("output", EXIT_FILE_ERROR, message, extra={"output": cap_path})
         abort("", exit_code=EXIT_FILE_ERROR)
     logger.info(
-        f"\n✨ Printer Details: Model={capabilities['model']}, Firmware={capabilities['firmware']}, Serial={capabilities['serial']}"
+        f"\n✨ Printer Details: Model={display_safe(capabilities['model'])}, "
+        f"Firmware={display_safe(capabilities['firmware'])}, Serial={capabilities['serial']}"
     )
     logger.info(f"✅ All checks passed! Printer capabilities saved to {_display_path(cap_path)}")
     if json_mode:

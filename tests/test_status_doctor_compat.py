@@ -314,6 +314,7 @@ def _doctor(tmp_path, monkeypatch, *, status, modules=None, model="P1S", verbose
         status=status if callable(status) else (lambda **_kw: status),
         get_version=lambda **_kw: modules,
         get_ftp_client=lambda **_kw: mock.MagicMock(),
+        storage_layout=lambda **_kw: "/model/",
     )
     values = {
         "printer_ip": "192.168.1.9",

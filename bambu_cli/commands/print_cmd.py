@@ -111,6 +111,8 @@ def cmd_print(args, ctx=None):
 
     plate = getattr(args, "plate", None)
     plate = plate if isinstance(plate, int) and plate >= 1 else 1
+    printer = ctx.printer()
+    model = get_model(ctx.settings.printer_model)
     payload = generate_print_payload(
         basename,
         use_ams=getattr(args, "use_ams", False),
@@ -119,7 +121,10 @@ def cmd_print(args, ctx=None):
         bed_leveling=not getattr(args, "skip_bed_leveling", False),
         flow_cali=not getattr(args, "skip_flow_cali", False),
         plate=plate,
-        model=get_model(ctx.settings.printer_model),
+        model=model,
+        # The detected storage layout corrects the model-derived url: the A1
+        # generation keeps files in the FTP root, not under /model/.
+        url=printer.print_url(basename, model=model),
     )
     from bambu_cli.protocols.mqtt import execute_print_command
 
@@ -132,7 +137,6 @@ def cmd_print(args, ctx=None):
             f"⚠️  Starting a plain .gcode file over LAN is not verified on Bambu firmware. If {basename} "
             "does not start, print a sliced .3mf instead or start the file from the printer's screen."
         )
-    printer = ctx.printer()
     execute_print_command(printer, payload, basename, dry_run=dry_run)
     if bool(_namespace_get(args, "json", False)):
         emit_json(

@@ -93,7 +93,7 @@ The wizard asks for a source, confirms the printer, offers material and quality 
 plate job "https://www.printables.com/model/3161-3d-benchy" --confirm
 ```
 
-`--confirm` is what starts the print. **Without it, `job` / `send` still download, slice, and upload the file to the printer** — they exit `0` with `"status": "uploaded_not_printed"`, and the file sits on the printer unstarted. The commands that act on the printer directly are stricter: `print`, `stop`, `pause`, `resume`, `gcode`, and `delete` refuse without `--confirm` (exit code `5`) and do nothing. (`light` is exempt; an LED is not a physical action.)
+`--confirm` is what starts the print. **Without it, `job` / `send` still download, slice, and upload the file to the printer** — they exit `0` with `"status": "uploaded_not_printed"`, and the file sits on the printer unstarted. The commands that act on the printer directly are stricter: `print`, `stop`, `pause`, `resume`, `gcode`, `delete`, `ams change`, and `ams retry-load` refuse without `--confirm` (exit code `5`) and do nothing. (`light` and `ams set` are exempt; an LED and a slot's label metadata are not physical actions.)
 
 ## Try it in 30 seconds
 
