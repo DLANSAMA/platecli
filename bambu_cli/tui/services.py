@@ -60,20 +60,25 @@ class StatusService:
         self._lock = threading.Lock()
         self._closed = False
 
+    def get_printer(self, args: argparse.Namespace) -> Any:
+        """Return the held printer instance, initializing and holding MQTT once."""
+        from bambu_cli.context import RuntimeContext
+
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("Status service closed.")
+            if self._printer is None:
+                if self._ctx is None:
+                    self._ctx = RuntimeContext.for_request(args)
+                self._printer = self._ctx.printer()
+                self._printer.hold_mqtt()
+            return self._printer
+
     def fetch(self, args: argparse.Namespace) -> StatusSnapshot:
         try:
             from bambu_cli.ams import parse_ams
-            from bambu_cli.context import RuntimeContext
 
-            with self._lock:
-                if self._closed:
-                    return StatusSnapshot(ok=False, error="Status service closed.")
-                if self._printer is None:
-                    if self._ctx is None:
-                        self._ctx = RuntimeContext.for_request(args)
-                    self._printer = self._ctx.printer()
-                    self._printer.hold_mqtt()
-                printer = self._printer
+            printer = self.get_printer(args)
             data = printer.status()
             if not isinstance(data, dict) or not data:
                 return StatusSnapshot(ok=False, error="Printer returned no status.")
@@ -978,3 +983,183 @@ class MonitorWatchState:
             self.stale_polls = 0
         elif self.phase == "finished":
             self.phase = "active"
+
+
+# --- Device control (pause, resume, stop, chamber light) --------------------
+
+ControlAction = Literal["pause", "resume", "stop", "light"]
+LightMode = Literal["on", "off"]
+
+ACTIVE_JOB_STATES = frozenset({"RUNNING", "PREPARE", "SLICING", "INIT"})
+PAUSED_JOB_STATES = frozenset({"PAUSE"})
+STOPPABLE_JOB_STATES = ACTIVE_JOB_STATES | PAUSED_JOB_STATES
+
+
+@dataclass(frozen=True)
+class ControlResult:
+    """Structured outcome of a TUI device-control command (never raises)."""
+
+    ok: bool
+    action: ControlAction
+    message: str
+    light_mode: LightMode | None = None
+
+
+def pause_or_resume_action(snapshot: StatusSnapshot | None) -> tuple[Literal["pause", "resume"] | None, str | None]:
+    """Return ``('pause', None)`` / ``('resume', None)`` or ``(None, reason)``."""
+    if snapshot is None:
+        return None, "Waiting for printer status before pausing or resuming."
+    if not snapshot.ok:
+        return None, "Printer is offline — cannot pause or resume right now."
+    state = _state_key(snapshot)
+    if state in ACTIVE_JOB_STATES:
+        return "pause", None
+    if state in PAUSED_JOB_STATES:
+        return "resume", None
+    return None, "No active or paused print to pause or resume."
+
+
+def can_stop_job(snapshot: StatusSnapshot | None) -> tuple[bool, str | None]:
+    """Return ``(True, None)`` when a job can be stopped, else ``(False, reason)``."""
+    if snapshot is None:
+        return False, "Waiting for printer status before stopping."
+    if not snapshot.ok:
+        return False, "Printer is offline — cannot stop the print right now."
+    if _state_key(snapshot) in STOPPABLE_JOB_STATES:
+        return True, None
+    return False, "No active or paused print to stop."
+
+
+def chamber_light_mode(snapshot: StatusSnapshot | None) -> LightMode | None:
+    """Read the chamber light mode from ``lights_report``, or None if absent."""
+    if snapshot is None or not snapshot.ok or not isinstance(snapshot.raw, dict):
+        return None
+    report = snapshot.raw.get("lights_report")
+    if not isinstance(report, list):
+        return None
+    for entry in report:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("node", "")).strip().lower() != "chamber_light":
+            continue
+        mode = str(entry.get("mode", "")).strip().lower()
+        if mode == "on":
+            return "on"
+        if mode == "off":
+            return "off"
+    return None
+
+
+def next_chamber_light_mode(snapshot: StatusSnapshot | None, fallback_last: LightMode | None) -> LightMode:
+    """Choose the next chamber light mode from telemetry or session fallback."""
+    current = chamber_light_mode(snapshot)
+    if current == "on":
+        return "off"
+    if current == "off":
+        return "on"
+    return "off" if fallback_last == "on" else "on"
+
+
+class DeviceControlService:
+    """Send pause, resume, stop, and chamber-light commands over the held MQTT session.
+
+    Reuses the printer held by ``StatusService`` when available so commands share
+    the same TLS connection and serialize safely through ``MqttSession.send_command``.
+    NEVER raises or calls ``abort()``: every failure is returned as a
+    ``ControlResult(ok=False, ...)``.
+    """
+
+    def __init__(self, status_provider: Any = None, *, ctx: Any = None) -> None:
+        self._status_provider = status_provider
+        self._ctx = ctx
+        self._light_lock = threading.Lock()
+        self._last_light_mode: LightMode | None = None
+
+    def _get_printer(self, args: argparse.Namespace) -> Any:
+        getter = getattr(self._status_provider, "get_printer", None)
+        if callable(getter):
+            return getter(args)
+        if self._ctx is not None:
+            return self._ctx.printer()
+        from bambu_cli.context import RuntimeContext
+
+        return RuntimeContext.for_request(args).printer()
+
+    def _send(
+        self,
+        args: argparse.Namespace,
+        *,
+        action: ControlAction,
+        payload: str,
+        success_message: str,
+        failure_message: str,
+        light_mode: LightMode | None = None,
+    ) -> ControlResult:
+        try:
+            printer = self._get_printer(args)
+            sent = printer.send_command(payload)
+            if not sent:
+                return ControlResult(ok=False, action=action, message=failure_message)
+            return ControlResult(ok=True, action=action, message=success_message, light_mode=light_mode)
+        except Exception as exc:  # noqa: BLE001 -- TUI control service must never crash the UI
+            return ControlResult(ok=False, action=action, message=_short_error(exc))
+
+    def pause(self, args: argparse.Namespace) -> ControlResult:
+        from bambu_cli.commands.device import build_pause_payload
+
+        return self._send(
+            args,
+            action="pause",
+            payload=build_pause_payload(),
+            success_message="Pause command sent.",
+            failure_message="Failed to send pause command.",
+        )
+
+    def resume(self, args: argparse.Namespace) -> ControlResult:
+        from bambu_cli.commands.device import build_resume_payload
+
+        return self._send(
+            args,
+            action="resume",
+            payload=build_resume_payload(),
+            success_message="Resume command sent.",
+            failure_message="Failed to send resume command.",
+        )
+
+    def stop(self, args: argparse.Namespace) -> ControlResult:
+        from bambu_cli.commands.device import build_stop_payload
+
+        return self._send(
+            args,
+            action="stop",
+            payload=build_stop_payload(),
+            success_message="Stop command sent.",
+            failure_message="Failed to send stop command.",
+        )
+
+    def set_chamber_light(self, args: argparse.Namespace, mode: LightMode) -> ControlResult:
+        from bambu_cli.commands.device import build_chamber_light_payload
+
+        target: LightMode = "on" if mode == "on" else "off"
+        result = self._send(
+            args,
+            action="light",
+            payload=build_chamber_light_payload(target),
+            success_message=f"Chamber light turned {target}.",
+            failure_message="Failed to send light command.",
+            light_mode=target,
+        )
+        if result.ok:
+            with self._light_lock:
+                self._last_light_mode = target
+        return result
+
+    def toggle_chamber_light(
+        self,
+        args: argparse.Namespace,
+        snapshot: StatusSnapshot | None = None,
+    ) -> ControlResult:
+        with self._light_lock:
+            fallback = self._last_light_mode
+        target = next_chamber_light_mode(snapshot, fallback)
+        return self.set_chamber_light(args, target)

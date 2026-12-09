@@ -398,6 +398,46 @@ ConfirmModal {
     padding: 1 0 0 0;
 }
 
+ControlConfirmModal {
+    align: center middle;
+}
+
+#control-body {
+    width: 68;
+    max-width: 100%;
+    height: auto;
+    max-height: 100%;
+    border: round $primary;
+    border-title-color: $secondary;
+    border-title-style: bold;
+    background: $surface;
+    padding: 1 2;
+}
+
+#control-title {
+    text-style: bold;
+}
+
+#control-detail {
+    color: $text-muted;
+    height: auto;
+    padding: 1 0;
+}
+
+#control-buttons {
+    height: auto;
+    align: left middle;
+}
+
+#control-buttons Button {
+    margin: 0 1 0 0;
+}
+
+#control-status {
+    height: auto;
+    padding: 1 0 0 0;
+}
+
 #monitor-body {
     height: 1fr;
     padding: 0 1;

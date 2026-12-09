@@ -68,7 +68,11 @@ class PlateApp(App):
 
     def on_mount(self) -> None:
         self.push_screen(
-            DashboardScreen(self._args, self._deps.get_status_provider()),
+            DashboardScreen(
+                self._args,
+                self._deps.get_status_provider(),
+                control_service=self._deps.get_control_service(),
+            ),
         )
 
     def _can_push_screen(self, target_types: type[Any] | tuple[type[Any], ...]) -> bool:
