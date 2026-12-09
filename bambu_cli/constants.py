@@ -89,6 +89,10 @@ DEFAULT_ORIENT_MODE = "auto"
 MAX_DOWNLOAD_FILENAME_LENGTH = 160
 DNS_CACHE_TTL = 300
 SLICE_INFO_MAX_READ_BYTES = 65536  # 64 KB limit for .3mf slice_info.config
+# Decompressed byte ceilings for ZIP/3MF inspection (guards against decompression bombs).
+MAX_GCODE_MEMBER_BYTES = 256 * 1024 * 1024  # 256 MiB per .gcode member
+MAX_GCODE_ARCHIVE_BYTES = 512 * 1024 * 1024  # 512 MiB total .gcode per archive
+MAX_3MF_ARCHIVE_BYTES = 1024 * 1024 * 1024  # 1 GiB cumulative decompressed 3MF budget
 
 # Bambu printer firmware error codes
 BAMBU_ERROR_FILE_NOT_FOUND = 83935248  # 0x0500C010
