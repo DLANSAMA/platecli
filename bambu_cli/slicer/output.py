@@ -30,11 +30,20 @@ def _sanitize_slicer_line(line: str) -> str:
         return ""
     clean = str(redact_url_credentials(clean))
     home = os.path.expanduser("~")
-    if home and len(home) > 1:
-        for prefix in (home + os.sep, home.replace("\\", "/") + "/"):
+    home_norm = home.rstrip("/\\")
+    if home_norm and len(home_norm) > 1:
+        home_posix = home_norm.replace("\\", "/")
+        prefixes = dict.fromkeys(
+            (
+                home_norm + os.sep,
+                home_norm + "/",
+                home_posix + "/",
+            )
+        )
+        for prefix in prefixes:
             if prefix in clean:
                 clean = clean.replace(prefix, "~/")
-        if clean == home:
+        if clean in (home, home_norm, home_posix):
             clean = "~"
     return clean
 

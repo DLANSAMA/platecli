@@ -676,6 +676,20 @@ def test_finalize_slice_unmatched_error_emits_bounded_sanitized_tail(tmp_path, c
     assert any("diagnostic line 12" in m for m in err_messages), err_messages
 
 
+def test_sanitize_slicer_line_compacts_windows_home_variants(monkeypatch):
+    import os
+    from bambu_cli.slicer.output import _sanitize_slicer_line
+
+    win_home = r"C:\Users\runneradmin"
+    monkeypatch.setattr(os.path, "expanduser", lambda p: win_home if p == "~" else p)
+    monkeypatch.setattr(os, "sep", "\\")
+
+    assert _sanitize_slicer_line(rf"cannot open {win_home}\secret\model.stl") == r"cannot open ~/secret\model.stl"
+    assert _sanitize_slicer_line(f"cannot open {win_home}/secret/model.stl") == "cannot open ~/secret/model.stl"
+    assert _sanitize_slicer_line("cannot open C:/Users/runneradmin/secret/model.stl") == "cannot open ~/secret/model.stl"
+    assert _sanitize_slicer_line(win_home) == "~"
+
+
 def test_quality_map_includes_fine_and_normalizes():
     from bambu_cli.slicer.profiles import normalize_quality, quality_map_for
 
