@@ -85,6 +85,7 @@ def test_sim_status_json_skips_unused_imports():
     _assert_not_loaded(
         modules,
         [
+            "importlib.metadata",
             "rich",
             "paho",
             "ftplib",
