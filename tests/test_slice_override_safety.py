@@ -204,6 +204,49 @@ def test_mixed_case_and_bed_temperature_keys_use_bed_temp_limit(entry):
     assert err is not None and "bed temperature override" in err
 
 
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "chamber_temperature=66",
+        "chamber_temperature=200",
+        "chamber_temperature=-1",
+        "chamber_temperatures=66,40",
+        "chamber_temp=70",
+        "Chamber_Temperature=100",
+    ],
+)
+def test_chamber_temperature_overrides_use_chamber_temp_limit(entry):
+    err = S._validate_slice_options(_args(set_filament=[entry]))
+    assert err is not None and "chamber temperature override" in err and "0-65°C" in err
+
+
+@pytest.mark.parametrize(
+    "blob",
+    [
+        {"filament": {"chamber_temperature": 66}},
+        {"filament": {"chamber_temperature": [40, 200]}},
+        {"filament": {" chamber_temperature ": 100}},
+        {"process": {"Chamber_Temperature": "66"}},
+    ],
+)
+def test_settings_json_chamber_temperature_overrides_use_chamber_temp_limit(blob):
+    err = S._validate_slice_options(_args(settings_json=json.dumps(blob)))
+    assert err is not None and "chamber temperature override" in err and "0-65°C" in err
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "chamber_temperature=0",
+        "chamber_temperature=65",
+        "chamber_temperatures=0,65",
+        "chamber_light=100",
+    ],
+)
+def test_safe_chamber_overrides_and_non_temp_chamber_keys_pass(entry):
+    assert S._validate_slice_options(_args(set_filament=[entry])) is None
+
+
 def test_generic_section_overrides_strips_whitespace_padded_settings_json_keys():
     args = _args(
         settings_json=json.dumps(

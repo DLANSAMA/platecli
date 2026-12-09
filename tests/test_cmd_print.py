@@ -221,9 +221,10 @@ class TestBambuCmdPrint(unittest.TestCase):
             )
         )
 
+    @patch("bambu_cli.printer.BambuPrinter.storage_layout", return_value="/model/")
     @patch("bambu_cli.commands.print_cmd.generate_print_payload")
     @patch("bambu_cli.protocols.mqtt.execute_print_command")
-    def test_cmd_print_with_confirm(self, mock_execute, mock_generate):
+    def test_cmd_print_with_confirm(self, mock_execute, mock_generate, mock_layout):
         from bambu_cli.commands import cmd_print
         from bambu_cli.printer_models import get_model
 
@@ -250,6 +251,7 @@ class TestBambuCmdPrint(unittest.TestCase):
             flow_cali=False,
             plate=1,
             model=get_model("P1P"),
+            url="file:///sdcard/model/test.gcode",
         )
         mock_execute.assert_called_once_with(ANY, "test_payload", "test.gcode", dry_run=False)
 

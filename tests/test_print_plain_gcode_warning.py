@@ -16,6 +16,16 @@ from unittest import mock
 import pytest
 
 
+class _FakePrinter:
+    """The slice of BambuPrinter cmd_print needs: the project_file url."""
+
+    def storage_layout(self, timeout=None, ftp=None):
+        return "/model/"
+
+    def print_url(self, filename, timeout=None, model=None):
+        return f"file:///sdcard/model/{filename}"
+
+
 @pytest.mark.parametrize("name, warned", [("part.gcode", True), ("part.3mf", False), ("part.gcode.3mf", False)])
 def test_plain_gcode_print_warns_before_sending(monkeypatch, name, warned):
     from bambu_cli.commands import print_cmd
@@ -24,7 +34,9 @@ def test_plain_gcode_print_warns_before_sending(monkeypatch, name, warned):
     with mock.patch.object(print_cmd.logger, "warning") as warning:
         print_cmd.cmd_print(
             argparse.Namespace(file=name, confirm=True, dry_run=False, json=False),
-            ctx=argparse.Namespace(printer=lambda: object(), settings=argparse.Namespace(printer_model="P1P")),
+            ctx=argparse.Namespace(
+                printer=lambda: _FakePrinter(), settings=argparse.Namespace(printer_model="P1P")
+            ),
         )
     texts = " ".join(str(call.args[0]) for call in warning.call_args_list)
     assert ("not verified" in texts) is warned
