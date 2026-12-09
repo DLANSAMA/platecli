@@ -800,3 +800,140 @@ def test_send_command_on_connect_publishes_once():
     # And publishes at QoS 1 so on_publish reflects a broker PUBACK, not a bare
     # local socket write.
     assert request_publishes[0].kwargs.get("qos") == 1
+
+
+def test_execute_print_structured_bambu_error_fields_for_print_errors():
+    """Both BAMBU_ERROR_FILE_NOT_FOUND and general print_error carry full BambuError metadata."""
+    from bambu_cli.constants import EXIT_FILE_ERROR, EXIT_PRINTER_ERROR
+
+    cases = [
+        (
+            83935248,
+            EXIT_FILE_ERROR,
+            "File not found on printer SD card. Check filename with 'files' command.",
+            "0x0500C010",
+        ),
+        (
+            1234,
+            EXIT_PRINTER_ERROR,
+            "Print failed with error code 1234 (hex 0x000004D2)",
+            "0x000004D2",
+        ),
+    ]
+    for error_code, expected_exit, expected_msg, expected_hex in cases:
+        printer = _test_printer(simulation_mode=False)
+        client = MagicMock()
+
+        def connect(*_a, _c=client, **_k):
+            _c.on_connect(_c, None, None, 0)
+
+        def loop_start(_c=client, _code=error_code):
+            msg = MagicMock()
+            msg.payload = json.dumps({"print": {"command": "project_file", "print_error": _code}}).encode()
+            _c.on_message(_c, None, msg)
+
+        client.connect.side_effect = connect
+        client.loop_start.side_effect = loop_start
+        with (
+            patch.object(mqtt_mod, "create_mqtt_client", return_value=client),
+            patch.object(mqtt_mod, "_mqtt_connect"),
+            pytest.raises(BambuError) as exc_info,
+        ):
+            mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=1)
+
+        exc = exc_info.value
+        assert exc.exit_code == expected_exit
+        assert str(exc) == expected_msg
+        assert exc.failed_step == "print"
+        assert exc.logged is True
+        assert exc.extra == {
+            "file": "x.3mf",
+            "printed": False,
+            "printer_error_code": error_code,
+            "printer_error_code_hex": expected_hex,
+        }
+        payload = exc.to_error_payload("print")
+        assert payload["error"] == expected_msg
+        assert payload["failed_step"] == "print"
+        assert payload["file"] == "x.3mf"
+        assert payload["printed"] is False
+        assert payload["printer_error_code"] == error_code
+        assert payload["printer_error_code_hex"] == expected_hex
+
+
+def test_execute_print_structured_bambu_error_for_connect_reject_timeout_and_exception():
+    """Connect failure, rejection, pre-publish timeout, and pre-publish exception carry structured metadata."""
+    from bambu_cli.constants import EXIT_NETWORK_ERROR, EXIT_PRINTER_ERROR, EXIT_TIMEOUT
+
+    # 1. Connect refused (rc != 0)
+    printer = _test_printer(simulation_mode=False)
+    client = MagicMock()
+    client.loop_start.side_effect = lambda: client.on_connect(client, None, None, 4)
+    with (
+        patch.object(mqtt_mod, "create_mqtt_client", return_value=client),
+        patch.object(mqtt_mod, "_mqtt_connect"),
+        pytest.raises(BambuError) as exc_info,
+    ):
+        mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=1)
+    exc = exc_info.value
+    assert exc.exit_code == EXIT_NETWORK_ERROR
+    assert str(exc) == "Failed to connect to printer to start print for x.3mf (check LAN access code)"
+    assert exc.failed_step == "print"
+    assert exc.extra == {"file": "x.3mf", "printed": False}
+    assert exc.logged is True
+
+    # 2. Rejected ack
+    client2 = MagicMock()
+    client2.connect.side_effect = lambda *_a, **_k: client2.on_connect(client2, None, None, 0)
+
+    def reject_loop():
+        msg = MagicMock()
+        msg.payload = json.dumps(
+            {"print": {"command": "project_file", "result": "fail", "reason": "invalid ams_mapping"}}
+        ).encode()
+        client2.on_message(client2, None, msg)
+
+    client2.loop_start.side_effect = reject_loop
+    with (
+        patch.object(mqtt_mod, "create_mqtt_client", return_value=client2),
+        patch.object(mqtt_mod, "_mqtt_connect"),
+        pytest.raises(BambuError) as exc_info,
+    ):
+        mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=1)
+    exc = exc_info.value
+    assert exc.exit_code == EXIT_PRINTER_ERROR
+    assert str(exc) == "Printer rejected print of x.3mf: invalid ams_mapping"
+    assert exc.failed_step == "print"
+    assert exc.extra == {"file": "x.3mf", "printed": False}
+    assert exc.logged is True
+
+    # 3. Timeout before publish
+    client3 = MagicMock()
+    with (
+        patch.object(mqtt_mod, "create_mqtt_client", return_value=client3),
+        patch.object(mqtt_mod, "_mqtt_connect"),
+        pytest.raises(BambuError) as exc_info,
+    ):
+        mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=-5)
+    exc = exc_info.value
+    assert exc.exit_code == EXIT_TIMEOUT
+    assert str(exc) == "Timed out waiting for printer to acknowledge print start for x.3mf"
+    assert exc.failed_step == "print"
+    assert exc.extra == {"file": "x.3mf", "printed": False}
+    assert exc.logged is True
+
+    # 4. Exception before publish
+    client4 = MagicMock()
+    with (
+        patch.object(mqtt_mod, "create_mqtt_client", return_value=client4),
+        patch.object(mqtt_mod, "_mqtt_connect", side_effect=OSError("Connection refused")),
+        pytest.raises(BambuError) as exc_info,
+    ):
+        mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=1)
+    exc = exc_info.value
+    assert exc.exit_code == EXIT_NETWORK_ERROR
+    assert str(exc) == "Error: Connection refused"
+    assert exc.failed_step == "print"
+    assert exc.extra == {"file": "x.3mf", "printed": False}
+    assert exc.logged is True
+
