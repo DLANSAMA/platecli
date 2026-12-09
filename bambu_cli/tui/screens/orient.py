@@ -7,10 +7,10 @@ Prepare would slice (auto, unless one was chosen before). Enter hands the
 request back to the prepare screen, which slices with it; Escape leaves the
 pose as it was.
 
-Loading (and, for STEP, converting) the model and drawing it run in thread
-workers: a big mesh takes a moment, and the UI must keep answering keys. A
-draw that finishes after a newer key press is thrown away, so the picture
-always matches the panel.
+Loading (and, for STEP, converting) the model, planning poses, and drawing run
+in thread workers: a big mesh takes a moment, and the UI must keep answering
+keys. A plan or draw that finishes after a newer key press is thrown away, so
+the picture always matches the panel.
 """
 
 from __future__ import annotations
@@ -26,14 +26,13 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
-from bambu_cli.mesh import OrientRequest
+from bambu_cli.mesh import OrientPlan, OrientRequest, plan_orientation
 from bambu_cli.mesh.render import RGB
 from bambu_cli.tui.orient_model import (
     FACE_HEADER,
     QUARTER_TURN,
     SPIN_STEP,
     VIEW_NAMES,
-    LoadedPoseModel,
     PoseEditor,
 )
 from bambu_cli.tui.widgets.model_view import ModelView, draw_model
@@ -96,19 +95,20 @@ class OrientScreen(Screen[Any]):
 
     def _load_worker(self) -> None:
         loaded, error = self._deps.get_pipeline().load_pose_model(self._model_path)
-        self.app.call_from_thread(self._loaded, loaded, error)
+        editor = PoseEditor(loaded, self._start) if loaded is not None else None
+        self.app.call_from_thread(self._loaded, editor, error)
 
-    def _loaded(self, loaded: LoadedPoseModel | None, error: str | None) -> None:
+    def _loaded(self, editor: PoseEditor | None, error: str | None) -> None:
         if self._left:
             return
         view = self.query_one("#orient-view", ModelView)
-        if loaded is None:
+        if editor is None:
             view.update(Text(error or "This model cannot be turned.", style="bold"))
             self.query_one("#orient-facts", Static).update("Press Esc to go back; the file is sliced as it is.")
             return
-        self.editor = PoseEditor(loaded, self._start)
-        view.border_title = f"{loaded.name} · {VIEW_NAMES[self.editor.view]}"
-        self._refresh()
+        self.editor = editor
+        self._refresh_panel()
+        self._draw()
 
     # --- keys ---------------------------------------------------------------
 
@@ -116,22 +116,23 @@ class OrientScreen(Screen[Any]):
         if self.editor is None:
             return
         change(self.editor)
-        self._refresh()
+        self._refresh_panel()
+        self._draw()
 
     def action_face(self, step: int) -> None:
-        self._edit(lambda editor: editor.next_face(step))
+        self._edit(lambda editor: editor.queue_next_face(step))
 
     def action_turn(self, axis: str, sign: int) -> None:
-        self._edit(lambda editor: editor.turn(axis, sign * QUARTER_TURN))
+        self._edit(lambda editor: editor.queue_turn(axis, sign * QUARTER_TURN))
 
     def action_spin(self, sign: int) -> None:
-        self._edit(lambda editor: editor.turn("z", sign * SPIN_STEP))
+        self._edit(lambda editor: editor.queue_turn("z", sign * SPIN_STEP))
 
     def action_auto(self) -> None:
-        self._edit(PoseEditor.auto)
+        self._edit(PoseEditor.queue_auto)
 
     def action_reset(self) -> None:
-        self._edit(PoseEditor.reset)
+        self._edit(PoseEditor.queue_reset)
 
     def action_view(self) -> None:
         self._edit(PoseEditor.cycle_view)
@@ -151,7 +152,7 @@ class OrientScreen(Screen[Any]):
 
     # --- drawing ------------------------------------------------------------
 
-    def _refresh(self) -> None:
+    def _refresh_panel(self) -> None:
         editor = self.editor
         assert editor is not None  # noqa: S101 -- callers check
         self.query_one("#orient-facts", Static).update(summary_grid(editor.facts()))
@@ -161,7 +162,6 @@ class OrientScreen(Screen[Any]):
             lines.append(("▶" if current else " ") + line[1:] + "\n", style="bold" if current else "")
         self.query_one("#orient-faces", Static).update(lines)
         self.query_one("#orient-view").border_title = f"{editor.loaded.name} · {VIEW_NAMES[editor.view]}"
-        self._draw()
 
     def _draw(self) -> None:
         editor = self.editor
@@ -171,22 +171,56 @@ class OrientScreen(Screen[Any]):
         model_view = self.query_one("#orient-view", ModelView)
         columns, rows = model_view.cell_size()
         backdrop = model_view.backdrop()
+        request = editor.request
+        plan = editor.plan if editor.planned_request == request else None
         self.run_worker(
-            partial(self._draw_worker, self._draws, editor.plan.rotation, editor.view, columns, rows, backdrop),
+            partial(
+                self._draw_worker,
+                self._draws,
+                request,
+                plan,
+                editor.view,
+                columns,
+                rows,
+                backdrop,
+            ),
+            name="orient-draw",
+            description="orient-draw",
             thread=True,
             exclusive=True,
             group="orient-draw",
             exit_on_error=False,
         )
 
-    def _draw_worker(self, ticket: int, rotation: Any, view: str, columns: int, rows: int, backdrop: RGB) -> None:
-        assert self.editor is not None  # noqa: S101 -- set before any draw is queued
-        picture = draw_model(self.editor.loaded.mesh, rotation, columns, rows, view=view, background=backdrop)
-        self.app.call_from_thread(self._show, ticket, picture)
-
-    def _show(self, ticket: int, picture: Text) -> None:
+    def _draw_worker(
+        self,
+        ticket: int,
+        request: OrientRequest,
+        plan: OrientPlan | None,
+        view: str,
+        columns: int,
+        rows: int,
+        backdrop: RGB,
+    ) -> None:
+        editor = self.editor
+        if editor is None or self._left or ticket != self._draws:
+            return
+        loaded = editor.loaded
+        if plan is None:
+            plan = plan_orientation(loaded.mesh, request, loaded.analyzer)
         if self._left or ticket != self._draws:
             return
+        picture = draw_model(loaded.mesh, plan.rotation, columns, rows, view=view, background=backdrop)
+        if self._left or ticket != self._draws:
+            return
+        self.app.call_from_thread(self._show, ticket, request, plan, picture)
+
+    def _show(self, ticket: int, request: OrientRequest, plan: OrientPlan, picture: Text) -> None:
+        if self._left or ticket != self._draws or self.editor is None:
+            return
+        if self.editor.planned_request != request:
+            self.editor.apply_plan(request, plan)
+            self._refresh_panel()
         self.query_one("#orient-view", ModelView).update(picture)
 
 
