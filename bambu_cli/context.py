@@ -239,6 +239,8 @@ class RuntimeContext:
 
     settings: Settings = field(default_factory=Settings)
     config: dict[str, Any] = field(default_factory=dict)
+    raw_config: dict[str, Any] = field(default_factory=dict)
+    printer_name: str | None = None
     simulation: bool = False
     json_mode: bool = False
     config_path: Path | None = None
@@ -320,8 +322,19 @@ def current_settings() -> Settings:
 
 
 def current_config() -> dict[str, Any]:
-    """Raw config dict for the active run."""
+    """Effective (resolved) config dict for the active run."""
     return dict(get_current().config)
+
+
+def current_raw_config() -> dict[str, Any]:
+    """Raw on-disk config dict for the active run."""
+    ctx = get_current()
+    return dict(ctx.raw_config) if ctx.raw_config else dict(ctx.config)
+
+
+def current_printer_name() -> str | None:
+    """Name of the active printer profile, or None for flat single-printer config."""
+    return get_current().printer_name
 
 
 def current_simulation() -> bool:
