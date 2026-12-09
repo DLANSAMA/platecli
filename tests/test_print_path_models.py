@@ -28,6 +28,7 @@ from bambu_cli.constants import (
 from bambu_cli.context import RuntimeContext, Settings
 from bambu_cli.errors import BambuError
 from bambu_cli.job import JobSteps, _run_job, dual_nozzle_refusal, generate_print_payload
+from bambu_cli.printer import BambuPrinter
 from bambu_cli.printer_models import PRINTER_MODELS, dual_nozzle_slice_refusal, get_model
 from bambu_cli.protocols import mqtt as mqtt_mod
 from bambu_cli.protocols import mqtt_print
@@ -134,6 +135,7 @@ def test_print_url_directory_is_the_one_the_upload_writes_to(tmp_path):
         last_size_verified=True,
         status=lambda *a, **k: {"gcode_state": "IDLE"},
         upload_file=lambda local, remote, **kw: uploads.append(remote) or True,
+        remote_file_path=lambda filename, **kw: f"{PRINTER_MODEL_DIR}{filename}",
     )
     path = make_ready_file(tmp_path, "part.3mf")
     cmd_upload(
@@ -154,7 +156,9 @@ def _print_ns(**overrides):
 
 def _print_ctx(model_key, printer=None):
     return argparse.Namespace(
-        printer=printer or (lambda: object()), settings=argparse.Namespace(printer_model=model_key)
+        printer=printer
+        or (lambda: BambuPrinter("1.2.3.4", "SN", "code", simulation_mode=True)),
+        settings=argparse.Namespace(printer_model=model_key),
     )
 
 

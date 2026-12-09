@@ -41,27 +41,35 @@ def generate_print_payload(
     plate=1,
     *,
     model: PrinterModel | None = None,
+    url=None,
 ):
     """Generate the JSON payload for the print command.
 
     ``plate`` picks ``Metadata/plate_<n>.gcode`` inside the 3MF. It was always
     plate 1, which the printer rejects when only another plate is sliced.
 
-    ``model`` is the configured printer's row in ``printer_models``. ``None``
-    (and any model with ``sdcard_url``) keeps the payload the P1 printers were
-    tested with. Newer printers refuse ``file:///sdcard/...`` and want
-    ``ftp:///...``; they also decide bed leveling and flow calibration from
-    ``auto_bed_leveling`` / ``extrude_cali_flag`` and calibrate anyway when those
-    are missing, so those are sent as integers, with vibration calibration off.
+    ``model`` is the configured printer's row in ``printer_models``. Models
+    with ``sdcard_url`` (X1/P1/A1 per the table) keep the payload the P1
+    printers were tested with. Newer printers refuse ``file:///sdcard/...``
+    and want ``ftp:///...``; they also decide bed leveling and flow calibration
+    from ``auto_bed_leveling`` / ``extrude_cali_flag`` and calibrate anyway
+    when those are missing, so those are sent as integers, with vibration
+    calibration off.
+
+    The url normally follows the printer model. An explicit ``url`` overrides
+    it — that is how the storage-layout detection (``printer.print_url``)
+    corrects the table for firmware reality: the A1 keeps its files in the FTP
+    root and takes the url path literally (no ``%20`` decoding), so its url is
+    ``ftp:///<raw name>`` — verified live; see ``BambuPrinter.print_url``.
     """
-    # The directory is the one the FTPS upload writes to (PRINTER_MODEL_DIR).
     encoded_basename = quote(basename, safe="")
     newer_firmware = model is not None and not model.sdcard_url
-    url = (
-        f"ftp://{PRINTER_MODEL_DIR}{encoded_basename}"
-        if newer_firmware
-        else (f"file:///sdcard{PRINTER_MODEL_DIR}{encoded_basename}")
-    )
+    if url is None:
+        url = (
+            f"ftp://{PRINTER_MODEL_DIR}{encoded_basename}"
+            if newer_firmware
+            else (f"file:///sdcard{PRINTER_MODEL_DIR}{encoded_basename}")
+        )
     print_cmd = {
         "sequence_id": "0",
         "command": "project_file",

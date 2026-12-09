@@ -63,6 +63,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Fixed
 
+- **Uploads, listing and print-start on A1-generation firmware.** The A1 has
+  no `/model/` directory on its FTPS server at all — uploaded files live in
+  the FTP root and the print command must reference them as `ftp:///<name>`
+  (X1/P1 firmware keeps `/model/` and uses `file:///sdcard/model/<name>`).
+  `plate` hardcoded the X1/P1 paths, so on an A1 every FTPS operation failed
+  with a bare 550 and `plate upload` reported "Upload failed after 4
+  attempts." The storage layout is now detected at connect time with a
+  read-only `NLST /model/` probe — not by printer model — so unknown models
+  and future firmware reshuffles keep working; `plate doctor` reports the
+  detected layout, and `plate files` on a root-layout printer shows only
+  print-ready files (the FTP root also holds system directories and OTA
+  bundles). On the root layout the print url also carries the raw filename
+  without percent-encoding: the A1 resolves the url path literally (it never
+  decodes `%20`), so a file with a space in its name was accepted by the
+  printer but never started (print_error `0x0500C010`, file not found).
 - **`plate gcode "M104 S220 ; Set nozzle"` is no longer refused.** Words in a `;` comment
   are only checked for over-limit numbers glued to `S`, `R` or `B`; a comment such as
   `; S999` on a heater line is still refused.

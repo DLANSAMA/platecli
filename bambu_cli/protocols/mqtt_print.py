@@ -120,7 +120,6 @@ def execute_print_command(
         EXIT_NETWORK_ERROR,
         EXIT_PRINTER_ERROR,
         EXIT_TIMEOUT,
-        PRINTER_MODEL_DIR,
     )
     from bambu_cli.utils import record_error_detail
 
@@ -130,8 +129,9 @@ def execute_print_command(
         logger.info(f"🔍 Dry Run: Checking if {basename} exists on printer...")
         try:
             with printer.get_ftp_client(timeout=5) as ftp:
-                files = ftp.nlst(PRINTER_MODEL_DIR)
-                if basename in files or f"{PRINTER_MODEL_DIR}{basename}" in files:
+                model_dir = printer.storage_layout(ftp=ftp)
+                files = ftp.nlst(model_dir)
+                if basename in files or f"{model_dir}{basename}" in files:
                     logger.info(f"   ✅ File {basename} found on printer.")
                 else:
                     message = f"File {basename} was not found on printer. Upload it first."
