@@ -396,7 +396,7 @@ def test_job_dry_run_rejects_oversized_3mf_gcode_stream(tmp_path, capsys, monkey
     assert "350" not in payload["error"]
 
 
-# --- multiline chunk scanner edge cases and regression tests -----------------
+# --- chunk scanner edge cases and regression tests ----------------------------
 
 
 def test_consecutive_heater_lines_preserve_exact_line_numbers_and_peaks(tmp_path):
@@ -466,14 +466,13 @@ def test_non_ascii_bytes_in_code_are_refused_but_allowed_in_comment(tmp_path):
 
 
 def test_large_gcode_scan_avoids_per_line_eol_splitting_and_stays_fast(tmp_path):
-    import re
     import time
 
     from bambu_cli import gcode_limits
 
     assert not hasattr(gcode_limits, "_EOL")
     assert not hasattr(gcode_limits, "_lines")
-    assert gcode_limits._HEATER_LINE.flags & re.MULTILINE
+    assert hasattr(gcode_limits, "_HEATER_CODE")
 
     header = b"; HEADER\nM140 S60 ; bed\nM104 S220 ; nozzle\n"
     body = b"G1 X123.456 Y78.901 E0.12345 F3000\n" * 250_000
@@ -492,3 +491,94 @@ def test_large_gcode_scan_avoids_per_line_eol_splitting_and_stays_fast(tmp_path)
     peak_s = time.perf_counter() - t1
     assert peaks == {"bed": 60.0, "nozzle": 220.0}
     assert peak_s < 1.0
+
+
+# --- broadened pre-filter regression tests ------------------------------------
+
+
+_BYPASS_HEATER_LINES = [
+    pytest.param(b"(preheat) M104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="inline_comment"),
+    pytest.param(b"M+104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="plus_mcode"),
+    pytest.param(b"N 10 M104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="spaced_lineno"),
+    pytest.param(b"T0 M104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="tool_prefix"),
+    pytest.param(b"G28 M140 S200\n", {"bed": 200.0}, "above the 150 °C limit", id="preceding_g28"),
+    pytest.param(b"\x0bM104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="vertical_tab"),
+    pytest.param(b"\xef\xbb\xbfM104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="utf8_bom"),
+]
+
+
+@pytest.mark.parametrize(("raw_line", "expected_peaks", "expected_error"), _BYPASS_HEATER_LINES)
+def test_broadened_prefilter_catches_heater_lines_in_gcode_and_3mf(tmp_path, raw_line, expected_peaks, expected_error):
+    from bambu_cli.gcode_limits import peak_heater_targets
+
+    gcode_path = tmp_path / "bypass.gcode"
+    gcode_path.write_bytes(raw_line)
+    problem = file_heater_problem(gcode_path)
+    assert problem is not None and expected_error in problem
+    assert peak_heater_targets(gcode_path) == expected_peaks
+
+    three_mf = _three_mf(tmp_path / "bypass.gcode.3mf", {"Metadata/plate_1.gcode": raw_line})
+    problem_3mf = file_heater_problem(three_mf)
+    assert problem_3mf is not None and expected_error in problem_3mf
+    assert peak_heater_targets(three_mf) == expected_peaks
+
+
+@pytest.mark.parametrize(("raw_line", "_expected_peaks", "expected_error"), _BYPASS_HEATER_LINES)
+@pytest.mark.parametrize("member", ["bypass.gcode", "bypass.gcode.3mf"])
+def test_broadened_prefilter_catches_heater_lines_in_zip_member(
+    tmp_path, raw_line, _expected_peaks, expected_error, member
+):
+    from bambu_cli.gcode_limits import zip_member_heater_problem
+
+    inner = _three_mf(tmp_path / "inner.3mf", {"Metadata/plate_1.gcode": raw_line}).read_bytes()
+    archive = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(member, inner if member.endswith(".3mf") else raw_line)
+    with zipfile.ZipFile(archive) as zf:
+        info = zf.getinfo(member)
+    problem = zip_member_heater_problem(archive, info)
+    assert problem is not None and expected_error in problem
+
+
+@pytest.mark.parametrize(("raw_line", "_expected_peaks", "expected_error"), _BYPASS_HEATER_LINES)
+def test_broadened_prefilter_job_dry_run_refuses_bypass_lines(
+    tmp_path, capsys, raw_line, _expected_peaks, expected_error
+):
+    import json
+
+    from bambu_cli.cli import build_parser
+    from bambu_cli.context import RuntimeContext
+    from bambu_cli.job import JobSteps, _run_job
+
+    gcode_path = tmp_path / "bypass.gcode"
+    gcode_path.write_bytes(raw_line)
+    args = build_parser().parse_args(["job", str(gcode_path), "--dry-run", "--json"])
+    with pytest.raises(BambuError):
+        _run_job(RuntimeContext(), args, JobSteps())
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["failed_step"] == "validate"
+    assert expected_error in payload["error"]
+
+
+def test_inline_comment_and_bom_valid_and_unreadable_edge_cases(tmp_path):
+    from bambu_cli.gcode_limits import peak_heater_targets
+
+    valid_comment = tmp_path / "valid_comment.gcode"
+    valid_comment.write_bytes(b"(init) M104 S220\n")
+    assert file_heater_problem(valid_comment) is None
+    assert peak_heater_targets(valid_comment) == {"nozzle": 220.0}
+
+    unreadable_comment = tmp_path / "unreadable_comment.gcode"
+    unreadable_comment.write_bytes(b"(init) M104 S2e3\n")
+    problem = file_heater_problem(unreadable_comment)
+    assert problem is not None and "Unreadable nozzle temperature" in problem
+
+    valid_bom = tmp_path / "valid_bom.gcode"
+    valid_bom.write_bytes(b"\xef\xbb\xbfM104 S220\n")
+    assert file_heater_problem(valid_bom) is None
+    assert peak_heater_targets(valid_bom) == {"nozzle": 220.0}
+
+    semicolon_comment = tmp_path / "semicolon_comment.gcode"
+    semicolon_comment.write_bytes(b"; M104 S999\nG28 ; M140 S999\nM104 S220 ; Set nozzle B9999\n")
+    assert file_heater_problem(semicolon_comment) is None
+    assert peak_heater_targets(semicolon_comment) == {"nozzle": 220.0}

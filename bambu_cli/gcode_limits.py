@@ -55,12 +55,9 @@ _HEATERS = {
     141: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
     191: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
 }
-# A file line whose command is a heater command (after an optional line number).
-# Firmware runs the first word of a line, so only those lines can set a heater.
-_HEATER_LINE = re.compile(
-    rb"^[ \t]*(?:[Nn][0-9]+[ \t]*)?[Mm][ \t]*0*1(?:04|09|40|41|90|91)(?![0-9])[^\n;]*",
-    re.MULTILINE,
-)
+# Any heater M-code before a ';' comment (including signed M+104, leading comments,
+# spaced line numbers, or preceding words like T0 / G28).
+_HEATER_CODE = re.compile(rb"[Mm][ \t]*\+?0*1(?:04|09|40|41|90|91)(?![0-9])")
 # The number a comment word starts with ("S999", "S999x"); signs and exponents do not count.
 _LEADING_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
 
@@ -145,16 +142,32 @@ def _scan_lines(data, line_base):
         return line_base + data.count(b"\n")
     line = line_base + 1
     prev = 0
-    for match in _HEATER_LINE.finditer(data):
+    pos = 0
+    length = len(data)
+    while pos < length:
+        match = _HEATER_CODE.search(data, pos)
+        if match is None:
+            break
         start = match.start()
-        line += data.count(b"\n", prev, start)
-        prev = start
-        yield line, match.group(0).decode("utf-8", errors="replace").strip()
+        line_start = data.rfind(b"\n", 0, start) + 1
+        line_end = data.find(b"\n", match.end())
+        if line_end == -1:
+            line_end = length
+        pos = line_end + 1
+        if data.find(b";", line_start, start) != -1:
+            continue
+        line += data.count(b"\n", prev, line_start)
+        prev = line_start
+        semi = data.find(b";", match.end(), line_end)
+        code_bytes = data[line_start : semi if semi != -1 else line_end]
+        if line == 1 and code_bytes.startswith(b"\xef\xbb\xbf"):
+            code_bytes = code_bytes[3:]
+        yield line, code_bytes.decode("utf-8", errors="replace").strip()
     return (line - 1) + data.count(b"\n", prev)
 
 
 def _heater_codes(fh, *, max_bytes=None, member=""):
-    """``(line number, code)`` for every heater-command line: the part before ``;``.
+    """``(line number, code)`` for every line containing a heater M-code before ``;``.
 
     Comments in a sliced file are prose ("; set nozzle temperature"), not
     parameters; only the code before ";" reaches the firmware.

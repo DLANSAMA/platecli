@@ -473,3 +473,156 @@ def test_on_publish_ignored_when_no_command_issued():
         assert session._publish_ok is False
     finally:
         printer.release_mqtt()
+
+
+def test_close_cancels_inflight_get_status_without_waiting_for_retries():
+    import threading
+    import time
+
+    pushall_sent = threading.Event()
+    sleeps: list[float] = []
+
+    class SilentClient(FakeBrokerClient):
+        def __init__(self):
+            super().__init__(status_replies=[None, None, None])
+
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            pushall_sent.set()
+            return MagicMock(rc=0)
+
+    client = SilentClient()
+    printer = _printer()
+    session = MqttSession(printer, client_factory=lambda _p: client, sleep=sleeps.append)
+    printer._mqtt_session = session
+
+    result_holder: list[object] = []
+    worker_elapsed: list[float] = []
+
+    def run_status():
+        t0 = time.perf_counter()
+        result_holder.append(session.get_status(timeout=5.0, retries=2))
+        worker_elapsed.append(time.perf_counter() - t0)
+
+    t = threading.Thread(target=run_status)
+    t.start()
+    assert pushall_sent.wait(timeout=1.0)
+
+    close_t0 = time.perf_counter()
+    session.close()
+    close_dt = time.perf_counter() - close_t0
+
+    t.join(timeout=1.0)
+    assert not t.is_alive()
+    assert close_dt < 0.2
+    assert worker_elapsed[0] < 0.2
+    assert result_holder == [None]
+    assert sleeps == []
+    assert client.disconnects == 1
+
+
+def test_close_does_not_raise_incomplete_when_partial_status_received():
+    import threading
+    import time
+
+    partial_delivered = threading.Event()
+
+    class PartialThenSilentClient(FakeBrokerClient):
+        def __init__(self):
+            super().__init__(status_replies=[None])
+
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            self._deliver({"print": {"wifi_signal": "-40dBm"}})
+            partial_delivered.set()
+            return MagicMock(rc=0)
+
+    printer = _printer()
+    session = MqttSession(printer, client_factory=lambda _p: PartialThenSilentClient())
+    printer._mqtt_session = session
+
+    result_holder: list[object] = []
+
+    def run_status():
+        result_holder.append(session.get_status(timeout=5.0, retries=2))
+
+    t = threading.Thread(target=run_status)
+    t.start()
+    assert partial_delivered.wait(timeout=1.0)
+    t0 = time.perf_counter()
+    session.close()
+    t.join(timeout=1.0)
+    assert not t.is_alive()
+    assert time.perf_counter() - t0 < 0.2
+    assert result_holder == [None]
+
+
+def test_close_preserves_command_unconfirmed_when_command_already_issued():
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from bambu_cli.errors import CommandUnconfirmed
+
+    published = threading.Event()
+
+    class SilentCommandClient(FakeBrokerClient):
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            published.set()
+            return SimpleNamespace(rc=0, mid=42)
+
+    printer = _printer()
+    session = MqttSession(printer, client_factory=lambda _p: SilentCommandClient())
+    printer._mqtt_session = session
+
+    errors: list[BaseException] = []
+
+    def run_cmd():
+        try:
+            session.send_command('{"print":{"command":"pause"}}', timeout=5.0, retries=2)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t = threading.Thread(target=run_cmd)
+    t.start()
+    assert published.wait(timeout=1.0)
+    t0 = time.perf_counter()
+    session.close()
+    t.join(timeout=1.0)
+    assert not t.is_alive()
+    assert time.perf_counter() - t0 < 0.2
+    assert len(errors) == 1
+    assert isinstance(errors[0], CommandUnconfirmed)
+
+
+def test_close_cancels_inflight_get_version():
+    import threading
+    import time
+
+    published = threading.Event()
+
+    class SilentVersionClient(FakeBrokerClient):
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            published.set()
+            return MagicMock(rc=0)
+
+    printer = _printer()
+    session = MqttSession(printer, client_factory=lambda _p: SilentVersionClient())
+    printer._mqtt_session = session
+
+    result_holder: list[object] = []
+
+    def run_ver():
+        result_holder.append(session.get_version(timeout=5.0, retries=2))
+
+    t = threading.Thread(target=run_ver)
+    t.start()
+    assert published.wait(timeout=1.0)
+    t0 = time.perf_counter()
+    session.close()
+    t.join(timeout=1.0)
+    assert not t.is_alive()
+    assert time.perf_counter() - t0 < 0.2
+    assert result_holder == [None]
