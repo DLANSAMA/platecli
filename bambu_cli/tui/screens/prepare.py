@@ -104,11 +104,11 @@ class PreflightErrorScreen(Screen):
     def action_back(self) -> None:
         self.app.pop_screen()
 
-    def action_quit(self) -> None:
+    async def action_quit(self) -> None:
         # Route through the app so the in-flight-job guard applies here too
         # (unreachable with a job running today, but there is exactly one quit
         # policy and every path goes through it).
-        self.app.action_quit()
+        await self.app.action_quit()
 
 
 class PrepareScreen(Screen):
