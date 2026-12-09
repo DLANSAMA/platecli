@@ -172,6 +172,50 @@ class WizardState:
     orientation_summary: dict | None = None
 
 
+def normalize_source_text(raw: str) -> str:
+    """Normalize a raw source string the same way ``validate_source`` does."""
+    from bambu_cli.download import _normalize_url_input
+
+    value = (raw or "").strip()
+    return _normalize_url_input(value) if value else ""
+
+
+def state_matches_prepare_inputs(
+    state: WizardState,
+    *,
+    source: str,
+    material: str,
+    quality: str,
+    supports: bool,
+    overrides: SliceOverrides | None = None,
+    orientation: Any = None,
+) -> bool:
+    """Return True when ``state`` was prepared for the given live form inputs.
+
+    Pre-sliced files (``state.sliced`` is False) ignore material, quality,
+    supports, slice overrides, and orientation — only the source must match.
+    """
+    from bambu_cli.constants import DEFAULT_ORIENT_MODE
+
+    if normalize_source_text(source) != (getattr(state, "source", None) or "").strip():
+        return False
+    if not getattr(state, "sliced", False):
+        return True
+    if material != state.material or quality != state.quality or bool(supports) != bool(state.supports):
+        return False
+    live_overrides = overrides if overrides is not None else SliceOverrides()
+    prepared_overrides = getattr(state, "overrides", None) or SliceOverrides()
+    if live_overrides != prepared_overrides:
+        return False
+
+    def _pose_key(req: Any) -> tuple[Any, ...]:
+        if req is None:
+            return (DEFAULT_ORIENT_MODE, None, ())
+        return (req.mode, req.face, tuple(req.rotations))
+
+    return _pose_key(orientation) == _pose_key(getattr(state, "orientation", None))
+
+
 # ---------------------------------------------------------------------------
 # Injectable pipeline collaborators
 # ---------------------------------------------------------------------------
