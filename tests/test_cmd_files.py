@@ -7,6 +7,8 @@ class TestBambuCmdFiles(unittest.TestCase):
     def _printer_with_ftp(self, mock_get_printer, mock_get_ftp):
         printer = _test_printer()
         printer.get_ftp_client = mock_get_ftp
+        # Layout probe already answered (no FTP round-trip in these tests).
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
         return printer
 
@@ -131,6 +133,7 @@ class TestBambuCmdDelete(unittest.TestCase):
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer = _test_printer()
         printer.get_ftp_client = mock_get_ftp
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
 
         cmd_delete(args)
@@ -155,6 +158,7 @@ class TestBambuCmdDelete(unittest.TestCase):
         mock_ftp.delete.side_effect = OSError("Delete Error")
         printer = _test_printer()
         printer.get_ftp_client = mock_get_ftp
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
         mock_exit.side_effect = SystemExit(2)
 

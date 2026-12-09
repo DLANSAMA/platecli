@@ -241,6 +241,66 @@ def test_triangle_budget(tmp_path, monkeypatch):
         load_3mf(p)
 
 
+@pytest.mark.security
+def test_flatten_dag_triangle_budget_refused(tmp_path, monkeypatch):
+    # Tiny 12-triangle leaf expanded via an acyclic 4-way component DAG:
+    # 12 * 4^3 = 768 flattened triangles, well above the capped budget of 100.
+    objs: dict = {"1": box()}
+    for obj_id in range(2, 5):
+        objs[str(obj_id)] = [(str(obj_id - 1), None, None) for _ in range(4)]
+    p = write_3mf(tmp_path / "dag.3mf", objs, [("4", None)])
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 100)
+    with pytest.raises(threemf.MeshError, match="more than 100 triangles"):
+        load_3mf(p)
+
+
+@pytest.mark.security
+def test_flatten_multi_item_shared_triangle_budget_refused(tmp_path, monkeypatch):
+    # Each <item> is 12 triangles (under the cap of 20), but two items total 24 > 20.
+    p = write_3mf(tmp_path / "multi.3mf", {"1": box()}, [("1", None), ("1", SHIFT)])
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 20)
+    with pytest.raises(threemf.MeshError, match="more than 20 triangles"):
+        load_3mf(p)
+
+
+@pytest.mark.security
+def test_flatten_vertex_budget_refused(tmp_path, monkeypatch):
+    # 1 triangle with 10 vertices: 2 items = 2 triangles (under cap 5) but 20 vertices > 5 * 3 = 15.
+    verts = "".join(f'<vertex x="{i}" y="0" z="0"/>' for i in range(10))
+    xml = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        f'<object id="1"><mesh><vertices>{verts}</vertices>'
+        '<triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>'
+        '</resources><build><item objectid="1"/><item objectid="1"/></build></model>'
+    )
+    p = write_3mf(tmp_path / "verts.3mf", {}, [], xml=xml)
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 5)
+    with pytest.raises(threemf.MeshError, match="more than 15 vertices"):
+        load_3mf(p)
+
+
+@pytest.mark.security
+def test_flatten_empty_leaf_dag_visit_budget_refused(tmp_path, monkeypatch):
+    # Empty leaf (0 triangles) referenced by a branching DAG hits the visit cap
+    # without ever touching the triangle or vertex counters.
+    objs: dict = {"1": []}
+    for obj_id in range(2, 6):
+        objs[str(obj_id)] = [(str(obj_id - 1), None, None) for _ in range(4)]
+    p = write_3mf(tmp_path / "empty_dag.3mf", objs, [("5", None)])
+    monkeypatch.setattr(threemf, "_MAX_COMPONENT_VISITS", 50)
+    with pytest.raises(threemf.MeshError, match="exceeds 50 component visits"):
+        load_3mf(p)
+
+
+def test_flatten_valid_shared_dag_within_budget(tmp_path, monkeypatch):
+    # 12-triangle box referenced twice via a shared component = 24 triangles (exact budget).
+    objs: dict = {"1": box(), "2": [("1", None, None), ("1", SHIFT, None)]}
+    p = write_3mf(tmp_path / "ok_dag.3mf", objs, [("2", None)])
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 24)
+    t = load_3mf(p)
+    assert t.mesh.triangle_count == 24
+
+
 def test_two_items_merge(tmp_path):
     p = write_3mf(tmp_path / "two.3mf", {"1": box(1, 1, 1)}, [("1", None), ("1", "1 0 0 0 1 0 0 0 1 5 0 0")])
     t = load_3mf(p)
@@ -338,3 +398,146 @@ def test_rewrite_refuses_oversized_other_member(tmp_path, monkeypatch):
         rewrite_item_transforms(
             src, str(tmp_path / "d.3mf"), "3D/3dmodel.model", {0: (rotation_about("z", 0), (0.0, 0.0, 0.0))}
         )
+
+
+@pytest.mark.security
+def test_spoofed_rels_header_fails_cleanly_with_mesh_error_and_orient_load_step(tmp_path):
+    import argparse
+    import struct
+
+    from bambu_cli import utils
+    from bambu_cli.commands.orient import cmd_orient
+    from bambu_cli.errors import BambuError
+
+    p = tmp_path / "spoof_rels.3mf"
+    rels_body = b"<!-- " + (b"A" * (2 * 1024 * 1024)) + b" -->"
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("_rels/.rels", rels_body)
+        zf.writestr("3D/3dmodel.model", model_xml({"1": box()}, [("1", None)]))
+    raw = bytearray(p.read_bytes())
+    lfh = raw.index(b"PK\x03\x04")
+    struct.pack_into("<I", raw, lfh + 22, 10)
+    cdh = raw.index(b"PK\x01\x02")
+    struct.pack_into("<I", raw, cdh + 24, 10)
+    p.write_bytes(bytes(raw))
+
+    assert not is_unsliced_3mf(str(p))
+    with pytest.raises(threemf.MeshError):
+        load_3mf(str(p))
+
+    utils._JSON_EMITTED = False
+    utils._LAST_ERROR_PAYLOAD = None
+    args = argparse.Namespace(file=str(p), json=True, orient=None, face=None, rotate=None, output=None)
+    with pytest.raises(BambuError) as excinfo:
+        cmd_orient(args)
+    failed_step = excinfo.value.failed_step or (utils._LAST_ERROR_PAYLOAD or {}).get("failed_step")
+    assert failed_step == "load"
+
+
+@pytest.mark.security
+def test_streaming_bounds_enforce_actual_bytes_when_header_is_small(tmp_path, monkeypatch):
+    import io
+
+    p = tmp_path / "rels_big.3mf"
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("_rels/.rels", "<Relationships/>")
+        zf.writestr("3D/3dmodel.model", model_xml({"1": box()}, [("1", None)]))
+
+    p2 = tmp_path / "model_big.3mf"
+    with zipfile.ZipFile(p2, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("3D/3dmodel.model", "<model/>")
+
+    rels_stream = ("<!-- " + ("A" * 2048) + " -->").encode()
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda self, info, *a, **kw: io.BytesIO(rels_stream))
+    monkeypatch.setattr(threemf, "_MAX_RELS_BYTES", 512)
+    with pytest.raises(threemf.MeshError, match="larger than"):
+        load_3mf(str(p))
+
+    # Also verify streaming cap on a .model part parsed via chunked expat loop.
+    big_model = model_xml({"1": box()}, [("1", None)]).encode()
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda self, info, *a, **kw: io.BytesIO(big_model))
+    monkeypatch.setattr(threemf, "MAX_MODEL_FILE_BYTES", 100)
+    with pytest.raises(threemf.MeshError, match="larger than"):
+        load_3mf(str(p2))
+
+
+@pytest.mark.security
+def test_cumulative_archive_cap_in_load_3mf_and_rewrite(tmp_path, monkeypatch):
+    root_xml = model_xml({"2": [("1", None, "/3D/Objects/o.model")]}, [("2", None)])
+    part_xml = model_xml({"1": box(4, 4, 4)}, [])
+    p = tmp_path / "multi.3mf"
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("3D/3dmodel.model", root_xml)
+        zf.writestr("3D/Objects/o.model", part_xml)
+        zf.writestr("Extra/blob.bin", b"X" * 1500)
+
+    # Larger than either individual .model part, smaller than their combined size.
+    max_single = max(len(root_xml), len(part_xml))
+    monkeypatch.setattr(threemf, "MAX_3MF_ARCHIVE_BYTES", max_single + 50)
+    with pytest.raises(threemf.MeshError, match="total decompressed size limit"):
+        load_3mf(str(p))
+
+    with pytest.raises(threemf.MeshError, match="total decompressed size limit"):
+        rewrite_item_transforms(
+            str(p),
+            str(tmp_path / "out.3mf"),
+            "3D/3dmodel.model",
+            {0: (rotation_about("z", 0), (0.0, 0.0, 0.0))},
+        )
+
+
+@pytest.mark.security
+def test_corrupt_deflate_in_load_3mf_and_rewrite_raises_mesh_error(tmp_path):
+    # Corrupt deflate stream inside 3D/3dmodel.model -> MeshError in load_3mf
+    p = tmp_path / "corrupt_model.3mf"
+    xml = model_xml({"1": box()}, [("1", None)]) + ("<!-- " + "X" * 4000 + " -->")
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("3D/3dmodel.model", xml)
+    data = bytearray(p.read_bytes())
+    start = data.index(b"3D/3dmodel.model") + len(b"3D/3dmodel.model")
+    for i in range(start + 10, start + 50):
+        data[i] ^= 0xFF
+    p.write_bytes(bytes(data))
+    with pytest.raises(threemf.MeshError, match="Could not read 3D/3dmodel.model"):
+        load_3mf(str(p))
+
+    # Corrupt deflate stream inside an extra member -> MeshError in rewrite_item_transforms
+    p2 = tmp_path / "corrupt_extra.3mf"
+    incompressible = bytes((i * 73 + 19) % 256 for i in range(1000))
+    with zipfile.ZipFile(p2, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("3D/3dmodel.model", model_xml({"1": box()}, [("1", None)]))
+        zf.writestr("Extra/blob.bin", incompressible)
+    data2 = bytearray(p2.read_bytes())
+    start2 = data2.index(b"Extra/blob.bin") + len(b"Extra/blob.bin")
+    for i in range(start2 + 10, start2 + 50):
+        data2[i] ^= 0xFF
+    p2.write_bytes(bytes(data2))
+    with pytest.raises(threemf.MeshError, match="Could not read Extra/blob.bin"):
+        rewrite_item_transforms(
+            str(p2),
+            str(tmp_path / "out.3mf"),
+            "3D/3dmodel.model",
+            {0: (rotation_about("z", 0), (0.0, 0.0, 0.0))},
+        )
+
+    # Non-zip source -> MeshError in rewrite_item_transforms
+    notzip = tmp_path / "notzip.3mf"
+    notzip.write_bytes(b"not a zip")
+    with pytest.raises(threemf.MeshError, match="Not a readable 3MF"):
+        rewrite_item_transforms(
+            str(notzip),
+            str(tmp_path / "out2.3mf"),
+            "3D/3dmodel.model",
+            {0: (rotation_about("z", 0), (0.0, 0.0, 0.0))},
+        )
+
+
+def test_rewrite_preserves_directory_entries(tmp_path):
+    p = tmp_path / "with_dir.3mf"
+    with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("Metadata/", b"")
+        zf.writestr("3D/3dmodel.model", model_xml({"1": box()}, [("1", None)]))
+    dst = str(tmp_path / "out_dir.3mf")
+    rewrite_item_transforms(str(p), dst, "3D/3dmodel.model", {0: (rotation_about("z", 0), (1.0, 2.0, 3.0))})
+    with zipfile.ZipFile(dst) as zf:
+        assert "Metadata/" in zf.namelist()
