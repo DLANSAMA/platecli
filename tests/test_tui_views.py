@@ -572,3 +572,93 @@ async def test_help_fits_80x24_without_scrolling():
         assert body.max_scroll_y == 0
         assert "Keys" == str(body.border_title)
         assert not app.screen.query("#help-title")  # the title is the border's alone
+
+
+# --- WCAG 2.2 theme contrast & focus geometry ---------------------------------
+
+
+def _wcag_contrast_ratio(hex_a: str, hex_b: str) -> float:
+    """Compute the WCAG 2.2 contrast ratio between two #RRGGBB colours."""
+
+    def _luminance(hex_color: str) -> float:
+        value = hex_color.lstrip("#")
+        channels = [int(value[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+        linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    lum_a = _luminance(hex_a)
+    lum_b = _luminance(hex_b)
+    lighter, darker = (lum_a, lum_b) if lum_a >= lum_b else (lum_b, lum_a)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+@pytest.mark.parametrize("theme_name", ["platecli", "platecli-light"])
+async def test_theme_tokens_meet_wcag_aa_contrast(monkeypatch, theme_name):
+    """Non-text UI tokens >= 3.0:1 and focused text >= 4.5:1 in both themes."""
+    monkeypatch.setenv("TEXTUAL_THEME", theme_name)
+    app = _app([_snap()])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.theme == theme_name
+        css_vars = app.get_css_variables()
+
+        for key in ("ui-track", "focus-bg", "focus-fg", "background", "surface", "primary", "warning", "success", "error"):
+            assert key in css_vars, f"missing CSS variable {key!r} in {theme_name}"
+
+        bg = css_vars["background"]
+        surface = css_vars["surface"]
+        ui_track = css_vars["ui-track"]
+        focus_bg = css_vars["focus-bg"]
+        focus_fg = css_vars["focus-fg"]
+
+        # SC 1.4.11 Non-text Contrast (>= 3.0:1)
+        assert _wcag_contrast_ratio(ui_track, bg) >= 3.0
+        assert _wcag_contrast_ratio(ui_track, surface) >= 3.0
+        assert _wcag_contrast_ratio(focus_bg, bg) >= 3.0
+        for status_token in ("primary", "warning", "success", "error"):
+            assert _wcag_contrast_ratio(css_vars[status_token], bg) >= 3.0, (
+                f"{theme_name}: {status_token} ({css_vars[status_token]}) vs background ({bg}) < 3.0:1"
+            )
+
+        # SC 1.4.3 Contrast Minimum (>= 4.5:1) for focused form text
+        assert _wcag_contrast_ratio(focus_fg, focus_bg) >= 4.5
+
+
+@pytest.mark.parametrize("theme_name", ["platecli", "platecli-light"])
+async def test_settings_input_focus_keeps_one_row_and_no_horizontal_shift(monkeypatch, theme_name):
+    """Focusing .settings-input adds the left bar without shifting text or growing height."""
+    from textual.widgets import Input, Select
+    from textual.widgets._select import SelectCurrent
+
+    from bambu_cli.interactive.core import SliceOverrides
+    from bambu_cli.tui.screens.settings import SettingsScreen
+
+    monkeypatch.setenv("TEXTUAL_THEME", theme_name)
+    app = _app([_snap()])
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await app.push_screen(SettingsScreen(SliceOverrides()))
+        await pilot.pause()
+
+        inp = app.screen.query(Input).first()
+        sel = app.screen.query(Select).first()
+        sel_cur = sel.query_one(SelectCurrent)
+
+        unfocused_inp_content = inp.content_region
+        unfocused_sel_cur_content = sel_cur.content_region
+
+        inp.focus()
+        await pilot.pause()
+        assert inp.region.height == 1
+        assert inp.styles.border_left[0] == "thick"
+        assert inp.content_region.x == unfocused_inp_content.x
+        assert inp.content_region.width == unfocused_inp_content.width
+
+        sel.focus()
+        await pilot.pause()
+        assert sel.region.height == 1
+        assert sel_cur.region.height == 1
+        assert sel.styles.border_left[0] == "thick"
+        assert sel_cur.content_region.x == unfocused_sel_cur_content.x
+        assert sel_cur.content_region.width == unfocused_sel_cur_content.width
+
