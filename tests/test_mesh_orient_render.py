@@ -368,6 +368,105 @@ def test_rank_is_computed_once_per_analyzer(monkeypatch):
     assert analyzer.rank(2) == first[:2]
 
 
+def test_rank_growing_limit_materializes_newly_exposed_poses(monkeypatch):
+    m = flared_on_stem()
+    expected = Analyzer(m).rank(6)
+    analyzer = Analyzer(m)
+    small = analyzer.rank(2)
+    assert small == expected[:2]
+    monkeypatch.setattr(analyzer, "candidate_rotations", lambda: pytest.fail("ranked twice"))
+    grown = analyzer.rank(6)
+    assert grown == expected
+    assert all(all(dim > 0.0 for dim in p.size) for p in grown)
+
+
+def test_cold_plan_and_warm_tui_edits_avoid_redundant_projections(monkeypatch):
+    from bambu_cli.tui.orient_model import LoadedPoseModel, PoseEditor
+
+    m = flared_on_stem()
+    proj_calls = 0
+    readonly_calls = 0
+    pose_calls = 0
+
+    orig_proj = Mesh.projection
+    orig_readonly = Mesh._project_readonly
+    orig_pose = Analyzer.pose
+
+    def counted_proj(self, d):
+        nonlocal proj_calls
+        proj_calls += 1
+        return orig_proj(self, d)
+
+    def counted_readonly(self, d):
+        nonlocal readonly_calls
+        readonly_calls += 1
+        return orig_readonly(self, d)
+
+    def counted_pose(self, r):
+        nonlocal pose_calls
+        pose_calls += 1
+        return orig_pose(self, r)
+
+    monkeypatch.setattr(Mesh, "projection", counted_proj)
+    monkeypatch.setattr(Mesh, "_project_readonly", counted_readonly)
+    monkeypatch.setattr(Analyzer, "pose", counted_pose)
+
+    # Cold plan_orientation
+    analyzer = Analyzer(m)
+    plan = plan_orientation(m, OrientRequest(mode="auto"), analyzer)
+    assert proj_calls == 0
+    assert pose_calls <= 2
+    assert readonly_calls <= len(analyzer.candidate_rotations()) + 2 * len(plan.faces)
+
+    # Warm TUI edits via PoseEditor
+    loaded = LoadedPoseModel(
+        name="part.stl",
+        model=LoadedModel(path="part.stl", kind="stl", mesh=m, project=None),
+        analyzer=analyzer,
+    )
+    editor = PoseEditor(loaded, OrientRequest(mode="auto"))
+
+    proj_calls = readonly_calls = pose_calls = 0
+    editor.next_face()
+    editor.auto()
+    editor.reset()
+    assert proj_calls == 0
+    assert readonly_calls == 0
+
+    # A brand-new non-axis-aligned turn computes once, then revisiting hits cache
+    proj_calls = readonly_calls = pose_calls = 0
+    editor.turn("z", 35.0)
+    assert proj_calls == 0
+    assert readonly_calls <= 3
+    assert pose_calls <= 2
+
+    proj_calls = readonly_calls = pose_calls = 0
+    editor.reset()
+    editor.turn("z", 35.0)
+    assert proj_calls == 0
+    assert readonly_calls == 0
+
+
+def test_analyzer_placement_matches_standalone_for_cached_and_uncached(monkeypatch):
+    m = flared_on_stem()
+    analyzer = Analyzer(m)
+    plan = plan_orientation(m, OrientRequest(mode="auto"), analyzer)
+    assert plan.translation == pytest.approx(placement(m, plan.rotation))
+
+    # Cached placement does zero projections
+    monkeypatch.setattr(
+        Mesh,
+        "_project_readonly",
+        lambda self, d: pytest.fail("cached placement should not project"),
+    )
+    assert analyzer.placement(plan.rotation) == pytest.approx(plan.translation)
+
+    # Uncached rotation still matches standalone placement
+    monkeypatch.undo()
+    extra = rotation_about("y", 37.0)
+    assert analyzer.placement(extra) == pytest.approx(placement(m, extra))
+
+
 def test_render_without_grid_draws_a_plain_bed():
     from bambu_cli.mesh.render import BED_GRID
 

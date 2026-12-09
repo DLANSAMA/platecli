@@ -136,6 +136,58 @@ def _inside(hull: list[tuple[float, float]], p: tuple[float, float], margin: flo
     return all(_cross2(hull[i], hull[(i + 1) % len(hull)], p) >= -margin for i in range(len(hull)))
 
 
+def _axis_extents(mesh: Mesh, d: Vec3) -> tuple[float, float] | None:
+    """Return ``(min, max)`` along ``d`` from cached bounds when ``d`` is a unit axis."""
+    a, b, c = d
+    if b == 0.0 and c == 0.0:
+        if a == 1.0:
+            lo, hi = mesh.bounds()
+            return lo[0], hi[0]
+        if a == -1.0:
+            lo, hi = mesh.bounds()
+            return -hi[0], -lo[0]
+    elif a == 0.0 and c == 0.0:
+        if b == 1.0:
+            lo, hi = mesh.bounds()
+            return lo[1], hi[1]
+        if b == -1.0:
+            lo, hi = mesh.bounds()
+            return -hi[1], -lo[1]
+    elif a == 0.0 and b == 0.0:
+        if c == 1.0:
+            lo, hi = mesh.bounds()
+            return lo[2], hi[2]
+        if c == -1.0:
+            lo, hi = mesh.bounds()
+            return -hi[2], -lo[2]
+    return None
+
+
+def _projection_extents(mesh: Mesh, d: Vec3) -> tuple[float, float]:
+    """Return ``(min, max)`` vertex coordinate along ``d``."""
+    extents = _axis_extents(mesh, d)
+    if extents is not None:
+        return extents
+    p = mesh._project_readonly(d)
+    return min(p), max(p)
+
+
+@dataclass(frozen=True)
+class _ScoredPose:
+    """A scored candidate before its full X/Y bounding box is materialized."""
+
+    rotation: Matrix
+    height: float
+    contact_area: float
+    overhang_area: float
+    stable: bool
+    score: float
+    zmin: float
+
+
+_PoseBounds = tuple[float, float, float, float, float]
+
+
 class Analyzer:
     """Scores poses of one mesh; the per-mesh work (normals, bins) is done once."""
 
@@ -145,15 +197,24 @@ class Analyzer:
         self.bins = _bin_normals(mesh)
         lo, hi = mesh.bounds()
         self.diag = max(math.dist(lo, hi), 1e-6)
-        self._ranked: list[Pose] | None = None
+        self._ranked: list[_ScoredPose] | None = None
+        self._scored_cache: dict[Matrix, _ScoredPose] = {}
+        self._pose_cache: dict[Matrix, tuple[Pose, _PoseBounds]] = {}
 
-    def pose(self, rotation: Matrix) -> Pose:
-        rotation = clean_matrix(rotation)
+    def _score(self, rotation: Matrix) -> _ScoredPose:
+        cached = self._scored_cache.get(rotation)
+        if cached is not None:
+            return cached
         mesh, facets, bins = self.mesh, self.facets, self.bins
         up = rotation[2]
-        z = mesh.projection(up)
-        zmin = min(z)
-        height = max(z) - zmin
+        z = mesh._project_readonly(up)
+        z_extents = _axis_extents(mesh, up)
+        if z_extents is not None:
+            zmin, zmax = z_extents
+        else:
+            zmin = min(z)
+            zmax = max(z)
+        height = zmax - zmin
         ux, uy, uz = up
 
         overhang_total = 0.0
@@ -183,13 +244,20 @@ class Analyzer:
                     contact_vertices.update((i, j, k))
         overhang = max(0.0, overhang_total - contact_raw)
 
-        px = mesh.projection(rotation[0])
-        py = mesh.projection(rotation[1])
-        size = (max(px) - min(px), max(py) - min(py), height)
-
         stable = False
         if contact >= MIN_CONTACT_MM2:
-            hull = _hull([(px[i], py[i]) for i in contact_vertices])
+            r00, r01, r02 = rotation[0]
+            r10, r11, r12 = rotation[1]
+            xs, ys, zs = mesh.xs, mesh.ys, mesh.zs
+            hull = _hull(
+                [
+                    (
+                        r00 * xs[i] + r01 * ys[i] + r02 * zs[i],
+                        r10 * xs[i] + r11 * ys[i] + r12 * zs[i],
+                    )
+                    for i in contact_vertices
+                ]
+            )
             com = apply(rotation, facets.centroid)
             stable = _inside(hull, (com[0], com[1]), margin=1e-6 * self.diag * self.diag)
 
@@ -201,7 +269,57 @@ class Analyzer:
             + (0.0 if stable else _UNSTABLE_PENALTY)
             - (_FILE_POSE_BONUS if is_identity(rotation) else 0.0)
         )
-        return Pose(rotation, height, contact, overhang, stable, score, size)
+        scored = _ScoredPose(rotation, height, contact, overhang, stable, score, zmin)
+        self._scored_cache[rotation] = scored
+        return scored
+
+    def _materialize(self, scored: _ScoredPose) -> Pose:
+        cached = self._pose_cache.get(scored.rotation)
+        if cached is not None:
+            return cached[0]
+        rotation = scored.rotation
+        if rotation == IDENTITY:
+            lo, hi = self.mesh.bounds()
+            xmin, ymin, zmin = lo
+            xmax, ymax = hi[0], hi[1]
+        else:
+            xmin, xmax = _projection_extents(self.mesh, rotation[0])
+            ymin, ymax = _projection_extents(self.mesh, rotation[1])
+            zmin = scored.zmin
+        size = (xmax - xmin, ymax - ymin, scored.height)
+        pose = Pose(
+            rotation,
+            scored.height,
+            scored.contact_area,
+            scored.overhang_area,
+            scored.stable,
+            scored.score,
+            size,
+        )
+        self._pose_cache[rotation] = (pose, (xmin, xmax, ymin, ymax, zmin))
+        return pose
+
+    def pose(self, rotation: Matrix) -> Pose:
+        rotation = clean_matrix(rotation)
+        cached = self._pose_cache.get(rotation)
+        if cached is not None:
+            return cached[0]
+        return self._materialize(self._score(rotation))
+
+    def placement(self, rotation: Matrix) -> Vec3:
+        """Translation from cached projection bounds when available, avoiding re-projection."""
+        key = clean_matrix(rotation)
+        cached = self._pose_cache.get(key)
+        if cached is None:
+            return placement(self.mesh, key)
+        lo, hi = self.mesh.bounds()
+        cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
+        xmin, xmax, ymin, ymax, zmin = cached[1]
+        return (
+            cx - (xmin + xmax) / 2.0,
+            cy - (ymin + ymax) / 2.0,
+            -zmin,
+        )
 
     def candidate_rotations(self) -> list[Matrix]:
         bins = self.bins
@@ -227,10 +345,10 @@ class Analyzer:
         every key press, and the ranking is the expensive part.
         """
         if self._ranked is None:
-            poses = [self.pose(r) for r in self.candidate_rotations()]
-            poses.sort(key=lambda p: p.score)
-            self._ranked = poses
-        return self._ranked[:limit]
+            scored = [self._score(clean_matrix(r)) for r in self.candidate_rotations()]
+            scored.sort(key=lambda p: p.score)
+            self._ranked = scored
+        return [self._materialize(p) for p in self._ranked[:limit]]
 
 
 MAX_ROTATION_DEGREES = 3600.0
@@ -335,13 +453,13 @@ def placement(mesh: Mesh, rotation: Matrix) -> Vec3:
     """Translation that puts the rotated model on the bed (z-min 0) where it was in X/Y."""
     lo, hi = mesh.bounds()
     cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
-    px = mesh.projection(rotation[0])
-    py = mesh.projection(rotation[1])
-    pz = mesh.projection(rotation[2])
+    xmin, xmax = _projection_extents(mesh, rotation[0])
+    ymin, ymax = _projection_extents(mesh, rotation[1])
+    zmin, _ = _projection_extents(mesh, rotation[2])
     return (
-        cx - (min(px) + max(px)) / 2.0,
-        cy - (min(py) + max(py)) / 2.0,
-        -min(pz),
+        cx - (xmin + xmax) / 2.0,
+        cy - (ymin + ymax) / 2.0,
+        -zmin,
     )
 
 
@@ -385,7 +503,7 @@ def plan_orientation(mesh: Mesh, request: OrientRequest, analyzer: Analyzer | No
         )
     return OrientPlan(
         rotation=rotation,
-        translation=placement(mesh, rotation),
+        translation=analyzer.placement(rotation),
         pose=pose,
         file_pose=file_pose,
         faces=faces,
