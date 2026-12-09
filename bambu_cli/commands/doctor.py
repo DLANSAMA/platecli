@@ -28,7 +28,7 @@ from bambu_cli.utils import _ensure_parent_dir, _redacted_serial
 
 
 def _offer_pin_fingerprint(
-    fp, config_path, json_mode, interactive=None
+    fp, config_path, json_mode, interactive=None, printer_name=None
 ):  # pragma: no cover -- interactive TTY pin prompt
     """Offer to pin an unpinned printer cert fingerprint into config.json.
 
@@ -36,8 +36,8 @@ def _offer_pin_fingerprint(
     False) in ``--json`` mode or when the session is not interactive, so agent
     and non-TTY runs are never blocked on a prompt. Writes are atomic and 0600.
     """
-    from bambu_cli.config import read_config_json
-    from bambu_cli.setup_cmd.common import _secure_write_json
+    from bambu_cli.config import config_has_inline_secret, is_multi_printer_config, read_config_json
+    from bambu_cli.setup_cmd.common import _scrub_config_backup, _secure_write_json
 
     if json_mode:
         return False
@@ -57,12 +57,31 @@ def _offer_pin_fingerprint(
         # utf-8-sig via the canonical reader: a BOM'd config the user just loaded
         # successfully must not silently decline the pin they opted into.
         cfg = read_config_json(config_path)
-        cfg["cert_fingerprint"] = fp
-        _secure_write_json(config_path, cfg)
+        has_inline_secret = config_has_inline_secret(cfg)
+        if is_multi_printer_config(cfg):
+            printers = cfg.get("printers")
+            target = printer_name
+            if not target and isinstance(printers, dict):
+                raw_default = cfg.get("default_printer")
+                if isinstance(raw_default, str) and raw_default in printers:
+                    target = raw_default
+                elif len(printers) == 1:
+                    target = next(iter(printers))
+            if not isinstance(printers, dict) or not target or not isinstance(printers.get(target), dict):
+                raise ValueError(f"Printer profile {target!r} not found in config.json")
+            printers[target]["cert_fingerprint"] = fp
+        else:
+            cfg["cert_fingerprint"] = fp
+        _secure_write_json(config_path, cfg, backup=not has_inline_secret)
+        if has_inline_secret:
+            _scrub_config_backup(config_path)
     except (OSError, ValueError) as exc:
         logger.error(f"      Could not pin fingerprint: {_exception_for_message(exc)}")
         return False
-    logger.info(f"      🔐 Pinned cert_fingerprint in {_display_path(config_path)}.")
+    if printer_name:
+        logger.info(f"      🔐 Pinned cert_fingerprint for '{printer_name}' in {_display_path(config_path)}.")
+    else:
+        logger.info(f"      🔐 Pinned cert_fingerprint in {_display_path(config_path)}.")
     return True
 
 
@@ -155,8 +174,14 @@ def cmd_doctor(args, ctx=None):
     logger.info("🩺 Running Bambu printer health check...")
 
     logger.info(f"   [1/4] Checking config at {_display_path(CONFIG_PATH)}...")
+    from bambu_cli.config import resolve_requested_printer
+
+    requested_printer = resolve_requested_printer(args)
     try:
-        load_config()
+        if requested_printer is not None:
+            load_config(printer_name=requested_printer)
+        else:
+            load_config()
         logger.info("   ✅ Config loaded successfully.")
     except BambuError:
         logger.error("   ❌ Config check failed.")
@@ -258,7 +283,10 @@ def cmd_doctor(args, ctx=None):
         else:
             # Not pinned yet: the user needs the full value to pin it.
             logger.info(f"   🔐 Printer certificate SHA-256: {fp}")
-            if ctx.settings.insecure_tls or not _offer_pin_fingerprint(fp, CONFIG_PATH, json_mode):
+            active_printer = ctx.printer_name or requested_printer
+            if ctx.settings.insecure_tls or not _offer_pin_fingerprint(
+                fp, CONFIG_PATH, json_mode, printer_name=active_printer
+            ):
                 logger.info('      Add "cert_fingerprint": "<above>" to config.json to pin this connection.')
 
     configured = resolve_model(ctx.settings.printer_model)

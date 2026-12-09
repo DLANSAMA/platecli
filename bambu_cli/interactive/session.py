@@ -212,10 +212,41 @@ def _step_source(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> 
 
 
 def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
-    from bambu_cli.config import MODEL_MAPPING
-    from bambu_cli.context import current_settings
+    from bambu_cli.config import MODEL_MAPPING, apply_config, is_multi_printer_config
+    from bambu_cli.context import current_printer_name, current_raw_config, current_settings
 
     prompts = deps.get_prompts()
+    raw_cfg = current_raw_config()
+    printers = raw_cfg.get("printers") if is_multi_printer_config(raw_cfg) else None
+
+    if isinstance(printers, dict) and len(printers) > 1:
+        profile_names = [name for name, entry in printers.items() if isinstance(entry, dict)]
+        if len(profile_names) > 1:
+            active = current_printer_name()
+            if active not in profile_names:
+                raw_default = raw_cfg.get("default_printer")
+                active = (
+                    raw_default if isinstance(raw_default, str) and raw_default in profile_names else profile_names[0]
+                )
+            prompts.print("Configured printers:")
+            for name in profile_names:
+                entry = printers[name]
+                raw_model = str(entry.get("model", entry.get("printer_model", "P1P")))
+                model_info = MODEL_MAPPING.get(raw_model.upper(), {})
+                full_name = model_info.get("full_name", raw_model or "printer")
+                ip = entry.get("printer_ip", "0.0.0.0")
+                nozzle = entry.get("nozzle", entry.get("nozzle_size", "0.4"))
+                tag = "  (active)" if name == active else ""
+                prompts.print(f"  {name} — {full_name} at {ip} ({nozzle}mm nozzle){tag}")
+            chosen = str(_check(prompts.choice("Printer", profile_names, default=active)))
+            if chosen != active:
+                apply_config(raw_cfg, printer_name=chosen)
+                problem = _slicer_preflight_problem(current_settings())
+                if problem:
+                    abort(problem, exit_code=EXIT_CONFIG_ERROR, failed_step="config")
+            args.printer = chosen
+            return
+
     settings = current_settings()
     model_info = MODEL_MAPPING.get(settings.printer_model, {})
     full_name = model_info.get("full_name", settings.printer_model or "printer")

@@ -28,7 +28,10 @@ from bambu_cli.setup_cmd.common import (  # noqa: F401
 )
 from bambu_cli.setup_cmd.config_cmd import (  # noqa: F401
     _cmd_config,
+    _cmd_config_list,
+    _cmd_config_remove,
     _cmd_config_show,
+    _cmd_config_use,
     _cmd_config_validate,
     _redacted_config,
 )
