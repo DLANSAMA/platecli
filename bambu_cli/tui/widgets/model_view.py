@@ -9,6 +9,8 @@ the terminal and the PNG show the same pose with the same overhang tint.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from rich.style import Style
 from rich.text import Text
 from textual.binding import Binding
@@ -20,29 +22,45 @@ from bambu_cli.mesh.render import BACKGROUND, RGB, Image, render
 _HALF = "▀"
 
 
+@lru_cache(maxsize=4096)
+def _half_block_style(tr: int, tg: int, tb: int, br: int, bg: int, bb: int) -> Style:
+    return Style(
+        color=f"#{tr:02x}{tg:02x}{tb:02x}",
+        bgcolor=f"#{br:02x}{bg:02x}{bb:02x}",
+    )
+
+
 def half_blocks(image: Image) -> Text:
     """``image`` as rows of ``▀`` cells; an odd last row is paired with itself."""
     text = Text(no_wrap=True, overflow="crop")
+    pixels = image.pixels
     width, height = image.width, image.height
+    stride = width * 3
+    style_for = _half_block_style
     for y in range(0, height, 2):
-        lower_y = y + 1 if y + 1 < height else y
-        run_style: Style | None = None
+        top_off = y * stride
+        bot_off = (y + 1) * stride if y + 1 < height else top_off
+        run_tr = run_tg = run_tb = run_br = run_bg = run_bb = -1
         run = 0
-        for x in range(width):
-            top = image.get(x, y)
-            bottom = image.get(x, lower_y)
-            style = Style(
-                color=f"#{top[0]:02x}{top[1]:02x}{top[2]:02x}",
-                bgcolor=f"#{bottom[0]:02x}{bottom[1]:02x}{bottom[2]:02x}",
-            )
-            if style == run_style:
+        for o in range(0, stride, 3):
+            ti = top_off + o
+            bi = bot_off + o
+            tr = pixels[ti]
+            tg = pixels[ti + 1]
+            tb = pixels[ti + 2]
+            br = pixels[bi]
+            bg = pixels[bi + 1]
+            bb = pixels[bi + 2]
+            if tr == run_tr and tg == run_tg and tb == run_tb and br == run_br and bg == run_bg and bb == run_bb:
                 run += 1
                 continue
             if run:
-                text.append(_HALF * run, run_style)
-            run_style, run = style, 1
+                text.append(_HALF * run, style_for(run_tr, run_tg, run_tb, run_br, run_bg, run_bb))
+            run_tr, run_tg, run_tb = tr, tg, tb
+            run_br, run_bg, run_bb = br, bg, bb
+            run = 1
         if run:
-            text.append(_HALF * run, run_style)
+            text.append(_HALF * run, style_for(run_tr, run_tg, run_tb, run_br, run_bg, run_bb))
         if y + 2 < height:
             text.append("\n")
     return text

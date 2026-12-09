@@ -224,6 +224,8 @@ class TestBambuDryRun(unittest.TestCase):
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer = _test_printer()
         printer.get_ftp_client = mock_get_ftp
+        # Layout probe already answered (no FTP round-trip in these tests).
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
         mock_get_status.return_value = {"status": "idle"}
 
