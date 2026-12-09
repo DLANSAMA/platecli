@@ -346,3 +346,97 @@ def test_resolve_printables_exposes_the_reason_the_tuple_hides(_log):
 
     assert resolve_printables_url(MODEL_URL, adapter=tuple_adapter) == (None, None)
     assert resolve_printables(MODEL_URL, adapter=rich_adapter).reason == "printables_contract_changed"
+
+
+# --- unified file catalog & file_selector ------------------------------------
+
+
+@patch("bambu_cli.logging_utils._BACKEND")
+def test_list_files_returns_ordered_catalog_with_default_flag(_log):
+    adapter, _ = _adapter(
+        _model(
+            stls=[
+                {"id": "1", "name": "lid.stl", "fileSize": 500},
+                {"id": "2", "name": "body.stl", "fileSize": 2500},
+                {"id": "3", "name": "insert.step", "fileSize": 4000},
+                {"id": "4", "name": "mesh.obj", "fileSize": 1000},
+                {"id": "5", "name": "readme.txt", "fileSize": 10},
+            ],
+            gcodes=[
+                {"id": "6", "name": "plate.3mf", "fileSize": 8000},
+                {"id": "7", "name": "ready.gcode", "fileSize": 9000},
+            ],
+        )
+    )
+    res = adapter.list_files(MODEL_URL)
+    assert res.ok is True
+    assert res.catalog is not None
+    assert res.catalog.source_kind == "printables"
+    names = [e.name for e in res.catalog.entries]
+    assert names == ["lid.stl", "body.stl", "insert.step", "mesh.obj", "plate.3mf", "ready.gcode"]
+    default_entries = [e for e in res.catalog.entries if e.is_default]
+    assert [e.name for e in default_entries] == ["body.stl"]
+
+
+@patch("bambu_cli.logging_utils._BACKEND")
+def test_resolve_with_file_selector_selects_non_default_part_by_name_or_index(_log):
+    model_payload = _model(
+        stls=[
+            {"id": "1", "name": "body.stl", "fileSize": 2500},
+            {"id": "2", "name": "lid.stl", "fileSize": 500},
+        ],
+        gcodes=[{"id": "3", "name": "plate.3mf", "fileSize": 8000}],
+    )
+    adapter_by_name, _ = _adapter(model_payload, _link("https://download.example.com/lid.stl"))
+    res_name = adapter_by_name.resolve(MODEL_URL, file_selector="lid.stl")
+    assert res_name.ok is True
+    assert res_name.filename == "lid.stl"
+
+    adapter_by_idx, _ = _adapter(model_payload, _link("https://download.example.com/plate.3mf"))
+    res_idx = adapter_by_idx.resolve(MODEL_URL, file_selector="3")
+    assert res_idx.ok is True
+    assert res_idx.filename == "plate.3mf"
+
+
+@patch("bambu_cli.logging_utils._BACKEND")
+def test_resolve_with_unknown_file_selector_returns_available_names(_log):
+    adapter, _ = _adapter(
+        _model(
+            stls=[
+                {"id": "1", "name": "body.stl", "fileSize": 2500},
+                {"id": "2", "name": "lid.stl", "fileSize": 500},
+            ]
+        )
+    )
+    res = adapter.resolve(MODEL_URL, file_selector="missing.stl")
+    assert res.ok is False
+    assert res.reason == "printables_file_not_found"
+    assert "missing.stl" in res.error
+    assert "body.stl" in res.error
+    assert "lid.stl" in res.error
+
+
+@patch("bambu_cli.logging_utils._BACKEND")
+def test_list_files_preserves_exception_containment(_log):
+    adapter, _ = _adapter(RuntimeError("unexpected boom"))
+    res = adapter.list_files(MODEL_URL)
+    assert res.ok is False
+    assert res.reason == "printables_unavailable"
+    assert res.error
+
+    adapter_ki, _ = _adapter(KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        adapter_ki.list_files(MODEL_URL)
+
+
+@patch("bambu_cli.logging_utils._BACKEND")
+def test_3mf_fallback_warning_notes_unsliced_projects_can_be_sliced(mock_log):
+    adapter, _ = _adapter(
+        _model(gcodes=[{"name": "project.3mf", "fileSize": 1024, "id": "file_123"}]),
+        _link("https://download.example.com/project.3mf"),
+    )
+    res = adapter.resolve(MODEL_URL)
+    assert res.ok is True
+    warnings = [c[0][0] for c in mock_log.warning.call_args_list if c[0]]
+    assert any("falling back to 3MF" in w and "unsliced" in w.lower() for w in warnings), warnings
+

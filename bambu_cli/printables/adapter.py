@@ -20,9 +20,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from bambu_cli.catalog import FileCatalog
 from bambu_cli.logging_utils import logger
 from bambu_cli.printables import client
 from bambu_cli.printables.errors import PrintablesContractChanged, PrintablesError
+
+
+@dataclass(frozen=True)
+class PrintablesCatalogResult:
+    """The outcome of listing supported files on one Printables model URL."""
+
+    ok: bool
+    catalog: FileCatalog | None = None
+    reason: str | None = None
+    error: str | None = None
+    remedy: str | None = None
 
 
 @dataclass(frozen=True)
@@ -69,7 +81,44 @@ class PrintablesAdapter:
         except Exception:  # pragma: no cover -- defensive; is_printables_model_url guards internally
             return False
 
-    def resolve(self, url):
+    def list_files(self, url) -> PrintablesCatalogResult:
+        """List supported files on *url*, returning a :class:`PrintablesCatalogResult`.
+
+        Never raises for a Printables-side problem. See the module docstring.
+        """
+        if not self.handles(url):
+            return PrintablesCatalogResult(
+                ok=False,
+                reason="not_a_printables_url",
+                error="Not a Printables model URL.",
+                remedy="Pass a printables.com/model/<id> URL.",
+            )
+
+        try:
+            return self._list_files_inner(url)
+        except PrintablesError as exc:
+            return self._catalog_failure(exc.reason, str(exc), exc.remedy)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as exc:  # noqa: BLE001 -- the containment boundary is the point
+            return self._catalog_failure(
+                PrintablesContractChanged.reason,
+                f"Unexpected failure talking to Printables ({type(exc).__name__}: {exc}).",
+                PrintablesContractChanged.remedy,
+            )
+
+    def _list_files_inner(self, url) -> PrintablesCatalogResult:
+        model_id = client.model_id_from_url(url)
+        if model_id is None:  # pragma: no cover -- handles() already established the shape
+            raise PrintablesContractChanged("Could not read a model id from a URL that looked like one.")
+
+        logger.info(f"🔍 Detected Printables model #{model_id}, listing files...")
+        headers = self._headers_factory()
+        opener = self._opener_factory()
+        catalog = client.get_file_catalog(model_id, url, headers, opener)
+        return PrintablesCatalogResult(ok=True, catalog=catalog)
+
+    def resolve(self, url, *, file_selector=None):
         """Resolve *url*, returning a :class:`PrintablesResolution`.
 
         Never raises for a Printables-side problem. See the module docstring.
@@ -83,7 +132,7 @@ class PrintablesAdapter:
             )
 
         try:
-            return self._resolve_inner(url)
+            return self._resolve_inner(url, file_selector=file_selector)
         except PrintablesError as exc:
             return self._failure(exc.reason, str(exc), exc.remedy)
         except (KeyboardInterrupt, SystemExit):
@@ -99,7 +148,7 @@ class PrintablesAdapter:
                 PrintablesContractChanged.remedy,
             )
 
-    def _resolve_inner(self, url):
+    def _resolve_inner(self, url, *, file_selector=None):
         model_id = client.model_id_from_url(url)
         if model_id is None:  # pragma: no cover -- handles() already established the shape
             raise PrintablesContractChanged("Could not read a model id from a URL that looked like one.")
@@ -108,7 +157,9 @@ class PrintablesAdapter:
         headers = self._headers_factory()
         opener = self._opener_factory()
 
-        file_id, file_type, file_name = client.get_file_info(model_id, headers, opener)
+        file_id, file_type, file_name = client.get_file_info(
+            model_id, headers, opener, file_selector=file_selector, source_url=url
+        )
         link, name = client.get_download_link(file_id, model_id, file_type, file_name, headers, opener)
         return PrintablesResolution(ok=True, url=link, filename=name)
 
@@ -118,3 +169,10 @@ class PrintablesAdapter:
         if remedy:
             logger.info(f"   {remedy}")
         return PrintablesResolution(ok=False, reason=reason, error=message, remedy=remedy)
+
+    @staticmethod
+    def _catalog_failure(reason, message, remedy) -> PrintablesCatalogResult:
+        logger.error(message)
+        if remedy:
+            logger.info(f"   {remedy}")
+        return PrintablesCatalogResult(ok=False, reason=reason, error=message, remedy=remedy)

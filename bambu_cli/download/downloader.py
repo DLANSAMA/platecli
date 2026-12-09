@@ -8,11 +8,14 @@ import tempfile
 import urllib.error
 import urllib.request
 import zipfile
-from typing import cast
+from typing import Any, cast
 from urllib.parse import unquote, urlparse
 
 from bambu_cli.argutils import namespace_get as _namespace_get
+from bambu_cli.catalog import CatalogEntry, FileCatalog, format_catalog_entry
 from bambu_cli.constants import (
+    ARCHIVE_DOWNLOAD_EXTENSIONS,
+    DEFAULT_MAX_DOWNLOAD_MB,
     DOWNLOAD_TIMEOUT,
     DOWNLOADABLE_EXTENSIONS,
     EXIT_COMMAND_ERROR,
@@ -20,7 +23,8 @@ from bambu_cli.constants import (
     EXIT_NETWORK_ERROR,
     HTML_LINK_SCAN_LIMIT,
 )
-from bambu_cli.download.extract import _extract_zip_model, _is_archive_download
+from bambu_cli.contracts import CatalogFile, FileList
+from bambu_cli.download.extract import _extract_zip_model, _is_archive_download, list_zip_files
 from bambu_cli.download.html_links import _is_html_content_type, _resolve_html_model_link
 from bambu_cli.download.naming import (
     _download_filename_with_extension,
@@ -31,12 +35,14 @@ from bambu_cli.download.naming import (
 )
 from bambu_cli.download.validation import (
     _iri_to_uri,
+    _is_http_url,
     _known_unsupported_download_extension,
     _normalize_url_input,
     _reject_oversized_download,
     _reject_unsupported_content_type,
     _reject_unsupported_download_extension,
     _validate_download_url_or_exit,
+    _validate_http_url_or_exit,
     _validate_max_download_mb_or_exit,
 )
 from bambu_cli.errors import BambuError, abort
@@ -48,8 +54,9 @@ from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printables import PrintablesResolution, is_printables_url
+from bambu_cli.printables import list_printables_files as _default_list_printables_files
 from bambu_cli.printables import resolve_printables as _default_resolve_printables
-from bambu_cli.utils import _ensure_output_dir, _record_download_success, emit_json_error
+from bambu_cli.utils import _ensure_output_dir, _record_download_success, emit_json, emit_json_error
 
 # Appended to the two "this HTML page is not a model" errors so the next step is
 # in the ERROR line itself (one concrete example of a source that works).
@@ -101,11 +108,188 @@ def _response_url(resp):
     return value if isinstance(value, str) and value else None
 
 
+def emit_file_catalog(args, command: str, catalog: FileCatalog) -> None:
+    """Emit a :class:`FileCatalog` as JSON (``--json``) or human-readable lines."""
+    cmd_name = command if command in ("download", "job", "send") else "download"
+    source_kind = catalog.source_kind if catalog.source_kind in ("printables", "zip", "file") else "file"
+    if getattr(args, "json", False):
+        payload = FileList(
+            status="ok",
+            command=cast("Any", cmd_name),
+            action="list_files",
+            source=_redact_url_credentials(catalog.source),
+            source_kind=cast("Any", source_kind),
+            count=len(catalog.entries),
+            files=[
+                CatalogFile(
+                    index=entry.index,
+                    name=entry.name,
+                    format=entry.format,
+                    size_bytes=entry.size_bytes,
+                    default=entry.is_default,
+                    archive_path=entry.archive_path,
+                )
+                for entry in catalog.entries
+            ],
+            title=catalog.title,
+        )
+        emit_json(payload)
+        return
+
+    title = f" ({catalog.title})" if catalog.title else ""
+    logger.info(f"📋 Found {len(catalog.entries)} supported file(s) in {catalog.source_kind}{title}:")
+    for entry in catalog.entries:
+        logger.info(f"   {entry.index}. {format_catalog_entry(entry)}")
+    if len(catalog.entries) > 1:
+        logger.info("   Use --file <name|index> to select a specific file.")
+
+
+def _stream_url_to_temp_for_catalog(
+    url: str,
+    *,
+    max_download_mb: int = DEFAULT_MAX_DOWNLOAD_MB,
+    opener_factory=None,
+) -> tuple[str, str, int, bool]:
+    """Download *url* into a temporary file (within *max_download_mb*) for catalog inspection.
+
+    Returns ``(temp_path, filename, size_bytes, is_archive)``. Caller must unlink ``temp_path``.
+    """
+    _openers = opener_factory if opener_factory is not None else build_safe_opener
+    safe_opener = _openers()
+    max_bytes = int(max_download_mb) * 1024 * 1024
+    _validate_http_url_or_exit(url)
+
+    req = urllib.request.Request(_iri_to_uri(url), headers={"Accept": "*/*", "User-Agent": user_agent_for_url(url)})
+    tmp = tempfile.NamedTemporaryFile(prefix=".bambu-catalog-", suffix=".tmp", delete=False)  # noqa: SIM115
+    tmp_path = tmp.name
+    tmp.close()
+    try:
+        with polite_open(safe_opener, req, timeout=DOWNLOAD_TIMEOUT) as resp:
+            final_url = _response_url(resp) or url
+            if final_url != url:
+                _validate_http_url_or_exit(final_url)
+            content_type = _response_header(resp, "Content-Type")
+            cd_name = _filename_from_content_disposition(_response_header(resp, "Content-Disposition"))
+            content_length = _response_header(resp, "Content-Length")
+            try:
+                total_size = int(content_length) if content_length else None
+            except ValueError:
+                total_size = None
+            if total_size is not None and total_size > max_bytes:
+                raise ValueError(f"Download exceeds the {max_download_mb} MB safety limit ({total_size} bytes).")
+            downloaded = 0
+            with open(tmp_path, "wb") as dst:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    downloaded += len(chunk)
+                    if downloaded > max_bytes:
+                        raise ValueError(f"Download exceeded the {max_download_mb} MB safety limit.")
+                    dst.write(chunk)
+            if downloaded <= 0:
+                raise ValueError("Downloaded file is empty; cannot list files.")
+            filename = _sanitize_download_filename(
+                cd_name or _portable_basename(unquote(urlparse(final_url).path)) or "download"
+            )
+            is_archive = _is_archive_download(final_url, cd_name, content_type) or zipfile.is_zipfile(tmp_path)
+            return tmp_path, filename, downloaded, is_archive
+    except BaseException:
+        _remove_partial_file(tmp_path)
+        raise
+
+
+def inspect_source_catalog(
+    source: str,
+    *,
+    max_download_mb: int = DEFAULT_MAX_DOWNLOAD_MB,
+    opener_factory=None,
+    list_printables=None,
+) -> FileCatalog:
+    """Inspect a Printables URL, ZIP archive (local or remote), or local model file into a :class:`FileCatalog`."""
+    normalized = _normalize_url_input(source)
+    if is_printables_url(normalized):
+        _list_fn = list_printables if list_printables is not None else _default_list_printables_files
+        res = _list_fn(normalized)
+        if not res.ok or res.catalog is None:
+            extra_err: dict[str, Any] = {}
+            if res.reason:
+                extra_err["reason"] = res.reason
+            if res.remedy:
+                extra_err["remedy"] = res.remedy
+            raise BambuError(
+                res.error or "Failed to list files from Printables model URL.",
+                exit_code=EXIT_COMMAND_ERROR,
+                failed_step="resolve",
+                extra=extra_err,
+            )
+        return res.catalog
+
+    if _is_http_url(normalized):
+        tmp_path, filename, size, is_archive = _stream_url_to_temp_for_catalog(
+            normalized,
+            max_download_mb=max_download_mb,
+            opener_factory=opener_factory,
+        )
+        try:
+            if is_archive:
+                catalog = list_zip_files(tmp_path, source=source)
+                if not catalog.entries:
+                    raise ValueError("ZIP archive did not contain a supported model or printer-ready file.")
+                return catalog
+            ext = _file_extension(filename)
+            if ext in DOWNLOADABLE_EXTENSIONS:
+                return FileCatalog(
+                    source=source,
+                    source_kind="file",
+                    entries=(
+                        CatalogEntry(
+                            index=1,
+                            name=filename,
+                            format=ext.lstrip("."),
+                            size_bytes=size,
+                            is_default=True,
+                        ),
+                    ),
+                )
+            raise ValueError(f"Unsupported source file type '{ext or 'none'}'.")
+        finally:
+            _remove_partial_file(tmp_path)
+
+    path = _expand_path(source)
+    if not os.path.exists(path):
+        raise ValueError(f"File not found: {_path_for_message(path)}")
+    if os.path.isdir(path):
+        raise ValueError(f"Expected a file, got a directory: {_path_for_message(path)}")
+    ext = _file_extension(path)
+    if ext in ARCHIVE_DOWNLOAD_EXTENSIONS:
+        catalog = list_zip_files(path, source=source)
+        if not catalog.entries:
+            raise ValueError("ZIP archive did not contain a supported model or printer-ready file.")
+        return catalog
+    if ext in DOWNLOADABLE_EXTENSIONS:
+        return FileCatalog(
+            source=source,
+            source_kind="file",
+            entries=(
+                CatalogEntry(
+                    index=1,
+                    name=_portable_basename(path),
+                    format=ext.lstrip("."),
+                    size_bytes=os.path.getsize(path),
+                    is_default=True,
+                ),
+            ),
+        )
+    raise ValueError(f"Unsupported source file type '{ext or 'none'}'.")
+
+
 def _cmd_download(
     args,
     *,
     opener_factory=None,
     resolve_printables=None,
+    list_printables=None,
     noncolliding_path=None,
 ):
     """Download a model or printer-ready file from a URL. Auto-resolves Printables page URLs.
@@ -131,6 +315,52 @@ def _cmd_download(
     is_printables_model = is_printables_url(url)
     if not is_printables_model:
         _reject_unsupported_download_extension(args, source_url, normalized_source, url, urlparse(url).path)
+
+    if _namespace_get(args, "list_files", False):
+        try:
+            catalog = inspect_source_catalog(
+                url,
+                max_download_mb=int(_namespace_get(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)),
+                opener_factory=_openers,
+                list_printables=list_printables,
+            )
+        except BambuError as exc:
+            extra_list: dict[str, str] = {}
+            exc_extra = exc.extra if isinstance(getattr(exc, "extra", None), dict) else {}
+            if exc_extra.get("reason"):
+                extra_list["reason"] = str(exc_extra["reason"])
+            if exc_extra.get("remedy"):
+                extra_list["remedy"] = str(exc_extra["remedy"])
+            emit_json_error(
+                args,
+                "download",
+                getattr(exc, "exit_code", None) or EXIT_COMMAND_ERROR,
+                str(exc) or "Failed to list files.",
+                failed_step=getattr(exc, "failed_step", None) or "resolve",
+                source=source_report,
+                normalized_source=normalized_source_report,
+                **extra_list,
+            )
+            raise
+        except (ValueError, OSError, urllib.error.URLError, BlockedAddressError) as exc:
+            err_code = (
+                EXIT_NETWORK_ERROR if isinstance(exc, (urllib.error.URLError, BlockedAddressError)) else EXIT_FILE_ERROR
+            )
+            err_step = "download" if err_code == EXIT_NETWORK_ERROR else "extract"
+            message = str(exc)
+            emit_json_error(
+                args,
+                "download",
+                err_code,
+                message,
+                failed_step=err_step,
+                source=source_report,
+                normalized_source=normalized_source_report,
+            )
+            safe_log_error(message)
+            abort("", exit_code=err_code)
+        emit_file_catalog(args, "download", catalog)
+        return None
 
     outdir = _expand_path(args.output) if args.output else tempfile.gettempdir()
     if outdir.startswith("-"):
@@ -165,7 +395,11 @@ def _cmd_download(
         "Accept": "*/*",
     }
 
-    resolution = _resolve(url)
+    file_selector = _namespace_get(args, "file")
+    if file_selector is not None and is_printables_model:
+        resolution = _resolve(url, file_selector=file_selector)
+    else:
+        resolution = _resolve(url)
     if isinstance(resolution, PrintablesResolution):
         resolved_url = resolution.url if resolution.ok else None
         stl_name = resolution.filename if resolution.ok else None
@@ -180,17 +414,20 @@ def _cmd_download(
         if not resolved_url:
             extra: dict[str, str] = {}
             error_message = "Failed to resolve Printables model URL."
+            exit_code = EXIT_COMMAND_ERROR
             if res_failure is not None:
                 if res_failure.error:
                     error_message = res_failure.error
                 if res_failure.reason:
                     extra["reason"] = res_failure.reason
+                    if res_failure.reason == "printables_file_not_found":
+                        exit_code = EXIT_FILE_ERROR
                 if res_failure.remedy:
                     extra["remedy"] = res_failure.remedy
             emit_json_error(
                 args,
                 "download",
-                EXIT_COMMAND_ERROR,
+                exit_code,
                 error_message,
                 failed_step="resolve",
                 source=source_report,
@@ -573,25 +810,14 @@ def _cmd_download(
                     )
                     safe_log_error(message)
                     abort("", exit_code=EXIT_FILE_ERROR)
-                preserve_archive = False
+                models_in_archive = 0
                 try:
-                    with zipfile.ZipFile(archive_path) as zf:
-                        models_in_archive = 0
-                        for info in zf.infolist():
-                            mode = (info.external_attr >> 16) & 0o170000
-                            if mode == 0o120000:
-                                continue
-                            if not info.is_dir() and info.file_size > 0:
-                                ext = _file_extension(_portable_basename(info.filename))
-                                if ext in DOWNLOADABLE_EXTENSIONS:
-                                    models_in_archive += 1
-                                    if models_in_archive > 1:
-                                        preserve_archive = True
-                                        break
+                    models_in_archive = len(list_zip_files(archive_path).entries)
                 except Exception:
-                    pass
+                    models_in_archive = 0
 
-                if preserve_archive:
+                ephemeral_output = bool(_namespace_get(args, "ephemeral_output", False))
+                if models_in_archive > 1 and not ephemeral_output:
                     # The name is URL-derived, so it goes through the same
                     # sanitizer as every other write path: control characters,
                     # Windows-illegal characters and reserved device stems out,
@@ -613,10 +839,15 @@ def _cmd_download(
                         _remove_partial_file(target_archive_path)
                         logger.debug(f"Could not rename preserved archive to {canonical_name}: {exc}")
                     logger.info(
-                        f"📦 Archive contains multiple model files; preserved archive at {_path_for_message(archive_path)}"
+                        f"📦 Archive contains {models_in_archive} model files; preserved archive at {_path_for_message(archive_path)}"
                     )
                 else:
                     _remove_partial_file(archive_path)
+                    if models_in_archive > 1 and ephemeral_output:
+                        logger.info(
+                            f"📦 Archive contains {models_in_archive} model files; "
+                            "re-run with --file <name> to select another or --output <dir> to keep the archive."
+                        )
                 partial_path = None
                 logger.info(f"✅ Downloaded: {_path_for_message(extracted_path)} ({size // 1024}KB)")
                 _record_download_success(

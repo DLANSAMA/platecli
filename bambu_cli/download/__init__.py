@@ -12,6 +12,8 @@ from bambu_cli.download.downloader import (  # noqa: F401
     _cmd_download,
     _response_header,
     _response_url,
+    emit_file_catalog,
+    inspect_source_catalog,
 )
 from bambu_cli.download.extract import (  # noqa: F401
     _archive_member_exceeded_limit_message,
@@ -20,6 +22,7 @@ from bambu_cli.download.extract import (  # noqa: F401
     _is_archive_download,
     _is_zip_content_type,
     _select_zip_model_member,
+    list_zip_files,
 )
 from bambu_cli.download.html_links import (  # noqa: F401
     _is_html_content_type,

@@ -49,6 +49,7 @@ from bambu_cli.interactive.core import (
     SliceOverrides,
     detect_ams_material,
     make_workdir,
+    needs_catalog_inspection,
     under_workdir,
     validate_source,
 )
@@ -152,10 +153,14 @@ class PrepareScreen(Screen):
         # is the default pose, as ``plate slice`` without flags.
         self.orientation: Any = None
         self._pose_draws = 0  # bumped per picture of the sliced pose; a stale one is dropped
-        # (source, model path, workdir) of the model the last fetch or prepare
-        # produced, so posing it or slicing it again needs no second download.
-        self._fetched: tuple[str, str, str | None] | None = None
+        # (source, selected_file, model path, workdir) of the model the last
+        # fetch or prepare produced, so posing it or slicing it again needs no
+        # second download.
+        self._fetched: tuple[str, str | None, str, str | None] | None = None
         self._fetching = False
+        self._inspecting = False
+        self._selected_file: str | None = None
+        self._selected_file_source: str | None = None
         # The source ``orientation`` was chosen for: a pose picked for one model
         # means nothing for another, so a new source starts on the default.
         self._orientation_source: str | None = None
@@ -220,6 +225,7 @@ class PrepareScreen(Screen):
                 # where it read as part of the preview.
                 yield Static("", id="settings-summary", markup=False)
                 yield Static("", id="orient-summary", markup=False)
+                yield Static("", id="file-summary", markup=False)
             with VerticalScroll(id="prepare-output"):
                 yield Static(_RESULTS_PLACEHOLDER, id="prepare-status", markup=False)
                 # The pose that was sliced, drawn before anything can be confirmed.
@@ -278,7 +284,7 @@ class PrepareScreen(Screen):
         workdir = self._workdir
         self._workdir = None
         self.result = None
-        if self._fetched is not None and self._fetched[2] is not None:
+        if self._fetched is not None and self._fetched[3] is not None:
             self._fetched = None  # it lived in the workdir going away
         if workdir:
             self._deps.get_pipeline().cleanup_workdir(workdir)
@@ -339,9 +345,14 @@ class PrepareScreen(Screen):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "source-input":
             self.query_one("#source-error", Static).update("")
+            if event.value.strip() != (self._selected_file_source or ""):
+                self._selected_file = None
+                self._selected_file_source = None
+                self.query_one("#file-summary", Static).update("")
             if (
                 not self._preparing
                 and not self._fetching
+                and not self._inspecting
                 and self.result is not None
                 and not getattr(self.result.state, "sliced", False)
                 and event.value.strip() != (getattr(self.result.state, "source", None) or "")
@@ -412,18 +423,77 @@ class PrepareScreen(Screen):
     # --- orientation ----------------------------------------------------------
 
     def _fetched_for(self, source: str) -> str | None:
-        """The model already fetched for ``source`` and still on disk, or None."""
+        """The model already fetched for ``(source, self._selected_file)`` and still on disk, or None."""
         fetched = self._fetched
-        if fetched is None or fetched[0] != source:
+        if fetched is None or fetched[0] != source or fetched[1] != self._selected_file:
             return None
-        _source, model_path, workdir = fetched
+        _source, _selected, model_path, workdir = fetched
         if workdir is not None and workdir != self._workdir:
             return None  # handed to the confirm modal, or deleted
         return model_path if os.path.isfile(model_path) else None
 
+    def _needs_file_pick(self, source: str) -> bool:
+        """True when *source* should be inspected for multiple selectable files before running."""
+        if self._selected_file_source == source:
+            return False
+        if not needs_catalog_inspection(source):
+            return False
+        return hasattr(self._deps.get_pipeline(), "inspect_files")
+
+    def _start_catalog_inspect(self, source: str, next_action: str) -> None:
+        self._inspecting = True
+        self.query_one("#prepare-button", Button).disabled = True
+        self.query_one("#prepare-status", Static).update("Checking files in source…")
+        self.run_worker(
+            partial(self._inspect_worker, source, next_action),
+            thread=True,
+            exclusive=True,
+            group="prepare",
+            exit_on_error=False,
+        )
+
+    def _inspect_worker(self, source: str, next_action: str) -> None:
+        catalog = self._deps.get_pipeline().inspect_files(source)
+        self.app.call_from_thread(self._catalog_inspected, source, next_action, catalog)
+
+    def _catalog_inspected(self, source: str, next_action: str, catalog: Any) -> None:
+        if self._left_screen:
+            return
+        self._inspecting = False
+        self.query_one("#prepare-button", Button).disabled = False
+        if catalog is not None and len(getattr(catalog, "entries", ())) > 1:
+            from bambu_cli.tui.screens.file_picker import FilePickerModal
+
+            self.query_one("#prepare-status", Static).update("Select a file to continue.")
+            self.app.push_screen(
+                FilePickerModal(catalog),
+                partial(self._file_picker_closed, source, next_action),
+            )
+            return
+        self._selected_file = None
+        self._selected_file_source = source
+        if next_action == "orient":
+            self._begin_orient(source)
+        else:
+            self._begin_prepare(source)
+
+    def _file_picker_closed(self, source: str, next_action: str, entry: Any) -> None:
+        if self._left_screen:
+            return
+        if entry is None:
+            self.query_one("#prepare-status", Static).update(_RESULTS_PLACEHOLDER)
+            return
+        self._selected_file = entry.selector_value()
+        self._selected_file_source = source
+        self.query_one("#file-summary", Static).update(f"File: {entry.display_name()}")
+        if next_action == "orient":
+            self._begin_orient(source)
+        else:
+            self._begin_prepare(source)
+
     def action_orient(self) -> None:
         """Open the orientation screen for the source in the box (fetching it first if needed)."""
-        if self._preparing or self._fetching:
+        if self._preparing or self._fetching or self._inspecting:
             self.app.notify("Preparing — orientation can be changed once it finishes.", severity="warning")
             return
         if self.result is not None and not getattr(self.result.state, "sliced", False):
@@ -434,11 +504,17 @@ class PrepareScreen(Screen):
         if source is None:
             self.query_one("#source-error", Static).update(error or "Invalid source.")
             return
+        if self._needs_file_pick(source):
+            self._start_catalog_inspect(source, next_action="orient")
+            return
+        self._begin_orient(source)
+
+    def _begin_orient(self, source: str) -> None:
         self._forget_other_pose(source)
         model_path = self._fetched_for(source)
         if model_path is None and not needs_fetch(source):
             model_path = expand_path(source)
-            self._fetched = (source, model_path, None)
+            self._fetched = (source, self._selected_file, model_path, None)
         if model_path is not None:
             self._open_orient(source, model_path)
             return
@@ -452,18 +528,22 @@ class PrepareScreen(Screen):
         self.query_one("#prepare-button", Button).disabled = True
         self.query_one("#prepare-status", Static).update("Downloading the model to show it…")
         self.run_worker(
-            partial(self._fetch_worker, self._workdir, source),
+            partial(self._fetch_worker, self._workdir, source, self._selected_file),
             thread=True,
             exclusive=True,
             group="prepare",
             exit_on_error=False,
         )
 
-    def _fetch_worker(self, workdir: str, source: str) -> None:
-        result = self._deps.get_pipeline().fetch(self._args, source=source, workdir=workdir)
-        self.app.call_from_thread(self._fetched_result, workdir, source, result)
+    def _fetch_worker(self, workdir: str, source: str, selected_file: str | None = None) -> None:
+        pipeline = self._deps.get_pipeline()
+        if selected_file is not None:
+            result = pipeline.fetch(self._args, source=source, workdir=workdir, selected_file=selected_file)
+        else:
+            result = pipeline.fetch(self._args, source=source, workdir=workdir)
+        self.app.call_from_thread(self._fetched_result, workdir, source, selected_file, result)
 
-    def _fetched_result(self, workdir: str, source: str, result: Any) -> None:
+    def _fetched_result(self, workdir: str, source: str, selected_file: str | None, result: Any) -> None:
         if self._left_screen:
             return
         self._fetching = False
@@ -471,7 +551,7 @@ class PrepareScreen(Screen):
         if not result.ok or workdir != self._workdir:
             self.query_one("#prepare-status", Static).update(result.error or "Fetching the model failed.")
             return
-        self._fetched = (source, result.model_path, workdir)
+        self._fetched = (source, selected_file, result.model_path, workdir)
         self.query_one("#prepare-status", Static).update(_RESULTS_PLACEHOLDER)
         self._open_orient(source, result.model_path)
 
@@ -639,8 +719,8 @@ class PrepareScreen(Screen):
     # --- prepare ------------------------------------------------------------
 
     def start_prepare(self) -> None:
-        """Validate the source, then run the pipeline in a thread worker."""
-        if self._preparing or self._fetching:
+        """Validate the source, check for multiple files if needed, then run the pipeline."""
+        if self._preparing or self._fetching or self._inspecting:
             return
         raw = self.query_one("#source-input", Input).value
         source, error = validate_source(raw)
@@ -648,6 +728,12 @@ class PrepareScreen(Screen):
             self.query_one("#source-error", Static).update(error or "Invalid source.")
             return
         self.query_one("#source-error", Static).update("")
+        if self._needs_file_pick(source):
+            self._start_catalog_inspect(source, next_action="prepare")
+            return
+        self._begin_prepare(source)
+
+    def _begin_prepare(self, source: str) -> None:
         self._forget_other_pose(source)
 
         # A model fetched for this source (to pose it, or by the last prepare)
@@ -686,6 +772,7 @@ class PrepareScreen(Screen):
                 self.overrides,
                 self.orientation,
                 fetched,
+                self._selected_file,
             ),
             thread=True,
             exclusive=True,
@@ -703,20 +790,24 @@ class PrepareScreen(Screen):
         overrides: SliceOverrides,
         orientation: Any = None,
         model_path: str | None = None,
+        selected_file: str | None = None,
     ) -> None:
-        result = self._deps.get_pipeline().prepare(
-            self._args,
-            workdir=workdir,
-            source=source,
-            material=material,
-            quality=quality,
-            supports=supports,
-            overrides=overrides,
-            detected_material=self._detected_material,
-            detected_slot=self._detected_slot,
-            orientation=orientation,
-            model_path=model_path,
-        )
+        pipeline = self._deps.get_pipeline()
+        kwargs: dict[str, Any] = {
+            "workdir": workdir,
+            "source": source,
+            "material": material,
+            "quality": quality,
+            "supports": supports,
+            "overrides": overrides,
+            "detected_material": self._detected_material,
+            "detected_slot": self._detected_slot,
+            "orientation": orientation,
+            "model_path": model_path,
+        }
+        if selected_file is not None:
+            kwargs["selected_file"] = selected_file
+        result = pipeline.prepare(self._args, **kwargs)
         self.app.call_from_thread(self._apply_result, result)
 
     def _apply_result(self, result: PrepareResult) -> None:
@@ -732,7 +823,7 @@ class PrepareScreen(Screen):
         preview = self.query_one("#preview", Static)
         if not result.ok:
             self.result = None
-            if self._fetched is not None and not os.path.isfile(self._fetched[1]):
+            if self._fetched is not None and not os.path.isfile(self._fetched[2]):
                 self._fetched = None
             self.query_one("#print-button", Button).disabled = True
             status.update(result.error or "Preparing the model failed.")
@@ -748,7 +839,7 @@ class PrepareScreen(Screen):
         state = result.state
         if result.model_path and getattr(state, "source", None):
             workdir = state.workdir if under_workdir(result.model_path, state.workdir) else None
-            self._fetched = (state.source, result.model_path, workdir)
+            self._fetched = (state.source, getattr(state, "selected_file", None), result.model_path, workdir)
         self.query_one("#print-button", Button).disabled = False
         # A pre-sliced .3mf/.gcode is printed as-is: no slicer runs, so slice
         # overrides cannot apply and the pose is fixed. Disable the doors
