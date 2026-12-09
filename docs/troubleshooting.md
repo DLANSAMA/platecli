@@ -329,8 +329,16 @@ service. Nothing found usually means:
 - **You're on a VPN** that captures multicast or changes the default route.
 - The scan window was too short — `plate setup --scan-timeout 15`.
 
-Discovery is a convenience, never a requirement. Read the IP, serial, and access
-code off the printer's screen and skip it entirely:
+Discovery is a convenience, never a requirement. When `plate setup` finds no
+printers, it offers to fall back to manual configuration automatically. You can
+also skip scanning up front with:
+
+```bash
+plate setup --manual
+```
+
+Or read the IP, serial, and access code off the printer's screen and run setup
+non-interactively:
 
 ```bash
 export PLATE_CODE='12345678'

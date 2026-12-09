@@ -693,6 +693,11 @@ def build_parser():
         "--scan-timeout", type=positive_seconds, help="Custom duration for local printer network scanning"
     )
     p_setup.add_argument(
+        "--manual",
+        action="store_true",
+        help="Skip mDNS printer discovery and enter connection details manually in interactive setup",
+    )
+    p_setup.add_argument(
         "--migrate-access-code",
         action="store_true",
         help="Move inline access_code into access_code_file and update config.json",
