@@ -1,0 +1,536 @@
+"""Tests for the `plate ams` command group: status, set, change.
+
+The MQTT payload shapes (``ams_filament_setting``, ``ams_change``) follow the
+community protocol documentation; they are pinned here so a change is
+deliberate, and verified live on the A1 + AMS Lite.
+"""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from bambu_cli.errors import BambuError
+
+# --- helpers -------------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _instant_poll(monkeypatch):
+    """AMS read-back polls sleep between attempts; tests must not wait."""
+    from bambu_cli.commands import ams as ams_mod
+
+    monkeypatch.setattr(ams_mod, "AMS_POLL_INTERVAL", 0.0)
+
+
+def _json(capsys):
+    return json.loads(capsys.readouterr().out)
+
+
+def _printer(snapshot, commands=None):
+    """A fake printer: status() returns ``snapshot``, send_command records payloads."""
+    sent = commands if commands is not None else []
+
+    class _Printer:
+        def status(self, **_kw):
+            return snapshot
+
+        def send_command(self, payload, **_kw):
+            sent.append(json.loads(payload))
+            return True
+
+    return _Printer(), sent
+
+
+# --- ams status ----------------------------------------------------------------------------------
+
+
+def test_ams_status_reuses_the_status_ams_shape(capsys):
+    from bambu_cli import commands as commands_mod
+
+    snapshot = {
+        "gcode_state": "IDLE",
+        "ams": {"ams": [{"id": "0", "humidity": "5", "temp": "25.0", "tray": [
+            {"id": "0", "tray_type": "PLA", "tray_color": "F2F2F2FF", "remain": 90}
+        ]}]},
+        "vt_tray": {"tray_type": "PETG", "tray_color": "FF0000FF"},
+    }
+    fake, _ = _printer(snapshot)
+    args = MagicMock()
+    args.ams_action = 'status'
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    # no traceback, no exception; human output mentions the tray
+    out = capsys.readouterr().err
+    assert "AMS A" in out or "A1" in out or "PETG" in out
+
+
+def test_ams_status_json_contract(capsys):
+    from bambu_cli import commands as commands_mod
+
+    snapshot = {
+        "gcode_state": "IDLE",
+        "ams": {"ams": [{"id": "0", "humidity": "5", "temp": "25.0", "tray": [
+            {"id": "0", "tray_type": "PLA", "tray_color": "F2F2F2FF", "remain": 90}
+        ]}]},
+    }
+    fake, _ = _printer(snapshot)
+    args = MagicMock()
+    args.ams_action = 'status'
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["status"] == "ok"
+    assert payload["command"] == "ams"
+    assert payload["ams"]["units"][0]["trays"][0]["type"] == "PLA"
+
+
+def test_ams_status_handles_printers_without_ams(capsys):
+    from bambu_cli import commands as commands_mod
+
+    fake, _ = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'status'
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["status"] == "ok"
+    assert payload["ams"] is None
+
+
+# --- ams set -------------------------------------------------------------------------------------
+
+
+def test_ams_set_sends_ams_filament_setting():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'set'
+    args.unit = 0
+    args.slot = 1
+    args.tray_type = "pla"
+    args.color = "F2F2F2"
+    args.nozzle_temp_min = 190
+    args.nozzle_temp_max = 240
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+
+    assert len(sent) == 1
+    cmd = sent[0]["print"]
+    assert cmd["command"] == "ams_filament_setting"
+    assert cmd["ams_id"] == 0
+    assert cmd["tray_id"] == 1
+    assert cmd["tray_type"] == "PLA"  # upper-cased
+    assert cmd["tray_color"] == "F2F2F2FF"  # padded to RRGGBBAA
+    assert cmd["nozzle_temp_min"] == 190
+    assert cmd["nozzle_temp_max"] == 240
+
+
+def test_ams_set_color_normalizes_hash_and_alpha():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'set'
+    args.unit = 0
+    args.slot = 0
+    args.tray_type = "PLA"
+    args.color = "#ff0000ff"
+    args.nozzle_temp_min = None
+    args.nozzle_temp_max = None
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert sent[0]["print"]["tray_color"] == "FF0000FF"
+    assert "nozzle_temp_min" not in sent[0]["print"]
+
+
+def test_ams_set_rejects_one_sided_temps():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'set'
+    args.unit = 0
+    args.slot = 0
+    args.tray_type = "PLA"
+    args.color = None
+    args.nozzle_temp_min = 190
+    args.nozzle_temp_max = None
+    args.json = False
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert sent == []
+
+
+@pytest.mark.parametrize("unit", [16, 200])
+def test_ams_set_rejects_unknown_units(unit):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'set'
+    args.unit = unit
+    args.slot = 0
+    args.tray_type = "PLA"
+    args.color = None
+    args.json = False
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert sent == []
+
+
+@pytest.mark.parametrize("unit", [128, 135])
+def test_ams_set_refuses_ams_ht_units(unit):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'set'
+    args.unit = unit
+    args.slot = 0
+    args.tray_type = "PLA"
+    args.color = None
+    args.json = False
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert sent == []
+
+
+def test_ams_set_rejects_out_of_range_slot():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'set'
+    args.unit = 0
+    args.slot = 16
+    args.tray_type = "PLA"
+    args.color = None
+    args.json = False
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert sent == []
+
+
+# --- ams change ----------------------------------------------------------------------------------
+
+
+def test_ams_change_requires_confirm():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'change'
+    args.unit = 0
+    args.slot = 2
+    args.temp = None
+    args.confirm = False
+    args.json = True
+    with patch("bambu_cli.commands.ams.emit_json") as _:
+        pass
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert sent == []
+
+
+def test_ams_change_sends_ams_change_with_confirm():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "PAUSE"})
+    args = MagicMock()
+    args.ams_action = 'change'
+    args.unit = 0
+    args.slot = 2
+    args.temp = 230
+    args.confirm = True
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+
+    assert len(sent) == 1
+    cmd = sent[0]["print"]
+    assert cmd["command"] == "ams_change_filament"
+    assert cmd["ams_id"] == 0
+    assert cmd["target"] == 2  # absolute tray id (unit * 4 + slot)
+    assert cmd["slot_id"] == 2
+    assert cmd["tar_temp"] == 230
+    assert cmd["temper_check"] is False
+
+
+def test_ams_change_without_temp_omits_target_temp():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'change'
+    args.unit = 0
+    args.slot = 0
+    args.temp = None
+    args.confirm = True
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    cmd = sent[0]["print"]
+    assert cmd["command"] == "ams_change_filament"
+    assert cmd["tar_temp"] == cmd["curr_temp"]  # no --temp: feed at current temp
+
+
+def test_ams_change_json_envelope(capsys):
+    from bambu_cli import commands as commands_mod
+
+    fake, _ = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = 'change'
+    args.unit = 0
+    args.slot = 1
+    args.temp = None
+    args.confirm = True
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["status"] == "ams_tray_changed"
+    assert payload["command"] == "ams"
+    assert payload["changed"] is True
+
+
+# --- tray_info_idx + read-back verification ------------------------------------------------------
+
+
+def test_ams_set_sends_tray_info_idx_when_given():
+    """The A1 (01.05.00.00) silently ignores ams_filament_setting without it."""
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "set"
+    args.unit = 0
+    args.slot = 2
+    args.tray_type = "PLA"
+    args.color = "000000"
+    args.tray_info_idx = "GFA01"
+    args.nozzle_temp_min = 190
+    args.nozzle_temp_max = 240
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    cmd = sent[0]["print"]
+    assert cmd["tray_info_idx"] == "GFA01"
+
+
+def test_ams_set_omits_tray_info_idx_when_not_given():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "set"
+    args.unit = 0
+    args.slot = 0
+    args.tray_type = "PLA"
+    args.color = None
+    args.tray_info_idx = None
+    args.nozzle_temp_min = None
+    args.nozzle_temp_max = None
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert "tray_info_idx" not in sent[0]["print"]
+
+
+def test_ams_set_reports_applied_when_report_shows_the_change(capsys):
+    """Read-back: the tray record shows the new type -> applied true."""
+    from bambu_cli import commands as commands_mod
+
+    # First status call (used by the read-back) reflects the change.
+    fake, sent = _printer({
+        "gcode_state": "IDLE",
+        "ams": {"ams": [{"id": "0", "humidity": "5", "temp": "25.0", "tray": [
+            {"id": "2", "tray_type": "PLA", "tray_color": "000000FF", "remain": 100}
+        ]}]},
+    })
+    args = MagicMock()
+    args.ams_action = "set"
+    args.unit = 0
+    args.slot = 2
+    args.tray_type = "PLA"
+    args.color = "000000"
+    args.tray_info_idx = "GFA01"
+    args.nozzle_temp_min = None
+    args.nozzle_temp_max = None
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["status"] == "ams_filament_set"
+    assert payload["applied"] is True
+
+
+def test_ams_set_reports_unapplied_when_report_never_shows_it(capsys):
+    from bambu_cli import commands as commands_mod
+
+    # Snapshot never shows the change -> sent but unverified.
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "set"
+    args.unit = 0
+    args.slot = 2
+    args.tray_type = "PLA"
+    args.color = "000000"
+    args.tray_info_idx = "GFA01"
+    args.nozzle_temp_min = None
+    args.nozzle_temp_max = None
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["applied"] is False
+
+
+def test_ams_change_reports_applied_when_active_tray_moves(capsys):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({
+        "gcode_state": "PAUSE",
+        "ams": {
+            "tray_now": "2",
+            "ams": [{"id": "0", "humidity": "5", "temp": "25.0", "tray": []}],
+        },
+    })
+    args = MagicMock()
+    args.ams_action = "change"
+    args.unit = 0
+    args.slot = 2
+    args.temp = None
+    args.confirm = True
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["changed"] is True
+    assert payload["applied"] is True
+
+
+def test_ams_change_reports_unapplied_when_active_tray_never_moves(capsys):
+    from bambu_cli import commands as commands_mod
+
+    fake, _ = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "change"
+    args.unit = 0
+    args.slot = 1
+    args.temp = None
+    args.confirm = True
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["applied"] is False
+
+
+def test_ams_set_survives_the_no_ack_timeout_and_verifies_by_read_back(capsys):
+    """AMS commands carry no MQTT ack: CommandUnconfirmed must not be an error."""
+    from bambu_cli import commands as commands_mod
+    from bambu_cli.errors import CommandUnconfirmed
+
+    class _NoAckPrinter:
+        def send_command(self, payload, **_kw):
+            raise CommandUnconfirmed("no ack", extra={"sent": True, "acknowledged": False})
+
+        def status(self, **_kw):
+            return {"gcode_state": "IDLE", "ams": {"ams": [{"id": "0", "humidity": "5", "temp": "25.0", "tray": [
+                {"id": "2", "tray_type": "PLA", "tray_color": "000000FF", "remain": 100}
+            ]}]},
+        }
+
+    args = MagicMock()
+    args.ams_action = "set"
+    args.unit = 0
+    args.slot = 2
+    args.tray_type = "PLA"
+    args.color = "000000"
+    args.tray_info_idx = "GFA01"
+    args.nozzle_temp_min = None
+    args.nozzle_temp_max = None
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: _NoAckPrinter()))
+    payload = _json(capsys)
+    assert payload["status"] == "ams_filament_set"
+    assert payload["applied"] is True
+
+
+# --- ams retry-load (runout recovery) ------------------------------------------------------------
+
+
+def test_ams_retry_load_requires_confirm():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "PAUSE"})
+    args = MagicMock()
+    args.ams_action = "retry-load"
+    args.confirm = False
+    args.json = True
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert sent == []
+
+
+def test_ams_retry_load_sends_ams_control_resume():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "PAUSE"})
+    args = MagicMock()
+    args.ams_action = "retry-load"
+    args.confirm = True
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    cmd = sent[0]["print"]
+    assert cmd["command"] == "ams_control"
+    assert cmd["param"] == "resume"
+
+
+def test_ams_retry_load_reports_resumed_when_print_restarts(capsys):
+    """The live-verified flow: PAUSE -> ams_control resume -> RUNNING."""
+    from bambu_cli import commands as commands_mod
+
+    fake, _ = _printer({"gcode_state": "RUNNING", "mc_percent": 82})
+    args = MagicMock()
+    args.ams_action = "retry-load"
+    args.confirm = True
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["status"] == "ams_retry_load"
+    assert payload["command"] == "ams"
+    assert payload["resumed"] is True
+    assert payload["applied"] is True
+
+
+def test_ams_retry_load_reports_unresumed_when_print_never_restarts(capsys):
+    from bambu_cli import commands as commands_mod
+
+    fake, _ = _printer({"gcode_state": "PAUSE"})
+    args = MagicMock()
+    args.ams_action = "retry-load"
+    args.confirm = True
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["status"] == "ams_retry_load"
+    assert payload["resumed"] is True  # the command went out
+    assert payload["applied"] is False  # never saw the print running again
+
+
+def test_ams_retry_load_confirmation_envelope(capsys):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "PAUSE"})
+    args = MagicMock()
+    args.ams_action = "retry-load"
+    args.confirm = False
+    args.json = True
+    with pytest.raises(BambuError):
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    payload = _json(capsys)
+    assert payload["status"] == "confirmation_required"
+    assert payload["resumed"] is False
+    assert payload["next_command"] == ["ams", "retry-load", "--confirm", "--json"]

@@ -1113,3 +1113,194 @@ async def test_confirm_modal_says_what_it_is_about_to_print(tmp_path):
         # Rendered through a Rich grid, so assert on the labels reaching it.
         labels = [str(label) for label, _value in modal._rows]
         assert any("Model" in x for x in labels), labels
+
+
+async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_path):
+    """n/m/r/q on PrepareScreen, SettingsScreen, and OrientScreen do not push screens or quit."""
+    from pathlib import Path
+
+    from bambu_cli.tui.screens.orient import OrientScreen
+    from bambu_cli.tui.screens.settings import SettingsScreen
+
+    _install_ready_settings(tmp_path)
+    cube = Path(__file__).parent / "fixtures" / "cube.stl"
+    app = PlateApp(_args(), _deps())
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("n")
+        await _settle(pilot)
+        prepare = app.screen
+        assert isinstance(prepare, PrepareScreen)
+
+        # PrepareScreen with focus on a non-input widget.
+        prepare.query_one("#prepare-button").focus()
+        stack_len = len(app.screen_stack)
+        for key in ("n", "m", "r", "q"):
+            await pilot.press(key)
+            await pilot.pause()
+            assert app.is_running is True, f"{key!r} quit from PrepareScreen"
+            assert app.screen is prepare, f"{key!r} changed screen from PrepareScreen"
+            assert len(app.screen_stack) == stack_len
+
+        # SettingsScreen with focus on a non-input widget.
+        prepare.action_settings()
+        await _settle(pilot)
+        settings = app.screen
+        assert isinstance(settings, SettingsScreen)
+        settings.query_one("#settings-apply").focus()
+        stack_len = len(app.screen_stack)
+        for key in ("n", "m", "r", "q"):
+            await pilot.press(key)
+            await pilot.pause()
+            assert app.is_running is True, f"{key!r} quit from SettingsScreen"
+            assert app.screen is settings, f"{key!r} changed screen from SettingsScreen"
+            assert len(app.screen_stack) == stack_len
+        # Programmatic action_new_print is also blocked because PrepareScreen is in screen_stack.
+        app.action_new_print()
+        await pilot.pause()
+        assert app.screen is settings
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert app.screen is prepare
+
+        # OrientScreen with a real mesh fixture.
+        prepare.query_one("#source-input", Input).value = str(cube)
+        prepare.action_orient()
+        await _settle(pilot)
+        orient = app.screen
+        assert isinstance(orient, OrientScreen)
+        stack_len = len(app.screen_stack)
+        for key in ("n", "m", "r", "q"):
+            await pilot.press(key)
+            await pilot.pause()
+            assert app.is_running is True, f"{key!r} quit from OrientScreen"
+            assert app.screen is orient, f"{key!r} changed screen from OrientScreen"
+            assert len(app.screen_stack) == stack_len
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert app.screen is prepare
+
+
+async def test_help_screen_ignores_n_and_m_and_blocks_programmatic_pushes(tmp_path):
+    """Pressing n/m/r or calling navigation actions over HelpScreen pushes nothing."""
+    _install_ready_settings(tmp_path)
+    app = PlateApp(_args(), _deps())
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("question_mark")
+        await _settle(pilot)
+        assert isinstance(app.screen, HelpScreen)
+        stack_len = len(app.screen_stack)
+
+        for key in ("n", "m", "r"):
+            await pilot.press(key)
+            await pilot.pause()
+            assert app.is_running is True
+            assert isinstance(app.screen, HelpScreen), f"{key!r} pushed a screen over HelpScreen"
+            assert len(app.screen_stack) == stack_len
+
+        app.action_new_print()
+        app.open_monitor()
+        await pilot.pause()
+        assert isinstance(app.screen, HelpScreen)
+        assert len(app.screen_stack) == stack_len
+
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert isinstance(app.screen, DashboardScreen)
+
+
+async def test_monitor_suspends_polling_under_help_and_resumes_cleanly(tmp_path):
+    """Covering MonitorScreen with HelpScreen stops _poll_worker and resumes with a fresh event."""
+    import asyncio
+
+    _install_ready_settings(tmp_path)
+    provider = ScriptedStatus([_snap("RUNNING", 25)])
+    app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=0.01))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("m")
+        await pilot.pause()
+        monitor = app.screen
+        assert isinstance(monitor, MonitorScreen)
+        while monitor.polls < 1:
+            await pilot.pause()
+        first_stop = monitor._stop
+        assert first_stop is not None
+
+        # Push HelpScreen over MonitorScreen: polling must stop promptly.
+        await pilot.press("question_mark")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpScreen)
+        await pilot.app.workers.wait_for_complete()
+        assert first_stop.is_set() is True
+        assert monitor._stop is None
+
+        calls_while_suspended = provider.calls
+        await asyncio.sleep(0.05)
+        await pilot.pause()
+        assert provider.calls == calls_while_suspended, "monitor kept polling while suspended"
+
+        # Closing HelpScreen resumes polling with a fresh stop Event and no duplicate workers.
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.screen is monitor
+        assert monitor._stop is not None
+        assert monitor._stop is not first_stop
+        active_monitor_workers = [w for w in app.workers if w.group == "job-monitor" and not w.is_finished]
+        assert len(active_monitor_workers) <= 1
+
+        for _ in range(50):
+            if provider.calls > calls_while_suspended:
+                break
+            await asyncio.sleep(0.01)
+            await pilot.pause()
+        assert provider.calls > calls_while_suspended, "monitor did not resume polling after HelpScreen closed"
+
+
+async def test_monitor_does_not_restart_polling_after_help_when_finished(tmp_path):
+    """Once a print reaches a terminal state, closing HelpScreen must not restart polling."""
+    import asyncio
+
+    _install_ready_settings(tmp_path)
+    provider = ScriptedStatus([_snap("FINISH", 100)])
+    app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=0.01))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("m")
+        await pilot.pause()
+        monitor = app.screen
+        assert isinstance(monitor, MonitorScreen)
+        while not monitor.finished:
+            await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        settled = provider.calls
+
+        await pilot.press("question_mark")
+        await _settle(pilot)
+        assert isinstance(app.screen, HelpScreen)
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert app.screen is monitor
+        await asyncio.sleep(0.05)
+        await pilot.pause()
+        assert provider.calls == settled
+        assert monitor._stop is None
+
+
+async def test_help_screen_fits_80x24_and_scopes_q_accurately(tmp_path):
+    """Help overlay fits 80x24 without scrolling and documents q outside Anywhere."""
+    _install_ready_settings(tmp_path)
+    sections = {name: [key for key, _desc in rows] for name, rows in HELP_ROWS}
+    assert "q" not in sections["Anywhere"]
+    assert {"?", "f1", "ctrl+q"} <= set(sections["Anywhere"])
+    assert {"r", "n", "m", "q"} <= set(sections["Dashboard"])
+
+    app = PlateApp(_args(), _deps())
+    async with app.run_test(size=_SMALL) as pilot:
+        await _settle(pilot)
+        await pilot.press("question_mark")
+        await _settle(pilot)
+        assert isinstance(app.screen, HelpScreen)
+        assert app.screen.query_one("#help-body").max_scroll_y == 0
+

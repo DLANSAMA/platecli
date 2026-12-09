@@ -12,6 +12,7 @@ from bambu_cli.constants import (
     EXIT_CONFIG_ERROR,
     EXIT_FILE_ERROR,
     EXIT_NETWORK_ERROR,
+    FTP_ROOT_DIR,
 )
 from bambu_cli.context import RuntimeContext
 from bambu_cli.errors import BambuError, PrinterStatusIncomplete, abort
@@ -22,6 +23,7 @@ from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printer_models import PRINTER_MODELS, PrinterModel, model_for_product_name, resolve_model
 from bambu_cli.report_compat import developer_mode
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import _ensure_parent_dir, _redacted_serial
 
 
@@ -217,8 +219,13 @@ def cmd_doctor(args, ctx=None):
 
     logger.info(f"   [3/3] Verifying FTPS connectivity to {shown_ip()}:990...")
     try:
-        with printer.get_ftp_client(timeout=net_timeout):
+        with printer.get_ftp_client(timeout=net_timeout) as ftp:
             logger.info("   ✅ FTPS connection established.")
+            # Reuse the open session to learn the storage layout (no /model/
+            # directory means A1-style root storage) so upload failures on a
+            # reshuffled firmware are diagnosable in one glance.
+            if printer.storage_layout(ftp=ftp) == FTP_ROOT_DIR:
+                logger.info("   ℹ️ Root storage layout detected: uploads go to the FTP root instead of /model/.")
     except Exception as e:
         message = f"FTPS connection failed: {e}"
         logger.error(f"   ❌ {message}")
@@ -286,7 +293,8 @@ def cmd_doctor(args, ctx=None):
         emit_doctor_failure("output", EXIT_FILE_ERROR, message, extra={"output": cap_path})
         abort("", exit_code=EXIT_FILE_ERROR)
     logger.info(
-        f"\n✨ Printer Details: Model={capabilities['model']}, Firmware={capabilities['firmware']}, Serial={capabilities['serial']}"
+        f"\n✨ Printer Details: Model={display_safe(capabilities['model'])}, "
+        f"Firmware={display_safe(capabilities['firmware'])}, Serial={capabilities['serial']}"
     )
     logger.info(f"✅ All checks passed! Printer capabilities saved to {_display_path(cap_path)}")
     if json_mode:

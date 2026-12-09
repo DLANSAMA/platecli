@@ -2,7 +2,9 @@
 
 import dataclasses
 
+from bambu_cli.ams import is_ams_ht, tray_label, unit_label
 from bambu_cli.argutils import namespace_get as _namespace_get
+from bambu_cli.constants import MAX_AMS_SLOT_INDEX
 from bambu_cli.context import RuntimeContext
 from bambu_cli.contracts import PrinterState, Status
 from bambu_cli.errors import PrinterConnectionError
@@ -65,8 +67,8 @@ def _format_remain(value):
 
 def cmd_status(args, ctx=None):
     """Query and display the printer's current status."""
-    from bambu_cli.ams import is_ams_ht, parse_ams, tray_label, unit_label
-    from bambu_cli.constants import EXIT_NETWORK_ERROR, MAX_AMS_SLOT_INDEX
+    from bambu_cli.ams import parse_ams
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
     from bambu_cli.protocols.mqtt import monitor_status
 
     ctx = ctx or RuntimeContext.for_request(args)
@@ -119,33 +121,43 @@ def cmd_status(args, ctx=None):
     if developer_mode(data) is False:
         logger.warning(DEVELOPER_MODE_OFF_WARNING)
 
-    if ams:
-        if ams.get("units"):
-            logger.info("   AMS:")
-            for unit in ams["units"]:
-                title = f"AMS {unit_label(unit['id'])}"
-                _show(f"     {title}{_format_unit_sensors(unit)}")
-                for tray in unit["trays"]:
-                    marker = "▶ " if tray["active"] else "  "
-                    label = tray_label(unit["id"], tray["slot"])
-                    slot_index = unit["id"] * 4 + tray["slot"]
-                    index_suffix = (
-                        f" [index {slot_index}]"
-                        if not is_ams_ht(unit["id"])
-                        and unit["id"] >= 0
-                        and tray["slot"] >= 0
-                        and 0 <= slot_index <= MAX_AMS_SLOT_INDEX
-                        else ""
-                    )
-                    if tray["empty"]:
-                        _show(f"       {marker}{label}: empty{index_suffix}")
-                    else:
-                        color = f" #{tray['color']}" if tray["color"] else ""
-                        remain = _format_remain(tray["remain"])
-                        _show(f"       {marker}{label}: {tray['type']}{color}{remain}{index_suffix}")
-        ext_tray = ams.get("external_tray")
-        if ext_tray and not ext_tray.get("empty"):
-            marker = "▶ " if ext_tray.get("active") else "  "
-            color = f" #{ext_tray['color']}" if ext_tray.get("color") else ""
-            remain = _format_remain(ext_tray.get("remain"))
-            _show(f"   External Spool: {marker}{ext_tray.get('type')}{color}{remain}")
+    print_ams_view(ams, indent="   ")
+
+
+def print_ams_view(ams, indent="   "):
+    """The human AMS view shared by `status` and `ams status`; no-op when ``ams`` is falsy."""
+
+    def _show_ams(line):
+        logger.info(display_safe(f"{indent}{line}"))
+
+    if not ams:
+        return
+    if ams.get("units"):
+        logger.info(f"{indent}AMS:")
+        for unit in ams["units"]:
+            title = f"AMS {unit_label(unit['id'])}"
+            _show_ams(f"  {title}{_format_unit_sensors(unit)}")
+            for tray in unit["trays"]:
+                marker = "▶ " if tray["active"] else "  "
+                label = tray_label(unit["id"], tray["slot"])
+                slot_index = unit["id"] * 4 + tray["slot"]
+                index_suffix = (
+                    f" [index {slot_index}]"
+                    if not is_ams_ht(unit["id"])
+                    and unit["id"] >= 0
+                    and tray["slot"] >= 0
+                    and 0 <= slot_index <= MAX_AMS_SLOT_INDEX
+                    else ""
+                )
+                if tray["empty"]:
+                    _show_ams(f"    {marker}{label}: empty{index_suffix}")
+                else:
+                    color = f" #{tray['color']}" if tray["color"] else ""
+                    remain = _format_remain(tray["remain"])
+                    _show_ams(f"    {marker}{label}: {tray['type']}{color}{remain}{index_suffix}")
+    ext_tray = ams.get("external_tray")
+    if ext_tray and not ext_tray.get("empty"):
+        marker = "▶ " if ext_tray.get("active") else "  "
+        color = f" #{ext_tray['color']}" if ext_tray.get("color") else ""
+        remain = _format_remain(ext_tray.get("remain"))
+        _show_ams(f"External Spool: {marker}{ext_tray.get('type')}{color}{remain}")
