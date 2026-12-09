@@ -21,6 +21,7 @@ from typing import Any
 
 from textual.app import App
 from textual.binding import Binding
+from textual.screen import ModalScreen
 
 from bambu_cli.interactive.core import preflight_problem
 from bambu_cli.tui.deps import TuiDeps
@@ -39,15 +40,10 @@ class PlateApp(App):
     CSS_PATH = _CSS_PATH
     TITLE = "platecli"
 
-    # App-level bindings stay ACTIVE everywhere but are not shown in the Footer:
-    # each screen advertises the subset that actually does something there (a
-    # footer promising "r Refresh" on a form the user is typing into is worse
-    # than no footer at all). The help overlay lists the full set.
+    # Only help stays bound app-wide (alongside Textual's built-in ctrl+q);
+    # navigation and plain-q quit are bound on the specific screens that support
+    # them so modals and editing forms cannot accidentally push screens or exit.
     BINDINGS = [
-        Binding("q", "quit", "Quit", show=False),
-        Binding("r", "refresh", "Refresh", show=False),
-        Binding("n", "new_print", "New print", show=False),
-        Binding("m", "monitor", "Monitor job", show=False),
         Binding("question_mark,f1", "help", "Help", show=False),
     ]
 
@@ -74,6 +70,14 @@ class PlateApp(App):
             DashboardScreen(self._args, self._deps.get_status_provider()),
         )
 
+    def _can_push_screen(self, target_types: type[Any] | tuple[type[Any], ...]) -> bool:
+        """Refuse pushing a top-level flow over a busy screen, modal, or duplicate."""
+        if getattr(self.screen, "busy_with_job", False):
+            return False
+        if isinstance(self.screen, ModalScreen):
+            return False
+        return not any(isinstance(screen, target_types) for screen in self.screen_stack)
+
     def action_new_print(self) -> None:
         """Open the prepare flow — or explain why the setup cannot print yet.
 
@@ -82,7 +86,7 @@ class PlateApp(App):
         unusable OrcaSlicer, or a missing profiles directory sends the user to
         ``plate setup`` rather than into a form whose answers we cannot act on.
         """
-        if isinstance(self.screen, (PrepareScreen, PreflightErrorScreen)):
+        if not self._can_push_screen((PrepareScreen, PreflightErrorScreen)):
             return
         problem = preflight_problem(self._args)
         if problem:
@@ -118,7 +122,7 @@ class PlateApp(App):
         self.open_monitor()
 
     def open_monitor(self) -> None:
-        if isinstance(self.screen, MonitorScreen):
+        if not self._can_push_screen(MonitorScreen):
             return
         self.push_screen(MonitorScreen(self._args, self._deps))
 

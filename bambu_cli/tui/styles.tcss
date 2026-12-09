@@ -476,6 +476,14 @@ HelpScreen {
     background: $primary 40%;
 }
 
+.settings-input > .input--placeholder {
+    color: $text-muted;
+}
+
+.settings-input:focus > .input--placeholder {
+    color: auto 75%;
+}
+
 .settings-input.-invalid {
     background: $error 25%;
     color: $error;

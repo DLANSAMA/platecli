@@ -26,9 +26,16 @@ class _Printer:
 
     def __init__(self):
         self.uploads = []
+        self.model_dir = "/model/"
 
     def status(self, timeout=None, retries=2, *, require_complete=True):
         return {"gcode_state": "IDLE"}
+
+    def storage_layout(self, timeout=None, ftp=None):
+        return self.model_dir
+
+    def remote_file_path(self, filename, timeout=None):
+        return f"{self.model_dir}{filename}"
 
     def upload_file(self, local, remote, **kwargs):
         self.uploads.append(remote)
@@ -262,3 +269,128 @@ def test_job_dry_run_of_a_zip_checks_the_member_too(tmp_path, capsys, member):
     payload = json.loads(capsys.readouterr().out)
     assert payload["failed_step"] == "validate"
     assert "above the 150 °C limit" in payload["error"]
+
+
+@pytest.mark.security
+def test_oversized_gcode_member_in_3mf_is_refused_before_end(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 1024)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 256)
+    body = (";" + " " * 126 + "\n") * 20 + "M104 S999\n"
+    path = _three_mf(tmp_path / "big.3mf", {"Metadata/plate_1.gcode": body})
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "size limit" in problem
+    assert "350" not in problem
+    assert gcode_limits.peak_heater_targets(path) is None
+
+
+@pytest.mark.security
+def test_streaming_gcode_member_with_spoofed_small_header_stops_at_limit(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 512)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 128)
+    body = ((";" + " " * 62 + "\n") * 20 + "M104 S999\n").encode()
+    path = _three_mf(tmp_path / "spoof.3mf", {"Metadata/plate_1.gcode": "G28\n"})
+
+    # Simulate a spoofed small ZipInfo.file_size whose stream yields more bytes than declared
+    # (as happens on Python <3.12 or with streaming data descriptors).
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda self, info, *a, **kw: io.BytesIO(body))
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "exceeded the 512 bytes decompressed size limit" in problem
+    assert "350" not in problem
+    assert gcode_limits.peak_heater_targets(path) is None
+
+
+@pytest.mark.security
+def test_multiple_gcode_members_exceeding_cumulative_cap_are_refused(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 2000)
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_ARCHIVE_BYTES", 3000)
+    plate = (";" + " " * 98 + "\n") * 18  # 1800 bytes (< 2000 per-member, 2 plates = 3600 > 3000)
+    path = _three_mf(
+        tmp_path / "multi.3mf",
+        {"Metadata/plate_1.gcode": plate, "Metadata/plate_2.gcode": plate},
+    )
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "total decompressed size limit" in problem
+    assert gcode_limits.peak_heater_targets(path) is None
+
+
+@pytest.mark.security
+def test_cumulative_streaming_cap_with_spoofed_headers_stops_on_second_plate(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 2000)
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_ARCHIVE_BYTES", 2500)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 256)
+    plate = ((";" + " " * 98 + "\n") * 18).encode()  # 1800 bytes each
+    path = _three_mf(
+        tmp_path / "multi_spoof.3mf",
+        {"Metadata/plate_1.gcode": "G28\n", "Metadata/plate_2.gcode": "G28\n"},
+    )
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda self, info, *a, **kw: io.BytesIO(plate))
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "total decompressed size limit" in problem
+    assert "Metadata/plate_2.gcode" in problem
+
+
+@pytest.mark.security
+def test_plain_gcode_file_exceeding_size_limit_is_refused(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 256)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 64)
+    path = tmp_path / "big.gcode"
+    path.write_text((";" + " " * 30 + "\n") * 20 + "M104 S999\n")
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "size limit" in problem
+    assert gcode_limits.peak_heater_targets(path) is None
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("member", ["big.gcode", "big.3mf"])
+def test_zip_member_heater_problem_enforces_size_limit(tmp_path, monkeypatch, member):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 512)
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_ARCHIVE_BYTES", 1024)
+    body = (";" + " " * 62 + "\n") * 30
+    inner = _three_mf(tmp_path / "inner.3mf", {"Metadata/plate_1.gcode": body}).read_bytes()
+    archive = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(member, inner if member.endswith(".3mf") else body)
+    with zipfile.ZipFile(archive) as zf:
+        info = zf.getinfo(member)
+    problem = gcode_limits.zip_member_heater_problem(str(archive), info)
+    assert problem is not None
+    assert "size limit" in problem
+
+
+@pytest.mark.security
+def test_job_dry_run_rejects_oversized_3mf_gcode_stream(tmp_path, capsys, monkeypatch):
+    import json
+
+    from bambu_cli import gcode_limits
+    from bambu_cli.cli import build_parser
+    from bambu_cli.context import RuntimeContext
+    from bambu_cli.job import JobSteps, _run_job
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 64 * 1024)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 8 * 1024)
+    line = ";" + (" " * 4094) + "\n"
+    path = _three_mf(tmp_path / "bomb.3mf", {"Metadata/plate_1.gcode": line * 30 + "M104 S999\n"})
+    args = build_parser().parse_args(["job", str(path), "--dry-run", "--json"])
+    with pytest.raises(BambuError):
+        _run_job(RuntimeContext(), args, JobSteps())
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["failed_step"] == "validate"
+    assert "size limit" in payload["error"]
+    assert "350" not in payload["error"]
