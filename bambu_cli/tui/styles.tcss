@@ -325,6 +325,59 @@ TrayCard > .tray--muted { color: $text-muted; }
     padding: 1 0 0 0;
 }
 
+/* Shared busy-status widget (widgets/busy.py) used in PrepareScreen and ConfirmModal. */
+BusyStatus {
+    display: none;
+    height: auto;
+    padding: 1 0 0 0;
+}
+
+BusyStatus.shown {
+    display: block;
+}
+
+BusyStatus .busy-header {
+    height: 1;
+    width: 100%;
+}
+
+BusyStatus .busy-spinner {
+    width: 4;
+    height: 1;
+    margin: 0 1 0 0;
+    color: $primary;
+    background: transparent;
+}
+
+BusyStatus .busy-label {
+    width: 1fr;
+    height: 1;
+    color: $foreground;
+    text-style: bold;
+}
+
+BusyStatus .busy-elapsed {
+    width: auto;
+    height: 1;
+    color: $text-muted;
+    margin: 0 0 0 1;
+}
+
+BusyStatus .busy-bar {
+    height: 1;
+    width: 100%;
+    margin: 1 0 0 0;
+}
+
+#cancel-button {
+    display: none;
+    margin: 1 0 0 0;
+}
+
+#cancel-button.shown {
+    display: block;
+}
+
 #preview {
     height: auto;
     padding: 1 0;

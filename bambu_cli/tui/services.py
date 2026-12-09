@@ -627,6 +627,7 @@ class PrepareResult:
     rows: list[tuple[str, str]] = field(default_factory=list)
     model_path: str | None = None
     error: str | None = None
+    cancelled: bool = False
 
 
 def needs_fetch(source: str) -> bool:
@@ -669,6 +670,7 @@ class FetchResult:
     ok: bool
     model_path: str | None = None
     error: str | None = None
+    cancelled: bool = False
 
 
 class PipelineService:
@@ -719,6 +721,7 @@ class PipelineService:
         detected_slot: int | None = None,
         orientation: Any = None,
         model_path: str | None = None,
+        control: Any = None,
     ) -> PrepareResult:
         """Download/slice ``source`` with the chosen presets and preview it.
 
@@ -738,6 +741,7 @@ class PipelineService:
             run_prepare_pipeline,
             under_workdir,
         )
+        from bambu_cli.operation import OperationCancelled
 
         state = WizardState(
             source=source,
@@ -756,8 +760,18 @@ class PipelineService:
         state.workdir = workdir if workdir is not None else make_workdir(prefix="bambu-tui-")
         keep_fetched = model_path is not None and workdir is not None and under_workdir(model_path, workdir)
         try:
-            model_path = run_prepare_pipeline(self._get_steps(), state, state.workdir, model_path=model_path)
+            model_path = run_prepare_pipeline(
+                self._get_steps(),
+                state,
+                state.workdir,
+                model_path=model_path,
+                control=control,
+            )
             rows = preview_rows(state, model_path)
+        except OperationCancelled:
+            if not keep_fetched:
+                cleanup_workdir(state)
+            return PrepareResult(ok=False, state=state, error="Cancelled.", cancelled=True)
         except BambuError as exc:
             if not keep_fetched:
                 cleanup_workdir(state)
@@ -771,16 +785,22 @@ class PipelineService:
             return PrepareResult(ok=False, state=state, error=_prepare_error(exc))
         return PrepareResult(ok=True, state=state, rows=rows, model_path=model_path)
 
-    def fetch(self, args: argparse.Namespace, *, source: str, workdir: str) -> FetchResult:
+    def fetch(self, args: argparse.Namespace, *, source: str, workdir: str, control: Any = None) -> FetchResult:
         """Download (and unzip) ``source`` into ``workdir`` without slicing, so it can be posed first.
 
         Never raises. A failure leaves ``workdir`` for the caller, who owns it.
         """
         from bambu_cli.errors import BambuError
         from bambu_cli.interactive.core import WizardState, fetch_model
+        from bambu_cli.operation import OperationCancelled
 
         try:
-            return FetchResult(ok=True, model_path=fetch_model(self._get_steps(), WizardState(source=source), workdir))
+            return FetchResult(
+                ok=True,
+                model_path=fetch_model(self._get_steps(), WizardState(source=source), workdir, control=control),
+            )
+        except OperationCancelled:
+            return FetchResult(ok=False, error="Cancelled.", cancelled=True)
         except BambuError as exc:
             return FetchResult(ok=False, error=str(exc) or "Fetching the model failed.")
         except Exception as exc:  # noqa: BLE001 -- runs in a thread worker: never crash the UI
