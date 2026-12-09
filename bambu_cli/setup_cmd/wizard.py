@@ -162,12 +162,17 @@ def _prompt_printer_model(args, detected_model):
     abort("", exit_code=EXIT_CONFIG_ERROR)
 
 
+_ORIG_CONFIG_PATH = _config_path
+
+
 def _existing_setup_config():
     """The current config.json as a dict, or {} when absent, unreadable or not an object."""
     from bambu_cli.config import read_config_json
+    from bambu_cli.setup_cmd import common as _common
 
+    path = _config_path() if _config_path is not _ORIG_CONFIG_PATH else _common._config_path()
     try:
-        data = read_config_json(_config_path())
+        data = read_config_json(path)
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -178,7 +183,25 @@ def _same_path(first, second):
 
 
 def _cmd_setup_noninteractive(args):
-    from bambu_cli.config import _DEFAULT_ORCA, _DEFAULT_PROFILES
+    from bambu_cli.config import (
+        _DEFAULT_ORCA,
+        _DEFAULT_PROFILES,
+        is_multi_printer_config,
+        resolve_requested_printer,
+        validate_profile_name,
+    )
+    from bambu_cli.setup_cmd.common import _default_access_code_file_path
+
+    raw_printer = resolve_requested_printer(args)
+    printer_name = None
+    if raw_printer is not None:
+        try:
+            printer_name = validate_profile_name(raw_printer)
+        except ValueError as exc:
+            message = str(exc)
+            logger.error(message)
+            _setup_json_error(args, message)
+            abort("", exit_code=EXIT_CONFIG_ERROR)
 
     ip = _namespace_get(args, "printer_ip")
     serial = _namespace_get(args, "serial")
@@ -207,26 +230,49 @@ def _cmd_setup_noninteractive(args):
     # only inherited for the same printer (serial unchanged); a pin or code from
     # another printer would fail closed or authenticate against the wrong one.
     existing = _existing_setup_config() if _setup_args_provided(args) else {}
-    same_printer = bool(existing) and (
-        not serial or str(serial).strip().upper() == str(existing.get("serial", "")).strip().upper()
+    existing_profile = {}
+    if is_multi_printer_config(existing):
+        raw_printers = existing.get("printers")
+        printers: dict = raw_printers if isinstance(raw_printers, dict) else {}
+        if printer_name is None:
+            default_name = existing.get("default_printer")
+            if isinstance(default_name, str) and default_name in printers:
+                printer_name = default_name
+            elif len(printers) == 1:
+                printer_name = next(iter(printers))
+        if printer_name and isinstance(printers.get(printer_name), dict):
+            existing_profile = printers[printer_name]
+    elif printer_name is None or printer_name == "default":
+        existing_profile = existing
+
+    same_printer = bool(existing_profile) and (
+        not serial or str(serial).strip().upper() == str(existing_profile.get("serial", "")).strip().upper()
     )
-    inherited = existing if same_printer else {}
+    inherited = existing_profile if same_printer else {}
     rotating_configured_file = False
     if same_printer:
-        ip = ip or existing.get("printer_ip")
-        serial = serial or existing.get("serial")
-        configured_file = existing.get("access_code_file")
+        ip = ip or existing_profile.get("printer_ip")
+        serial = serial or existing_profile.get("serial")
+        configured_file = existing_profile.get("access_code_file")
         if not access_code and not access_code_file:
             if configured_file:
                 access_code_file = configured_file
-            elif existing.get("access_code"):
-                access_code = str(existing["access_code"])
+            elif existing_profile.get("access_code"):
+                access_code = str(existing_profile["access_code"])
         elif access_code and not access_code_file and configured_file:
             access_code_file = configured_file
         # A new code for the file this printer already uses is a rotation, not a
         # clobber of some unrelated secret.
         rotating_configured_file = bool(access_code and _same_path(access_code_file, configured_file))
         expanded_access_code_file = _validate_setup_access_code_file(args, access_code_file)
+
+    # For named profiles, derive a profile-specific access code file by default
+    # when a secret value is supplied without --access-code-file so sibling
+    # profiles never overwrite each other's credentials.
+    if printer_name is not None and access_code and not access_code_file:
+        access_code_file = _default_access_code_file_path(printer_name=printer_name)
+        expanded_access_code_file = _validate_setup_access_code_file(args, access_code_file)
+
     model_value = _namespace_get(args, "model") or inherited.get("model")
 
     missing = []
@@ -319,7 +365,11 @@ def _cmd_setup_noninteractive(args):
             _setup_json_error(args, message, **_setup_path_details(access_code_file=expanded_access_code_file))
             abort("", exit_code=EXIT_CONFIG_ERROR)
     try:
-        _write_setup_config(config, access_code_file_secret=access_code if access_code_file else None)
+        _write_setup_config(
+            config,
+            access_code_file_secret=access_code if access_code_file else None,
+            printer_name=printer_name,
+        )
     except OSError as exc:
         reason = getattr(exc, "strerror", None) or str(exc)
         message = f"Could not write setup files: {reason}"
@@ -331,7 +381,7 @@ def _cmd_setup_noninteractive(args):
         )
         abort("", exit_code=EXIT_FILE_ERROR)
     if _namespace_get(args, "json", False):
-        emit_json(_setup_summary(config))
+        emit_json(_setup_summary(config, printer_name=printer_name))
 
 
 def _access_code_file_overwrite_conflict(expanded_access_code_file, new_code):
@@ -400,7 +450,21 @@ def _prompt_interactive_access_code(args, max_attempts=3):
 
 def _cmd_setup_interactive(args):
     """TTY-only guided setup (mDNS + prompts). Unit-tested via headless rejection + noninteractive."""
-    from bambu_cli.config import _DEFAULT_ORCA, _DEFAULT_PROFILES
+    from bambu_cli.config import (
+        _DEFAULT_ORCA,
+        _DEFAULT_PROFILES,
+        resolve_requested_printer,
+        validate_profile_name,
+    )
+
+    raw_printer = resolve_requested_printer(args)
+    printer_name = None
+    if raw_printer is not None:
+        try:
+            printer_name = validate_profile_name(raw_printer)
+        except ValueError as exc:
+            logger.error(str(exc))
+            abort("", exit_code=EXIT_CONFIG_ERROR)
 
     discovered = []
     use_manual = False
@@ -515,7 +579,15 @@ def _cmd_setup_interactive(args):
     # Guided prompt for model & nozzle
     model_input = _prompt_printer_model(args, detected_model)
     nozzle_input = _normalize_nozzle(_prompt_text("Enter nozzle size (0.2, 0.4, 0.6, 0.8) [default: 0.4]: ", args))
-    access_code_file = _prompt_access_code_file_path(args)
+    if printer_name is None and _existing_setup_config():
+        entered_name = _prompt_text("Printer profile name (leave blank to update the default printer): ", args).strip()
+        if entered_name:
+            try:
+                printer_name = validate_profile_name(entered_name)
+            except ValueError as exc:
+                logger.error(str(exc))
+                abort("", exit_code=EXIT_CONFIG_ERROR)
+    access_code_file = _prompt_access_code_file_path(args, printer_name=printer_name)
     _validate_setup_access_code_file(args, access_code_file)
     if access_code_file:
         _confirm_interactive_access_code_file_overwrite(args, _expand_path(access_code_file), access_code)
@@ -552,7 +624,11 @@ def _cmd_setup_interactive(args):
         _setup_json_error(args, message)
         abort("", exit_code=EXIT_CONFIG_ERROR)
     try:
-        _write_setup_config(config, access_code_file_secret=access_code if access_code_file else None)
+        _write_setup_config(
+            config,
+            access_code_file_secret=access_code if access_code_file else None,
+            printer_name=printer_name,
+        )
     except OSError as exc:
         message = f"Could not write setup files: {_exception_for_message(exc)}"
         logger.error(message)
@@ -563,7 +639,7 @@ def _cmd_setup_interactive(args):
         )
         abort("", exit_code=EXIT_FILE_ERROR)
     if _namespace_get(args, "json", False):
-        emit_json(_setup_summary(config))
+        emit_json(_setup_summary(config, printer_name=printer_name))
 
 
 def _cmd_setup(args):

@@ -136,7 +136,7 @@ def _safe_log_error(message, **kwargs):
 
 
 def main():
-    from bambu_cli.config import load_config
+    from bambu_cli.config import load_config, resolve_requested_printer
     from bambu_cli.constants import VERSION
     from bambu_cli.setup_cmd import _cmd_setup_noninteractive
 
@@ -172,21 +172,6 @@ def main():
     if simulation:
         logger.info("🤖 Simulation mode enabled.")
 
-    load_config(exit_on_fail=False)
-
-    # load_config installs a RuntimeContext from the parsed config; layer the
-    # request-scoped flags (simulation / json / SSRF override) onto it.
-    from dataclasses import replace
-
-    from bambu_cli import context as _context
-
-    _ctx = _context.get_current()
-    _ctx.simulation = simulation
-    _ctx.json_mode = _json_mode_requested(args)
-    # CLI-only safety override: never read from config.json (avoid a sticky SSRF hole).
-    if _namespace_get(args, "allow_private_ips", False):
-        _ctx.settings = replace(_ctx.settings, allow_private_ips=True)
-
     def _handle_bambu_error(exc, command_name):
         # Expected domain failures: log the message only (no traceback noise for agents).
         msg = str(exc)
@@ -211,6 +196,35 @@ def main():
         if msg and not msg.startswith("Command failed (exit ") and not getattr(exc, "logged", False):
             _safe_log_error(msg)
         sys.exit(exc.exit_code)
+
+    requested_printer = resolve_requested_printer(args)
+    # Commands that manage config.json directly (setup creating a new profile,
+    # config show/list/use/remove) or run in simulation mode must not fail here
+    # because --printer names a not-yet-created or being-managed profile.
+    skip_profile_load = simulation or args.cmd in ("setup", "config", "preflight")
+    if not skip_profile_load:
+        try:
+            load_config(exit_on_fail=False, printer_name=requested_printer)
+        except BambuError as exc:
+            _handle_bambu_error(exc, args.cmd or "main")
+    elif not simulation and args.cmd != "setup":
+        try:
+            load_config(exit_on_fail=False)
+        except BambuError:
+            pass
+
+    # load_config installs a RuntimeContext from the parsed config; layer the
+    # request-scoped flags (simulation / json / SSRF override) onto it.
+    from dataclasses import replace
+
+    from bambu_cli import context as _context
+
+    _ctx = _context.get_current()
+    _ctx.simulation = simulation
+    _ctx.json_mode = _json_mode_requested(args)
+    # CLI-only safety override: never read from config.json (avoid a sticky SSRF hole).
+    if _namespace_get(args, "allow_private_ips", False):
+        _ctx.settings = replace(_ctx.settings, allow_private_ips=True)
 
     def _handle_interrupt(interrupt_args, command_name):
         # An agent may SIGINT a long `plate … --json` run on timeout. Keep stdout

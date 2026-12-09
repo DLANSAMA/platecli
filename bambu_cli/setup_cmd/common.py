@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 
+from bambu_cli import config as _config_mod
 from bambu_cli.config import CONFIG_PATH
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR
 from bambu_cli.errors import abort
@@ -17,10 +18,14 @@ from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.utils import _secure_makedirs, emit_json_error
 
+_ORIG_COMMON_CONFIG_PATH = CONFIG_PATH
+
 
 def _config_path():
     """Return the active config path (patch ``CONFIG_PATH`` or this helper in tests)."""
-    return CONFIG_PATH
+    if CONFIG_PATH != _ORIG_COMMON_CONFIG_PATH:
+        return CONFIG_PATH
+    return _config_mod.CONFIG_PATH
 
 
 def _normalize_model(model, default=None):
@@ -187,12 +192,15 @@ def _secure_write_text(path, text):
     _atomic_secure_write(path, text, backup=False)
 
 
-def _default_access_code_file_path():
+def _default_access_code_file_path(printer_name=None):
     """Store guided-setup secrets next to config.json instead of inside it."""
+    from bambu_cli.config import sanitize_profile_filename
+
+    filename = f"access_code_{sanitize_profile_filename(printer_name)}" if printer_name else "access_code"
     config_dir = os.path.dirname(_expand_path(_config_path()))
     if config_dir:
-        return os.path.join(config_dir, "access_code")
-    return os.path.abspath("bambu_access_code")
+        return os.path.join(config_dir, filename)
+    return os.path.abspath(f"bambu_{filename}")
 
 
 def _prompt_text(prompt, args=None):  # pragma: no cover -- interactive prompt
@@ -230,9 +238,9 @@ def _prompt_secret(prompt, args=None):  # pragma: no cover -- interactive secret
         abort("", exit_code=EXIT_COMMAND_ERROR)
 
 
-def _prompt_access_code_file_path(args=None):  # pragma: no cover -- interactive path
+def _prompt_access_code_file_path(args=None, printer_name=None):  # pragma: no cover -- interactive path
     """Return a secret-file path for guided setup, or None if the user opts out."""
-    default_path = _default_access_code_file_path()
+    default_path = _default_access_code_file_path(printer_name=printer_name)
     choice = _prompt_text(f"Store access code outside config.json at {default_path}? [Y/n]: ", args).lower()
     if choice in ("", "y", "yes"):
         return default_path
@@ -339,35 +347,138 @@ def _merge_with_existing(config, path=None):
 
 
 def _existing_config_has_inline_secret_being_removed(path, new_config):
-    """True when the on-disk config has an inline access_code the new one drops.
+    """True when the on-disk config has an inline access_code that must not leak into .bak.
 
     Used to decide whether config.json.bak is safe to write: if the previous
-    file held a plaintext ``access_code`` and the fresh config no longer carries
-    one inline (it moved to an access_code_file, or was cleared), a .bak would
-    leak that secret. Best-effort — an unreadable/absent existing config means
-    "no secret to leak", so keep the normal crash-recovery backup.
+    file held a plaintext ``access_code`` (at top level or inside any profile),
+    copying it to config.json.bak would leave a plaintext copy of the secret on
+    disk. Best-effort — an unreadable/absent existing config means "no secret
+    to leak", so keep the normal crash-recovery backup.
     """
-    if new_config.get("access_code"):
-        return False
+    from bambu_cli.config import config_has_inline_secret
+
     try:
         with open(_expand_path(path), encoding="utf-8-sig") as f:
             existing = json.load(f)
     except (OSError, ValueError):
         return False
-    return isinstance(existing, dict) and bool(existing.get("access_code"))
+    return config_has_inline_secret(existing)
 
 
-def _write_setup_config(config, access_code_file_secret=None):
+def _merge_profile_with_existing(config, printer_name, path=None):
+    """Merge a newly built single-printer setup dict into a multi-printer config.json.
+
+    Preserves shared top-level settings and all sibling profiles. If the
+    existing config.json is in the legacy flat format, preserves the existing
+    printer under ``printers["default"]`` so adding a named profile never
+    overwrites existing credentials.
+    """
+    from bambu_cli.config import PRINTER_PROFILE_KEYS, is_multi_printer_config
+
+    path = path or _config_path()
+    existing = None
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            existing = loaded
+    except FileNotFoundError:
+        existing = None
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            f"⚠️  Could not read the existing config at {_display_path(str(path))} ({exc}); "
+            "settings that setup does not manage could not be preserved."
+        )
+        existing = None
+
+    profile_entry = {key: value for key, value in config.items() if key in PRINTER_PROFILE_KEYS}
+    shared_updates = {key: value for key, value in config.items() if key not in PRINTER_PROFILE_KEYS}
+
+    if existing is None:
+        merged = dict(shared_updates)
+        merged["default_printer"] = printer_name
+        merged["printers"] = {printer_name: profile_entry}
+        return merged
+
+    if is_multi_printer_config(existing):
+        merged = {key: value for key, value in existing.items() if key != "printers"}
+        for key, value in shared_updates.items():
+            if value is not None:
+                merged[key] = value
+        printers_raw = existing.get("printers")
+        printers = dict(printers_raw) if isinstance(printers_raw, dict) else {}
+        prev_profile = printers.get(printer_name)
+        if isinstance(prev_profile, dict):
+            preserved_profile = {k: v for k, v in prev_profile.items() if k not in _WIZARD_OWNED_KEYS}
+            new_profile = dict(profile_entry)
+            new_profile.update(preserved_profile)
+            printers[printer_name] = new_profile
+        else:
+            printers[printer_name] = profile_entry
+        merged["printers"] = printers
+        cur_default = merged.get("default_printer")
+        if not isinstance(cur_default, str) or cur_default not in printers:
+            merged["default_printer"] = printer_name
+        return merged
+
+    # Existing flat single-printer config: upgrade cleanly without losing it.
+    existing_flat_profile = {key: value for key, value in existing.items() if key in PRINTER_PROFILE_KEYS}
+    merged = {key: value for key, value in existing.items() if key not in PRINTER_PROFILE_KEYS}
+    for key, value in shared_updates.items():
+        if value is not None:
+            merged[key] = value
+
+    printers = {}
+    has_existing_printer = bool(existing_flat_profile.get("printer_ip") or existing_flat_profile.get("serial"))
+    if has_existing_printer and printer_name != "default":
+        printers["default"] = existing_flat_profile
+        printers[printer_name] = profile_entry
+        merged["default_printer"] = "default"
+    else:
+        preserved_profile = {k: v for k, v in existing_flat_profile.items() if k not in _WIZARD_OWNED_KEYS}
+        new_profile = dict(profile_entry)
+        new_profile.update(preserved_profile)
+        printers[printer_name] = new_profile
+        merged["default_printer"] = printer_name
+    merged["printers"] = printers
+    return merged
+
+
+def _write_setup_config(config, access_code_file_secret=None, *, printer_name=None):
+    from bambu_cli.config import config_has_inline_secret, is_multi_printer_config
+
     if access_code_file_secret is not None:
         _secure_write_text(config["access_code_file"], access_code_file_secret.rstrip("\n") + "\n")
-    # If the config we are about to overwrite carried an inline access_code that
-    # the new config no longer has inline (the classic inline->file switch),
-    # backing it up to config.json.bak would leave a plaintext copy of the
-    # secret on disk — the same leak migrate avoids. Write without a backup and
-    # scrub any stale .bak in that case; otherwise keep the crash-recovery .bak.
     config_path = _config_path()
-    keep_backup = not _existing_config_has_inline_secret_being_removed(config_path, config)
-    _secure_write_json(config_path, _merge_with_existing(config), backup=keep_backup)
+
+    target_profile = printer_name
+    if target_profile is None:
+        try:
+            with open(_expand_path(config_path), encoding="utf-8-sig") as f:
+                on_disk = json.load(f)
+        except (OSError, ValueError):
+            on_disk = None
+        if is_multi_printer_config(on_disk):
+            printers = on_disk.get("printers") if isinstance(on_disk.get("printers"), dict) else {}
+            default_name = on_disk.get("default_printer")
+            if isinstance(default_name, str) and default_name in printers:
+                target_profile = default_name
+            elif len(printers) == 1:
+                target_profile = next(iter(printers))
+            else:
+                target_profile = "default"
+
+    if target_profile is not None:
+        final_config = _merge_profile_with_existing(config, target_profile, path=config_path)
+    else:
+        final_config = _merge_with_existing(config)
+
+    # Never copy plaintext inline secrets into config.json.bak.
+    keep_backup = not (
+        _existing_config_has_inline_secret_being_removed(config_path, final_config)
+        or config_has_inline_secret(final_config)
+    )
+    _secure_write_json(config_path, final_config, backup=keep_backup)
     if not keep_backup:
         _scrub_config_backup(config_path)
     if sys.platform == "win32":
@@ -375,15 +486,19 @@ def _write_setup_config(config, access_code_file_secret=None):
             "   ⚠️  On Windows, file mode 0600 is ignored. Consider storing the "
             "access code in a separate `access_code_file` protected via NTFS ACLs."
         )
-    logger.info(f"\n✅ Config saved to {_display_path(_config_path())}")
+    if target_profile is not None:
+        logger.info(f"\n✅ Saved printer profile '{target_profile}' to {_display_path(_config_path())}")
+    else:
+        logger.info(f"\n✅ Config saved to {_display_path(_config_path())}")
     logger.info("Run 'doctor' command to verify setup.")
     return {
         "config_path": _display_path(_config_path()),
         "access_code_file": _display_path(config.get("access_code_file")),
+        "printer": target_profile,
     }
 
 
-def _setup_summary(config):
+def _setup_summary(config, *, printer_name=None):
     from bambu_cli.contracts import Setup
 
     access_code_file = config.get("access_code_file")
@@ -401,6 +516,7 @@ def _setup_summary(config):
         cert_fingerprint_configured=bool(config.get("cert_fingerprint")),
         insecure_tls=bool(config.get("insecure_tls", False)),
         access_code_file=_display_path(access_code_file) if access_code_file else None,
+        printer=printer_name,
     ).to_payload()
 
 

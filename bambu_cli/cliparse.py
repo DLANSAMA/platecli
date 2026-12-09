@@ -395,6 +395,12 @@ def get_global_parser():
         "--upload-timeout", type=positive_seconds, default=argparse.SUPPRESS, help="Timeout in seconds for file uploads"
     )
     global_parser.add_argument(
+        "--printer",
+        metavar="NAME",
+        default=argparse.SUPPRESS,
+        help="Target printer profile name from config.json (falls back to PLATE_PRINTER env var); may appear before or after the subcommand",
+    )
+    global_parser.add_argument(
         "--allow-private-ips",
         action="store_true",
         default=argparse.SUPPRESS,
@@ -612,12 +618,23 @@ def build_parser():
     p_preflight.add_argument("--strict", action="store_true", help="Treat warnings as failures")
 
     p_config = sub.add_parser(
-        "config", parents=[get_global_parser()], help="Show the effective config (redacted) or validate it locally"
+        "config",
+        parents=[get_global_parser()],
+        help="Show, validate, list, switch, or remove printer profiles in config.json",
     )
     p_config.add_argument(
         "action",
-        choices=["show", "validate"],
-        help="show: print config path and redacted contents; validate: run config checks",
+        choices=["show", "validate", "list", "use", "remove"],
+        help=(
+            "show: print config path and redacted contents; validate: run config checks; "
+            "list: list configured printer profiles; use: set default printer profile; "
+            "remove: remove a printer profile"
+        ),
+    )
+    p_config.add_argument(
+        "name",
+        nargs="?",
+        help="Printer profile name (required for 'use' and 'remove')",
     )
     p_config.add_argument("--strict", action="store_true", help="validate: treat warnings as failures")
 
