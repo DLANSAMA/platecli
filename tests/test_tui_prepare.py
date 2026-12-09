@@ -544,6 +544,77 @@ async def test_manual_material_choice_survives_late_ams_detection(tmp_path):
     finally:
         gate.set()
 
+
+async def test_slicer_preflight_runs_off_event_loop_and_updates_notice(tmp_path, monkeypatch):
+    """PrepareScreen mounts and focuses #source-input while slicer preflight runs."""
+    import threading
+
+    _install_ready_settings(tmp_path)
+    started = threading.Event()
+    gate = threading.Event()
+
+    def slow_preflight(_settings):
+        started.set()
+        gate.wait(10)
+        return "OrcaSlicer not found"
+
+    monkeypatch.setattr("bambu_cli.tui.screens.prepare.slicer_preflight_problem", slow_preflight)
+    app = PlateApp(_args(), _deps())
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare_nowait(pilot)
+            await _wait_for(started.is_set, pilot)
+            # Screen is already mounted and focused while preflight is blocked.
+            assert app.focused is screen.query_one("#source-input", Input)
+            notice = screen.query_one("#slicer-notice", Static)
+            assert not notice.has_class("shown")
+
+            gate.set()
+            await pilot.app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert notice.has_class("shown")
+            assert "OrcaSlicer" in _text(notice)
+    finally:
+        gate.set()
+
+
+async def test_escaping_during_slicer_preflight_ignores_late_result(tmp_path, monkeypatch):
+    """Leaving PrepareScreen while slicer preflight is in flight discards the late result."""
+    import threading
+
+    _install_ready_settings(tmp_path)
+    started = threading.Event()
+    gate = threading.Event()
+
+    def slow_preflight(_settings):
+        started.set()
+        gate.wait(10)
+        return "OrcaSlicer not found"
+
+    monkeypatch.setattr("bambu_cli.tui.screens.prepare.slicer_preflight_problem", slow_preflight)
+    app = PlateApp(_args(), _deps())
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare_nowait(pilot)
+            notice = screen.query_one("#slicer-notice", Static)
+            await _wait_for(started.is_set, pilot)
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, PrepareScreen)
+
+            gate.set()
+            await pilot.app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app.is_running is True
+            assert not notice.has_class("shown")
+    finally:
+        gate.set()
+
 def test_message_less_prepare_failure_is_not_diagnosed_as_unreachable(tmp_path):
     """A blank OSError from the slicer is a prepare failure, not a dead printer."""
     from bambu_cli.tui.services import PipelineService
