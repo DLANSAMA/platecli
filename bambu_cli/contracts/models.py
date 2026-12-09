@@ -320,6 +320,63 @@ class Gcode(Contract):
 
 
 @dataclass(frozen=True)
+class AmsStatus(Contract):
+    schema_name: ClassVar[str] = "ams_status"
+    schema_title: ClassVar[str] = "platecli ams status success envelope"
+
+    keep_none: ClassVar[frozenset[str]] = frozenset({"ams"})
+
+    status: Literal["ok"]
+    command: Literal["ams"]
+    ams: AmsState | None = None
+
+
+@dataclass(frozen=True)
+class AmsSet(Contract):
+    schema_name: ClassVar[str] = "ams_set"
+    schema_title: ClassVar[str] = "platecli ams set success envelope"
+
+    status: Literal["ams_filament_set"]
+    command: Literal["ams"]
+    unit: int
+    slot: int
+    tray_type: str
+    set: bool
+    applied: bool = False
+
+
+@dataclass(frozen=True)
+class AmsChange(Contract):
+    schema_name: ClassVar[str] = "ams_change"
+    schema_title: ClassVar[str] = "platecli ams change success or confirmation envelope"
+
+    status: Literal["ams_tray_changed", "confirmation_required"]
+    command: Literal["ams"]
+    changed: bool
+    #: True when the printer's report confirmed the effect; AMS commands carry
+    #: no MQTT ack, so read-back is the verification. False means sent but not
+    #: yet observed (feeding can take a while).
+    applied: bool = False
+    next_command: list[str] | None = None
+
+
+@dataclass(frozen=True)
+class AmsRetryLoad(Contract):
+    """Runout recovery: `ams_control` `resume` — the printer auto-matches a backup spool."""
+
+    schema_name: ClassVar[str] = "ams_retry_load"
+    schema_title: ClassVar[str] = "platecli ams retry-load success or confirmation envelope"
+
+    status: Literal["ams_retry_load", "confirmation_required"]
+    command: Literal["ams"]
+    #: True when the printer went back to printing (the auto-match fed a
+    #: backup spool). Read-back verified, as AMS commands carry no MQTT ack.
+    resumed: bool
+    applied: bool = False
+    next_command: list[str] | None = None
+
+
+@dataclass(frozen=True)
 class Files(Contract):
     schema_name: ClassVar[str] = "files"
     schema_title: ClassVar[str] = "platecli files listing envelope"

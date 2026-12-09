@@ -452,6 +452,60 @@ shows each AMS unit's trays (filament type, colour, and remaining %), labelled t
 tray (absolute index `unit * 4 + slot`); feed the `slot` indexes to
 `--ams-mapping` when printing with `--use-ams`.
 
+### Controlling the AMS directly
+
+`plate ams` is a command group over the same data and the AMS control commands
+the printer accepts:
+
+```bash
+plate ams status                    # the tray view, standalone
+plate ams set --slot 1 --type PLA --color F55A74FF \
+    --nozzle-temp-min 190 --nozzle-temp-max 240
+plate ams change --slot 2 --temp 230 --confirm
+plate ams retry-load --confirm      # runout recovery: auto-match a backup spool
+```
+
+`ams set` edits a slot's filament identity (type, colour, nozzle-temperature
+window) — the same thing Bambu Studio's slot editor does when a spool is
+re-labelled or a colour is renamed. It is metadata only: the printer reads it
+the next time that slot feeds, and no filament moves, so it needs no
+`--confirm`. The firmware needs the filament profile code with the identity:
+`--tray-info-idx GFA01` is Bambu PLA Matte, `GFA00` PLA Basic, `GFG02` PETG HF,
+`GFA05` PLA Silk — the `filament_id` shown in Bambu Studio's filament profile.
+Without it the A1 (01.05.00.00) silently ignores the setting.
+
+`ams change` tells the printer to feed another slot (the `ams_change_filament`
+command Bambu Studio sends). Because filament moves it requires `--confirm`,
+like pause/resume. `--temp` pre-heats the nozzle for the new filament; without
+it the printer feeds at the current nozzle temperature. On the tested A1
+(01.05.00.00) the command was accepted while idle-printing could not be
+exercised end-to-end; during a runout pause the firmware ignored it — the
+A1's own pause screen is the reliable path for a mid-print switch after a
+runout. `--unit` selects an AMS unit (default 0). AMS HT units are refused for
+now, the same as `--ams-mapping`, because how those commands number an AMS HT
+tray is not known yet.
+
+`ams retry-load --confirm` is the runout-recovery command: after a spool runs
+out and the print pauses, it sends the `ams_control` `resume` action the
+printer's own pause screen uses. The printer then **auto-matches a backup
+spool** — same filament type, nearest colour — feeds it, and resumes printing;
+the slot choice is the firmware's, not an argument. Verified live on the A1
+with a BMCU (a community AMS Lite clone; the printer reports it as an AMS
+Lite): a runout-paused print at 81% resumed on another slot's PLA and finished.
+The `--json` payload reports `"resumed": true` and `"applied"` — true when the
+read-back saw the print running again (feeding takes a while; `false` means
+sent but not yet observed, e.g. when no backup spool matches).
+
+AMS commands get no MQTT acknowledgement, so plate verifies them by reading
+the tray state back (`"applied": true` in the `--json` payload); `false` means
+sent but not yet seen in the printer's report — check `plate ams status`.
+
+These commands follow the shape Bambu Studio sends and are verified live on
+the A1 + BMCU (a community AMS Lite clone; the printer reports it as an AMS
+Lite) — other models and genuine AMS Lite hardware are believed to use the
+same commands but have not run them. On the A1, an AMS Lite's trays appear in
+`ams status` as the printer reports them.
+
 ## Orientation: how the model sits on the plate
 
 Before OrcaSlicer runs, platecli decides which way up the model is printed, and
@@ -564,7 +618,7 @@ or manually.
 
 `--sim` (simulation mode) replaces the real printer with a **canned** local stub — fixed status, files, and camera bytes. It is not a protocol test of MQTT/FTPS. Use it to develop agents and scripts without hardware.
 
-Destructive and physical actions — starting a print, pausing or resuming a print, stopping a job, deleting a file, or sending raw G-code — are gated behind an explicit `--confirm` flag. `print`, `stop`, `pause`, `resume`, `delete`, and `gcode` refuse without it (exit code `5`, `"status": "confirmation_required"`) and the printer is untouched. `job` / `send` without `--confirm` still download, slice, and upload, then exit `0` with `"status": "uploaded_not_printed"` — only the print step is withheld. Note this is a gate against accidents, not an authorization boundary: anything that can run `plate` can also pass `--confirm`.
+Destructive and physical actions — starting a print, pausing or resuming a print, stopping a job, deleting a file, sending raw G-code, or feeding AMS filament (`ams change`, `ams retry-load`) — are gated behind an explicit `--confirm` flag. `print`, `stop`, `pause`, `resume`, `delete`, `gcode`, `ams change`, and `ams retry-load` refuse without it (exit code `5`, `"status": "confirmation_required"`) and the printer is untouched. `job` / `send` without `--confirm` still download, slice, and upload, then exit `0` with `"status": "uploaded_not_printed"` — only the print step is withheld. Note this is a gate against accidents, not an authorization boundary: anything that can run `plate` can also pass `--confirm`.
 
 ```bash
 # Inspect printer state without hardware
@@ -590,7 +644,7 @@ If the file, the printer or any slicing or print option changed in between, the 
 - **Printables downloads** — platecli fetches files from Printables *on your behalf*, from your own machine and network — the same file you would get by clicking Download. It identifies itself honestly as `platecli/<version>`, keeps at least one second between requests to the same host, and honors `Retry-After`. Your use is subject to [Printables' terms of service](https://www.printables.com/legal/terms-of-use) and to the individual model's own licence (often a Creative Commons variant with attribution, non-commercial, or no-derivatives conditions). platecli grants you no rights to any downloaded model — check the licence on the model page before printing, remixing, redistributing, or selling. The Printables API used for resolution is undocumented and may change or stop working without notice.
 - **Safe extraction** — ZIP archives containing model files are fully supported. Existing files are kept safe by creating a numbered sibling such as `model-1.stl`. URL downloads and ZIP extraction have a 2048 MB safety limit, adjustable via `--max-download-mb`.
 - **Modularity** — Run steps individually using `download`, `slice`, `upload`, or `print`.
-- **Safety first** — `print`, `pause`, `resume`, `stop`, `delete`, and raw `gcode` refuse without `--confirm` (exit code `5`). `job` / `send` without `--confirm` still upload and exit `0` with `"status": "uploaded_not_printed"`; only the print step is withheld.
+- **Safety first** — `print`, `pause`, `resume`, `stop`, `delete`, `ams change`, `ams retry-load`, and raw `gcode` refuse without `--confirm` (exit code `5`). `job` / `send` without `--confirm` still upload and exit `0` with `"status": "uploaded_not_printed"`; only the print step is withheld.
 - **TLS pinning** — Pin the printer’s self-signed cert with `cert_fingerprint` (setup/doctor can capture it). Prefer this over `insecure_tls`.
 - **SSRF-hardened downloads** — Private/loopback targets are refused unless you pass `--allow-private-ips` for that invocation.
 - **Diagnostics** — Network, FTPS, and MQTT health checking with `doctor` and `preflight`.

@@ -9,6 +9,7 @@ from bambu_cli.context import RuntimeContext
 
 def test_cmd_print_uses_context_printer():
     fake_printer = MagicMock()
+    fake_printer.print_url.return_value = "file:///sdcard/model/model.gcode"
     ctx = MagicMock(spec=RuntimeContext)
     ctx.printer.return_value = fake_printer
     ctx.settings = argparse.Namespace(printer_model="P1P")

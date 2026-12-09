@@ -7,18 +7,34 @@ generated. Both must stay under the 350 °C nozzle / 150 °C bed ceilings that
 such as ``M104 S2200`` must not reach the heater because it came in by another
 path.
 
-Rank 10: stdlib and ``constants`` only.
+Rank 10: stdlib, ``constants``, and ``ziputil`` only.
 """
 
 from __future__ import annotations
 
+import io
 import re
 import zipfile
-import zlib
 
-from bambu_cli.constants import MAX_BED_TEMP_C, MAX_CHAMBER_TEMP_C, MAX_NOZZLE_TEMP_C
+from bambu_cli.constants import (
+    MAX_BED_TEMP_C,
+    MAX_CHAMBER_TEMP_C,
+    MAX_GCODE_ARCHIVE_BYTES,
+    MAX_GCODE_MEMBER_BYTES,
+    MAX_NOZZLE_TEMP_C,
+)
+from bambu_cli.ziputil import (
+    ZIP_READ_ERRORS,
+    ZipBudget,
+    ZipSizeLimitError,
+    format_byte_limit,
+    open_bounded_member,
+    read_bounded_member,
+)
 
 __all__ = [
+    "MAX_GCODE_ARCHIVE_BYTES",
+    "MAX_GCODE_MEMBER_BYTES",
     "MAX_LINE_BYTES",
     "archive_heater_problem",
     "file_heater_problem",
@@ -117,21 +133,30 @@ def heater_problem(gcode):
 _EOL = re.compile(rb"\r\n|\r|\n")
 _CHUNK = 1 << 20
 MAX_LINE_BYTES = 1 << 20
-_READ_ERRORS = (OSError, EOFError, RuntimeError, NotImplementedError, zipfile.BadZipFile, zlib.error)
+_READ_ERRORS = ZIP_READ_ERRORS
 
 
 class _LineTooLong(ValueError):
     pass
 
 
-def _lines(fh):
+def _lines(fh, *, max_bytes=None, member=""):
     """Every line of the binary stream ``fh``; a line over MAX_LINE_BYTES raises _LineTooLong."""
     pending = b""
     count = 0
+    total = 0
     while True:
         chunk = fh.read(_CHUNK)
         if not chunk:
             break
+        if max_bytes is not None:
+            total += len(chunk)
+            if total > max_bytes:
+                raise ZipSizeLimitError(
+                    f"{member or 'G-code stream'} exceeded the {format_byte_limit(max_bytes)} size limit.",
+                    member=member,
+                    limit=max_bytes,
+                )
         data = pending + chunk
         # Hold back a trailing CR: the LF that would make it CRLF may start the next chunk.
         held = b"\r" if data.endswith(b"\r") else b""
@@ -145,25 +170,27 @@ def _lines(fh):
         yield from _EOL.split(pending)
 
 
-def _heater_codes(fh):
+def _heater_codes(fh, *, max_bytes=None, member=""):
     """``(line number, code)`` for every heater-command line: the part before ``;``.
 
     Comments in a sliced file are prose ("; set nozzle temperature"), not
     parameters; only the code before ";" reaches the firmware.
     """
-    for number, raw in enumerate(_lines(fh), 1):
+    for number, raw in enumerate(_lines(fh, max_bytes=max_bytes, member=member), 1):
         if _HEATER_LINE.match(raw):
             yield number, raw.split(b";", 1)[0].decode("utf-8", errors="replace").strip()
 
 
-def _lines_problem(fh, member):
+def _lines_problem(fh, member, *, max_bytes=None):
     try:
-        for number, code in _heater_codes(fh):
+        for number, code in _heater_codes(fh, max_bytes=max_bytes, member=member):
             problem = heater_problem(code)
             if problem:
                 return f"{member} line {number}: {problem}"
     except _LineTooLong as exc:
         return f"{member} line {exc.args[0]} is over {MAX_LINE_BYTES >> 20} MiB, too long to check"
+    except ZipSizeLimitError as exc:
+        return str(exc)
     return None
 
 
@@ -175,10 +202,13 @@ def _gcode_members(archive):
 
 def archive_heater_problem(archive: zipfile.ZipFile) -> str | None:
     """Why any ``.gcode`` entry in an already-open 3MF ``ZipFile`` breaks the limits, or None."""
+    budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
     for info in _gcode_members(archive):
         try:
-            with archive.open(info) as fh:
+            with open_bounded_member(archive, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
                 problem = _lines_problem(fh, info.filename)
+        except ZipSizeLimitError as exc:
+            return str(exc)
         except _READ_ERRORS as exc:
             return f"could not read {info.filename} to check its temperatures ({type(exc).__name__})"
         if problem:
@@ -207,7 +237,7 @@ def file_heater_problem(path):
     if name.endswith(".gcode"):
         try:
             with open(path, "rb") as fh:
-                return _lines_problem(fh, _basename(path))
+                return _lines_problem(fh, _basename(path), max_bytes=MAX_GCODE_MEMBER_BYTES)
         except OSError as exc:
             return f"could not read it to check its temperatures ({type(exc).__name__})"
     if name.endswith(".3mf"):
@@ -221,10 +251,14 @@ def zip_member_heater_problem(archive_path, info):
     if not name.endswith((".gcode", ".3mf")):
         return None
     try:
-        with zipfile.ZipFile(archive_path) as outer, outer.open(info) as fh:
+        with zipfile.ZipFile(archive_path) as outer:
             if name.endswith(".gcode"):
-                return _lines_problem(fh, _basename(info.filename))
-            return _archive_problem(fh)
+                with open_bounded_member(outer, info, MAX_GCODE_MEMBER_BYTES) as fh:
+                    return _lines_problem(fh, _basename(info.filename))
+            data = read_bounded_member(outer, info, MAX_GCODE_ARCHIVE_BYTES)
+        return _archive_problem(io.BytesIO(data))
+    except ZipSizeLimitError as exc:
+        return str(exc)
     except _READ_ERRORS as exc:
         return f"could not read {info.filename} to check its temperatures ({type(exc).__name__})"
 
@@ -239,8 +273,8 @@ def _targets(code):
             yield heater[0], float(value)
 
 
-def _peaks_in(fh, peaks):
-    for _number, code in _heater_codes(fh):
+def _peaks_in(fh, peaks, *, max_bytes=None, member=""):
+    for _number, code in _heater_codes(fh, max_bytes=max_bytes, member=member):
         for label, value in _targets(code):
             if label == "chamber":  # confirmation screens show nozzle and bed only
                 continue
@@ -259,13 +293,16 @@ def peak_heater_targets(path):
     try:
         if name.endswith(".gcode"):
             with open(path, "rb") as fh:
-                _peaks_in(fh, peaks)
+                _peaks_in(fh, peaks, max_bytes=MAX_GCODE_MEMBER_BYTES, member=_basename(path))
         elif name.endswith(".3mf"):
+            budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
             with zipfile.ZipFile(path) as archive:
                 for info in _gcode_members(archive):
-                    with archive.open(info) as fh:
+                    with open_bounded_member(archive, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
                         _peaks_in(fh, peaks)
-    except (*_READ_ERRORS, ValueError):
+    except _READ_ERRORS:
+        return None
+    except ValueError:
         return None
     return peaks
 
