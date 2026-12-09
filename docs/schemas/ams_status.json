@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platecli.local/schemas/ams_status.json",
+  "title": "platecli ams status success envelope",
+  "type": "object",
+  "required": [
+    "status",
+    "command"
+  ],
+  "properties": {
+    "status": {
+      "const": "ok",
+      "type": "string"
+    },
+    "command": {
+      "const": "ams",
+      "type": "string"
+    },
+    "ams": {
+      "properties": {
+        "active_tray": {
+          "type": "integer"
+        },
+        "units": {
+          "items": {
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "humidity": {
+                "type": "integer"
+              },
+              "temp": {
+                "type": "number"
+              },
+              "trays": {
+                "items": {
+                  "properties": {
+                    "slot": {
+                      "type": "integer"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "color": {
+                      "type": "string"
+                    },
+                    "remain": {
+                      "type": "integer"
+                    },
+                    "empty": {
+                      "type": "boolean"
+                    },
+                    "active": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object",
+                  "required": [],
+                  "additionalProperties": true
+                },
+                "type": "array"
+              }
+            },
+            "type": "object",
+            "required": [],
+            "additionalProperties": true
+          },
+          "type": "array"
+        },
+        "external_tray": {
+          "properties": {
+            "slot": {
+              "type": "integer"
+            },
+            "type": {
+              "type": "string"
+            },
+            "color": {
+              "type": "string"
+            },
+            "remain": {
+              "type": "integer"
+            },
+            "empty": {
+              "type": "boolean"
+            },
+            "active": {
+              "type": "boolean"
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [],
+          "additionalProperties": true
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [],
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

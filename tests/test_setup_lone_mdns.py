@@ -117,11 +117,22 @@ def test_a_flagged_address_can_still_be_chosen_on_purpose(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("ip", ["0.0.0.0", "224.0.0.251", "::"])
 def test_an_unusable_address_is_dropped(tmp_path, monkeypatch, ip):
-    data, asked, logged, error = _run_setup(tmp_path, monkeypatch, [(P1P, ip)], [])
+    data, asked, logged, error = _run_setup(tmp_path, monkeypatch, [(P1P, ip)], ["n"])
     assert data is None
-    assert error is not None and error.exit_code == 2  # no printers found
-    assert asked == []
+    assert error is not None and error.exit_code == 2  # no printers found, manual declined
+    assert asked == ["Would you like to perform a manual configuration instead? [Y/n]: "]
     assert any("Skipping" in line and "cannot be a printer's address" in line for line in logged)
+
+
+def test_unusable_address_dropped_accepting_manual_fallback(tmp_path, monkeypatch):
+    answers = ["y", "192.168.1.88", "01P00AMANUAL", "87654321", "P1S"]
+    data, asked, logged, error = _run_setup(tmp_path, monkeypatch, [(P1P, "0.0.0.0")], answers)
+    assert error is None
+    assert asked[0] == "Would you like to perform a manual configuration instead? [Y/n]: "
+    assert asked[1].startswith("Enter Printer IP Address")
+    assert any("Skipping" in line and "cannot be a printer's address" in line for line in logged)
+    assert data["printer_ip"] == "192.168.1.88"
+    assert data["serial"] == "01P00AMANUAL"
 
 
 def test_choosing_a_flagged_one_of_several_asks_again(tmp_path, monkeypatch):

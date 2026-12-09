@@ -31,15 +31,15 @@ PLATE_DARK = Theme(
 
 PLATE_LIGHT = Theme(
     name="platecli-light",
-    primary="#0F766E",
+    primary="#0C665F",
     secondary="#0369A1",
     accent="#B45309",
     foreground="#1F2328",
     background="#F6F8FA",
     surface="#FFFFFF",
     panel="#E3E8EE",
-    success="#15803D",
-    warning="#A16207",
+    success="#136832",
+    warning="#854D0E",
     error="#B91C1C",
     dark=False,
 )

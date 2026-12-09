@@ -11,6 +11,7 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from bambu_cli.commands.ams import cmd_ams
     from bambu_cli.commands.device import (
         cmd_light,
         cmd_pause,
@@ -43,6 +44,7 @@ if TYPE_CHECKING:
     from bambu_cli.commands.tui_cmd import cmd_tui
 
 _EXPORTS: dict[str, tuple[str, str]] = {
+    "cmd_ams": ("bambu_cli.commands.ams", "cmd_ams"),
     "cmd_light": ("bambu_cli.commands.device", "cmd_light"),
     "cmd_pause": ("bambu_cli.commands.device", "cmd_pause"),
     "cmd_resume": ("bambu_cli.commands.device", "cmd_resume"),
@@ -70,6 +72,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 
 __all__ = [
     "_offer_pin_fingerprint",
+    "cmd_ams",
     "cmd_config",
     "cmd_delete",
     "cmd_doctor",

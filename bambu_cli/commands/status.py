@@ -2,6 +2,7 @@
 
 import dataclasses
 
+from bambu_cli.ams import tray_label, unit_label
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.context import RuntimeContext
 from bambu_cli.contracts import PrinterState, Status
@@ -45,7 +46,7 @@ def _show(line):
 
 def cmd_status(args, ctx=None):
     """Query and display the printer's current status."""
-    from bambu_cli.ams import parse_ams, tray_label, unit_label
+    from bambu_cli.ams import parse_ams
     from bambu_cli.constants import EXIT_NETWORK_ERROR
 
     ctx = ctx or RuntimeContext.for_request(args)
@@ -100,24 +101,34 @@ def cmd_status(args, ctx=None):
     if developer_mode(data) is False:
         logger.warning(DEVELOPER_MODE_OFF_WARNING)
 
-    if ams:
-        if ams.get("units"):
-            logger.info("   AMS:")
-            for unit in ams["units"]:
-                title = f"AMS {unit_label(unit['id'])}"
-                _show(f"     {title} (humidity {unit['humidity']}, {unit['temp']}°C)")
-                for tray in unit["trays"]:
-                    marker = "▶ " if tray["active"] else "  "
-                    label = tray_label(unit["id"], tray["slot"])
-                    if tray["empty"]:
-                        _show(f"       {marker}{label}: empty")
-                    else:
-                        color = f" #{tray['color']}" if tray["color"] else ""
-                        remain = f" | {tray['remain']}%" if tray["remain"] is not None else ""
-                        _show(f"       {marker}{label}: {tray['type']}{color}{remain}")
-        ext_tray = ams.get("external_tray")
-        if ext_tray and not ext_tray.get("empty"):
-            marker = "▶ " if ext_tray.get("active") else "  "
-            color = f" #{ext_tray['color']}" if ext_tray.get("color") else ""
-            remain = f" | {ext_tray['remain']}%" if ext_tray.get("remain") is not None else ""
-            _show(f"   External Spool: {marker}{ext_tray.get('type')}{color}{remain}")
+    print_ams_view(ams, indent="   ")
+
+
+def print_ams_view(ams, indent="   "):
+    """The human AMS view shared by `status` and `ams status`; no-op when ``ams`` is falsy."""
+
+    def _show_ams(line):
+        logger.info(display_safe(f"{indent}{line}"))
+
+    if not ams:
+        return
+    if ams.get("units"):
+        logger.info(f"{indent}AMS:")
+        for unit in ams["units"]:
+            title = f"AMS {unit_label(unit['id'])}"
+            _show_ams(f"  {title} (humidity {unit['humidity']}, {unit['temp']}°C)")
+            for tray in unit["trays"]:
+                marker = "▶ " if tray["active"] else "  "
+                label = tray_label(unit["id"], tray["slot"])
+                if tray["empty"]:
+                    _show_ams(f"    {marker}{label}: empty")
+                else:
+                    color = f" #{tray['color']}" if tray["color"] else ""
+                    remain = f" | {tray['remain']}%" if tray["remain"] is not None else ""
+                    _show_ams(f"    {marker}{label}: {tray['type']}{color}{remain}")
+    ext_tray = ams.get("external_tray")
+    if ext_tray and not ext_tray.get("empty"):
+        marker = "▶ " if ext_tray.get("active") else "  "
+        color = f" #{ext_tray['color']}" if ext_tray.get("color") else ""
+        remain = f" | {ext_tray['remain']}%" if ext_tray.get("remain") is not None else ""
+        _show_ams(f"External Spool: {marker}{ext_tray.get('type')}{color}{remain}")

@@ -476,6 +476,14 @@ HelpScreen {
     background: $primary 40%;
 }
 
+.settings-input > .input--placeholder {
+    color: $text-muted;
+}
+
+.settings-input:focus > .input--placeholder {
+    color: auto 75%;
+}
+
 /* Select wraps its value in SelectCurrent, which brings its own border,
    background and padding — all of which break the one-row rhythm. */
 .settings-input SelectCurrent {

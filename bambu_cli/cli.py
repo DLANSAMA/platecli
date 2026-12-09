@@ -6,7 +6,7 @@ import bambu_cli.utils as utils
 from bambu_cli.errors import BambuError
 
 # Logging
-from bambu_cli.logging_utils import logger, safe_log_error
+from bambu_cli.logging_utils import TerminalSafeLogFilter, logger, safe_log_error
 
 # Path / JSON / argparse helpers extracted from this module (roadmap B.4).
 # Aliased to their historical underscore names for internal use here.
@@ -56,6 +56,19 @@ def _ensure_printer_factory():
 _ensure_printer_factory()
 
 
+class _CurrentStderrFilter(logging.Filter):
+    """Keep a stderr StreamHandler bound to the active ``sys.stderr``."""
+
+    def __init__(self, handler: logging.Handler) -> None:
+        super().__init__()
+        self._handler = handler
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(self._handler, logging.StreamHandler) and self._handler.stream is not sys.stderr:
+            self._handler.stream = sys.stderr
+        return True
+
+
 def setup_logging(verbose=False, json_mode=False):
     logging_module = logging
     sys_module = sys
@@ -66,6 +79,7 @@ def setup_logging(verbose=False, json_mode=False):
         handler = logging_module.StreamHandler(stream)
         formatter = logging_module.Formatter("%(levelname)s: %(message)s")
         handler.setFormatter(formatter)
+        handler.addFilter(_CurrentStderrFilter(handler))
     else:
         try:
             from rich.console import Console
@@ -85,6 +99,9 @@ def setup_logging(verbose=False, json_mode=False):
             handler = logging_module.StreamHandler(stream)
             formatter = logging_module.Formatter("%(levelname)s: %(message)s")
             handler.setFormatter(formatter)
+            handler.addFilter(_CurrentStderrFilter(handler))
+
+    handler.addFilter(TerminalSafeLogFilter())
 
     level = logging_module.DEBUG if verbose else logging_module.INFO
     root = logging_module.getLogger()
