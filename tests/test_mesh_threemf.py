@@ -241,6 +241,66 @@ def test_triangle_budget(tmp_path, monkeypatch):
         load_3mf(p)
 
 
+@pytest.mark.security
+def test_flatten_dag_triangle_budget_refused(tmp_path, monkeypatch):
+    # Tiny 12-triangle leaf expanded via an acyclic 4-way component DAG:
+    # 12 * 4^3 = 768 flattened triangles, well above the capped budget of 100.
+    objs: dict = {"1": box()}
+    for obj_id in range(2, 5):
+        objs[str(obj_id)] = [(str(obj_id - 1), None, None) for _ in range(4)]
+    p = write_3mf(tmp_path / "dag.3mf", objs, [("4", None)])
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 100)
+    with pytest.raises(threemf.MeshError, match="more than 100 triangles"):
+        load_3mf(p)
+
+
+@pytest.mark.security
+def test_flatten_multi_item_shared_triangle_budget_refused(tmp_path, monkeypatch):
+    # Each <item> is 12 triangles (under the cap of 20), but two items total 24 > 20.
+    p = write_3mf(tmp_path / "multi.3mf", {"1": box()}, [("1", None), ("1", SHIFT)])
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 20)
+    with pytest.raises(threemf.MeshError, match="more than 20 triangles"):
+        load_3mf(p)
+
+
+@pytest.mark.security
+def test_flatten_vertex_budget_refused(tmp_path, monkeypatch):
+    # 1 triangle with 10 vertices: 2 items = 2 triangles (under cap 5) but 20 vertices > 5 * 3 = 15.
+    verts = "".join(f'<vertex x="{i}" y="0" z="0"/>' for i in range(10))
+    xml = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        f'<object id="1"><mesh><vertices>{verts}</vertices>'
+        '<triangles><triangle v1="0" v2="1" v3="2"/></triangles></mesh></object>'
+        '</resources><build><item objectid="1"/><item objectid="1"/></build></model>'
+    )
+    p = write_3mf(tmp_path / "verts.3mf", {}, [], xml=xml)
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 5)
+    with pytest.raises(threemf.MeshError, match="more than 15 vertices"):
+        load_3mf(p)
+
+
+@pytest.mark.security
+def test_flatten_empty_leaf_dag_visit_budget_refused(tmp_path, monkeypatch):
+    # Empty leaf (0 triangles) referenced by a branching DAG hits the visit cap
+    # without ever touching the triangle or vertex counters.
+    objs: dict = {"1": []}
+    for obj_id in range(2, 6):
+        objs[str(obj_id)] = [(str(obj_id - 1), None, None) for _ in range(4)]
+    p = write_3mf(tmp_path / "empty_dag.3mf", objs, [("5", None)])
+    monkeypatch.setattr(threemf, "_MAX_COMPONENT_VISITS", 50)
+    with pytest.raises(threemf.MeshError, match="exceeds 50 component visits"):
+        load_3mf(p)
+
+
+def test_flatten_valid_shared_dag_within_budget(tmp_path, monkeypatch):
+    # 12-triangle box referenced twice via a shared component = 24 triangles (exact budget).
+    objs: dict = {"1": box(), "2": [("1", None, None), ("1", SHIFT, None)]}
+    p = write_3mf(tmp_path / "ok_dag.3mf", objs, [("2", None)])
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 24)
+    t = load_3mf(p)
+    assert t.mesh.triangle_count == 24
+
+
 def test_two_items_merge(tmp_path):
     p = write_3mf(tmp_path / "two.3mf", {"1": box(1, 1, 1)}, [("1", None), ("1", "1 0 0 0 1 0 0 0 1 5 0 0")])
     t = load_3mf(p)
