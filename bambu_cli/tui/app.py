@@ -16,6 +16,7 @@ and ``q`` refuses to quit while an upload/print-start worker is still running.
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -133,8 +134,8 @@ class PlateApp(App):
         if callable(refresh):
             refresh()
 
-    def on_unmount(self) -> None:
-        self.release_mqtt()
+    async def on_unmount(self) -> None:
+        await asyncio.to_thread(self.release_mqtt)
 
     def release_mqtt(self) -> None:
         """Tear down the dashboard MQTT session. Idempotent."""
@@ -143,12 +144,12 @@ class PlateApp(App):
         if callable(closer):
             closer()
 
-    def action_quit(self) -> None:
+    async def action_quit(self) -> None:
         """Quit, unless a job worker is mid-flight (then say so and stay)."""
         if self._job_in_flight:
             self.notify("Upload in progress — wait for it to finish.", severity="warning")
             return
-        self.release_mqtt()
+        await asyncio.to_thread(self.release_mqtt)
         self.exit()
 
 
