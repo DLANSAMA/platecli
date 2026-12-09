@@ -794,3 +794,272 @@ def test_render_and_ansi_avoid_per_triangle_and_per_cell_call_amplification(monk
     lines = ansi_half_blocks(img)
     assert len(lines) == 10
 
+
+def _uv_sphere(stacks: int = 24, slices: int = 24, radius: float = 15.0) -> Mesh:
+    import math
+
+    from tests.mesh_shapes import make_mesh
+
+    verts: list[tuple[float, float, float]] = [(0.0, 0.0, radius)]
+    for i in range(1, stacks):
+        phi = math.pi * i / stacks
+        sp, cp = math.sin(phi), math.cos(phi)
+        for j in range(slices):
+            theta = 2.0 * math.pi * j / slices
+            verts.append((radius * sp * math.cos(theta), radius * sp * math.sin(theta), radius * cp))
+    verts.append((0.0, 0.0, -radius))
+    south = len(verts) - 1
+    tris: list[tuple[int, int, int]] = []
+    for j in range(slices):
+        jn = (j + 1) % slices
+        tris.append((0, 1 + j, 1 + jn))
+    for i in range(stacks - 2):
+        r0 = 1 + i * slices
+        r1 = 1 + (i + 1) * slices
+        for j in range(slices):
+            jn = (j + 1) % slices
+            tris.append((r0 + j, r1 + j, r1 + jn))
+            tris.append((r0 + j, r1 + jn, r0 + jn))
+    last_ring = 1 + (stacks - 2) * slices
+    for j in range(slices):
+        jn = (j + 1) % slices
+        tris.append((last_ring + j, south, last_ring + jn))
+    return make_mesh(verts, tris)
+
+
+def _filleted_cylinder(
+    radial_segs: int = 32,
+    fillet_segs: int = 6,
+    radius: float = 12.0,
+    height: float = 20.0,
+    fillet: float = 2.5,
+) -> Mesh:
+    import math
+
+    from tests.mesh_shapes import make_mesh
+
+    profile: list[tuple[float, float]] = []
+    for k in range(fillet_segs + 1):
+        ang = -math.pi / 2 + (math.pi / 2) * (k / fillet_segs)
+        profile.append(((radius - fillet) + fillet * math.cos(ang), fillet + fillet * math.sin(ang)))
+    for k in range(fillet_segs + 1):
+        ang = (math.pi / 2) * (k / fillet_segs)
+        profile.append(((radius - fillet) + fillet * math.cos(ang), (height - fillet) + fillet * math.sin(ang)))
+    verts: list[tuple[float, float, float]] = [(0.0, 0.0, 0.0)]
+    for r, z in profile:
+        for j in range(radial_segs):
+            theta = 2.0 * math.pi * j / radial_segs
+            verts.append((r * math.cos(theta), r * math.sin(theta), z))
+    verts.append((0.0, 0.0, height))
+    top_center = len(verts) - 1
+    tris: list[tuple[int, int, int]] = []
+    for j in range(radial_segs):
+        jn = (j + 1) % radial_segs
+        tris.append((0, 1 + jn, 1 + j))
+    for i in range(len(profile) - 1):
+        r0 = 1 + i * radial_segs
+        r1 = 1 + (i + 1) * radial_segs
+        for j in range(radial_segs):
+            jn = (j + 1) % radial_segs
+            tris.append((r0 + j, r0 + jn, r1 + jn))
+            tris.append((r0 + j, r1 + jn, r1 + j))
+    last_ring = 1 + (len(profile) - 1) * radial_segs
+    for j in range(radial_segs):
+        jn = (j + 1) % radial_segs
+        tris.append((top_center, last_ring + j, last_ring + jn))
+    return make_mesh(verts, tris)
+
+
+def _flat_scan_reference_score(analyzer: Analyzer, rotation):
+    """Reference implementation matching the original flat normal-bin scan."""
+    rotation = orient.clean_matrix(rotation)
+    mesh, facets, bins = analyzer.mesh, analyzer.facets, analyzer.bins
+    up = rotation[2]
+    z = mesh._project_readonly(up)
+    zmin, zmax = min(z), max(z)
+    height = zmax - zmin
+    ux, uy, uz = up
+
+    overhang_total = 0.0
+    contact = 0.0
+    contact_raw = 0.0
+    contact_vertices: set[int] = set()
+    limit = zmin + orient.CONTACT_EPS_MM
+    tris = mesh.tris
+    nxs, nys, nzs, areas = facets.nx, facets.ny, facets.nz, facets.area
+    down_bin_cos = orient.DOWN_COS - 0.05
+    for normal, area, members in zip(bins.normal, bins.area, bins.members, strict=True):
+        facing = ux * normal[0] + uy * normal[1] + uz * normal[2]
+        if facing < -orient.OVERHANG_COS:
+            overhang_total += area
+        if facing >= -down_bin_cos:
+            continue
+        for t in members:
+            nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
+            if nzp >= -orient.DOWN_COS:
+                continue
+            i, j, k = tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]
+            if z[i] <= limit and z[j] <= limit and z[k] <= limit:
+                contact += areas[t] * -nzp
+                contact_raw += areas[t]
+                contact_vertices.update((i, j, k))
+    overhang = max(0.0, overhang_total - contact_raw)
+
+    stable = False
+    if contact >= orient.MIN_CONTACT_MM2:
+        r00, r01, r02 = rotation[0]
+        r10, r11, r12 = rotation[1]
+        xs, ys, zs = mesh.xs, mesh.ys, mesh.zs
+        hull = orient._hull(
+            [
+                (
+                    r00 * xs[i] + r01 * ys[i] + r02 * zs[i],
+                    r10 * xs[i] + r11 * ys[i] + r12 * zs[i],
+                )
+                for i in contact_vertices
+            ]
+        )
+        com = orient.apply(rotation, facets.centroid)
+        stable = orient._inside(hull, (com[0], com[1]), margin=1e-6 * analyzer.diag * analyzer.diag)
+
+    total = facets.total_area
+    score = (
+        overhang / total
+        + 0.15 * height / analyzer.diag
+        - 0.5 * min(contact / total, 0.25)
+        + (0.0 if stable else orient._UNSTABLE_PENALTY)
+        - (orient._FILE_POSE_BONUS if orient.is_identity(rotation) else 0.0)
+    )
+    return orient._ScoredPose(rotation, height, contact, overhang, stable, score, zmin)
+
+
+def test_coarse_hierarchy_and_height_filter_match_flat_reference():
+    # Asymmetric box, curved UV sphere (symmetric), asymmetric ellipsoid-like sphere,
+    # filleted cylinder, and a mesh with an injected degenerate zero-normal bin.
+    degen = box(10.0, 12.0, 14.0)
+    asym_sphere = _uv_sphere(stacks=20, slices=20, radius=15.0)
+    for idx in range(len(asym_sphere.xs)):
+        asym_sphere.xs[idx] *= 1.15
+        asym_sphere.ys[idx] *= 0.92
+
+    cases = [
+        ("box", box(20.0, 15.0, 10.0), True),
+        ("uv_sphere", _uv_sphere(stacks=24, slices=24, radius=15.0), False),
+        ("asym_sphere", asym_sphere, True),
+        ("filleted_cylinder", _filleted_cylinder(radial_segs=32, fillet_segs=6), True),
+        ("degenerate_bin", degen, True),
+    ]
+    extra_rotations = [
+        IDENTITY,
+        rotation_about("x", 37.0),
+        orient.matmul(rotation_about("y", 63.0), rotation_about("x", 125.0)),
+    ]
+
+    for name, mesh, check_exact_rank_order in cases:
+        an = Analyzer(mesh)
+        if name == "degenerate_bin":
+            # Inject a degenerate zero-normal bin to exercise Requirement 5 directly.
+            an.bins.keys.append((0, 0, 0))
+            an.bins.area.append(5.0)
+            an.bins.normal.append((0.0, 0.0, 0.0))
+            an.bins.members.append([0])
+            an._coarse_cells = orient._build_coarse_cells(an.bins)
+
+        # Verify every candidate rotation matches flat-scan reference via Analyzer.pose()
+        cands = an.candidate_rotations()
+        for r in cands:
+            got_pose = an.pose(r)
+            want_pose = _flat_scan_reference_score(an, r)
+            assert got_pose.rotation == want_pose.rotation
+            assert got_pose.stable == want_pose.stable
+            assert got_pose.height == pytest.approx(want_pose.height, abs=1e-9)
+            assert got_pose.contact_area == pytest.approx(want_pose.contact_area, abs=1e-9)
+            assert got_pose.overhang_area == pytest.approx(want_pose.overhang_area, abs=1e-9)
+            assert got_pose.score == pytest.approx(want_pose.score, abs=1e-9)
+            assert got_pose.size == pytest.approx(an._materialize(want_pose).size, abs=1e-9)
+
+        # Verify rank() matches flat-scan reference
+        got_ranked = an.rank()
+        want_scored = [_flat_scan_reference_score(an, r) for r in cands]
+        want_scored.sort(key=lambda p: p.score)
+        want_ranked = [an._materialize(p) for p in want_scored[: orient.MAX_FACES]]
+        assert len(got_ranked) == len(want_ranked)
+        for got, want in zip(got_ranked, want_ranked, strict=True):
+            if check_exact_rank_order:
+                assert got.rotation == want.rotation
+                assert got.size == pytest.approx(want.size, abs=1e-9)
+            assert got.stable == want.stable
+            assert got.height == pytest.approx(want.height, abs=1e-9)
+            assert got.contact_area == pytest.approx(want.contact_area, abs=1e-9)
+            assert got.overhang_area == pytest.approx(want.overhang_area, abs=1e-9)
+            assert got.score == pytest.approx(want.score, abs=1e-9)
+
+        # Verify single-pose Analyzer.pose() calls match flat-scan reference
+        for rot in extra_rotations:
+            got_pose = an.pose(rot)
+            want_pose = _flat_scan_reference_score(an, rot)
+            assert got_pose.rotation == want_pose.rotation
+            assert got_pose.stable == want_pose.stable
+            assert got_pose.height == pytest.approx(want_pose.height, abs=1e-9)
+            assert got_pose.contact_area == pytest.approx(want_pose.contact_area, abs=1e-9)
+            assert got_pose.overhang_area == pytest.approx(want_pose.overhang_area, abs=1e-9)
+            assert got_pose.score == pytest.approx(want_pose.score, abs=1e-9)
+
+
+def test_coarse_pruning_and_height_first_contact_filter():
+    # 1. Verify coarse-cell pruning skips the majority of fine bins on a curved UV sphere.
+    sphere = _uv_sphere(stacks=24, slices=24, radius=15.0)
+    an = Analyzer(sphere)
+    scanned_fine_bins = 0
+
+    class _CountingFineBins:
+        def __init__(self, items):
+            self._items = items
+
+        def __iter__(self):
+            nonlocal scanned_fine_bins
+            scanned_fine_bins += len(self._items)
+            return iter(self._items)
+
+    an._coarse_cells = [
+        (cx, cy, cz, cos_r, sin_r, cell_area, _CountingFineBins(fine_bins))  # type: ignore[misc]
+        for cx, cy, cz, cos_r, sin_r, cell_area, fine_bins in an._coarse_cells
+    ]
+    total_non_zero_bins = sum(1 for n in an.bins.normal if n != (0.0, 0.0, 0.0))
+    cand_count = len(an.candidate_rotations())
+    an.rank()
+    total_possible = total_non_zero_bins * cand_count
+    assert total_possible > 0
+    assert scanned_fine_bins < total_possible * 0.35
+
+    # 2. Verify height-first filtering avoids reading triangle normals for triangles above zmin + CONTACT_EPS_MM.
+    stacked = box(10.0, 10.0, 10.0, origin=(0.0, 0.0, 0.0))
+    upper = box(10.0, 10.0, 10.0, origin=(0.0, 0.0, 20.0))
+    off = stacked.vertex_count
+    stacked.xs.extend(upper.xs)
+    stacked.ys.extend(upper.ys)
+    stacked.zs.extend(upper.zs)
+    stacked.tris.extend(i + off for i in upper.tris)
+
+    an_stacked = Analyzer(stacked)
+    read_indices: set[int] = set()
+
+    class _TrackingArray:
+        def __init__(self, raw):
+            self._raw = raw
+
+        def __getitem__(self, idx: int) -> float:
+            read_indices.add(idx)
+            return self._raw[idx]
+
+    an_stacked.facets.nx = _TrackingArray(an_stacked.facets.nx)  # type: ignore[assignment]
+    an_stacked.facets.ny = _TrackingArray(an_stacked.facets.ny)  # type: ignore[assignment]
+    an_stacked.facets.nz = _TrackingArray(an_stacked.facets.nz)  # type: ignore[assignment]
+
+    pose = an_stacked.pose(IDENTITY)
+    assert pose.contact_area == pytest.approx(100.0, abs=1e-9)
+    # Lower box has triangles 0..11; upper floating box has triangles 12..23 (all at z >= 20 > CONTACT_EPS_MM).
+    assert read_indices, "expected bottom-face triangles on the bed to have their normals read"
+    assert all(t < 12 for t in read_indices), f"unexpected normal reads for floating triangles: {read_indices}"
+
+

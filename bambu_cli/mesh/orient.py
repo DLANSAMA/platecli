@@ -40,6 +40,8 @@ MIN_CONTACT_MM2 = 0.5
 MAX_FACES = 8
 _MAX_CANDIDATES = 32
 _BIN_STEPS = 24  # normal-bin resolution: about 2.4° per step
+_COARSE_STEPS = 3  # coarse spherical cell resolution for hierarchical pruning
+_CONE_MARGIN = 1e-12
 _SAME_DIRECTION_COS = math.cos(math.radians(3))
 _FILE_POSE_BONUS = 0.02
 _UNSTABLE_PENALTY = 10.0
@@ -106,6 +108,53 @@ def _bin_normals(mesh: Mesh) -> _Bins:
         except ValueError:
             bins.normal.append((0.0, 0.0, 0.0))
     return bins
+
+
+_FineBin = tuple[float, float, float, float, list[int]]
+_CoarseCell = tuple[float, float, float, float, float, float, list[_FineBin]]
+
+
+def _build_coarse_cells(bins: _Bins) -> list[_CoarseCell]:
+    """Group fine normal bins into coarse spherical cells with exact bounding cones."""
+    groups: dict[tuple[int, int, int], list[_FineBin]] = {}
+    q = _COARSE_STEPS
+    for normal, area, members in zip(bins.normal, bins.area, bins.members, strict=True):
+        nx, ny, nz = normal
+        if nx == 0.0 and ny == 0.0 and nz == 0.0:
+            continue
+        key = (round(nx * q), round(ny * q), round(nz * q))
+        entry: _FineBin = (nx, ny, nz, area, members)
+        bucket = groups.get(key)
+        if bucket is None:
+            groups[key] = [entry]
+        else:
+            bucket.append(entry)
+
+    cells: list[_CoarseCell] = []
+    for fine_bins in groups.values():
+        if len(fine_bins) == 1:
+            nx, ny, nz, area, _ = fine_bins[0]
+            cells.append((nx, ny, nz, 1.0, 0.0, area, fine_bins))
+            continue
+        sx = 0.0
+        sy = 0.0
+        sz = 0.0
+        cell_area = 0.0
+        for nx, ny, nz, area, _ in fine_bins:
+            sx += nx
+            sy += ny
+            sz += nz
+            cell_area += area
+        cx, cy, cz = normalize((sx, sy, sz))
+        cos_r = 1.0
+        for nx, ny, nz, _, _ in fine_bins:
+            dot = cx * nx + cy * ny + cz * nz
+            if dot < cos_r:
+                cos_r = dot
+        cos_r = max(-1.0, min(1.0, cos_r))
+        sin_r = math.sqrt(max(0.0, 1.0 - cos_r * cos_r))
+        cells.append((cx, cy, cz, cos_r, sin_r, cell_area, fine_bins))
+    return cells
 
 
 def _cross2(o: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -195,6 +244,7 @@ class Analyzer:
         self.mesh = mesh
         self.facets = mesh.facets()
         self.bins = _bin_normals(mesh)
+        self._coarse_cells = _build_coarse_cells(self.bins)
         lo, hi = mesh.bounds()
         self.diag = max(math.dist(lo, hi), 1e-6)
         self._ranked: list[_ScoredPose] | None = None
@@ -205,7 +255,7 @@ class Analyzer:
         cached = self._scored_cache.get(rotation)
         if cached is not None:
             return cached
-        mesh, facets, bins = self.mesh, self.facets, self.bins
+        mesh, facets = self.mesh, self.facets
         up = rotation[2]
         z = mesh._project_readonly(up)
         z_extents = _axis_extents(mesh, up)
@@ -226,22 +276,55 @@ class Analyzer:
         nxs, nys, nzs, areas = facets.nx, facets.ny, facets.nz, facets.area
         # Bins are ~2.4° wide, so test a slightly wider cone than DOWN_COS and
         # then decide per triangle.
-        down_bin_cos = DOWN_COS - 0.05
-        for normal, area, members in zip(bins.normal, bins.area, bins.members, strict=True):
-            facing = ux * normal[0] + uy * normal[1] + uz * normal[2]
-            if facing < -OVERHANG_COS:
-                overhang_total += area
-            if facing >= -down_bin_cos:
+        overhang_thresh = -OVERHANG_COS
+        overhang_skip = overhang_thresh + _CONE_MARGIN
+        overhang_all = overhang_thresh - _CONE_MARGIN
+        down_thresh = -(DOWN_COS - 0.05)
+        down_skip = down_thresh + _CONE_MARGIN
+        down_limit = -DOWN_COS
+        sqrt = math.sqrt
+        for cx, cy, cz, cos_r, sin_r, cell_area, fine_bins in self._coarse_cells:
+            d = ux * cx + uy * cy + uz * cz
+            if d * cos_r - sin_r >= overhang_skip:
                 continue
-            for t in members:
-                nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
-                if nzp >= -DOWN_COS:
+            if sin_r == 0.0:
+                if d < overhang_all and d >= down_skip:
+                    overhang_total += cell_area
                     continue
-                i, j, k = tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]
-                if z[i] <= limit and z[j] <= limit and z[k] <= limit:
-                    contact += areas[t] * -nzp
-                    contact_raw += areas[t]
-                    contact_vertices.update((i, j, k))
+            else:
+                sin_t = sqrt(max(0.0, 1.0 - d * d))
+                min_facing = -1.0 if d <= -cos_r else d * cos_r - sin_t * sin_r
+                if min_facing >= overhang_skip:
+                    continue
+                max_facing = 1.0 if d >= cos_r else d * cos_r + sin_t * sin_r
+                if max_facing < overhang_all and min_facing >= down_skip:
+                    overhang_total += cell_area
+                    continue
+            for nx, ny, nz, area, members in fine_bins:
+                facing = ux * nx + uy * ny + uz * nz
+                if facing < overhang_thresh:
+                    overhang_total += area
+                if facing >= down_thresh:
+                    continue
+                for t in members:
+                    t3 = 3 * t
+                    i = tris[t3]
+                    if z[i] > limit:
+                        continue
+                    j = tris[t3 + 1]
+                    if z[j] > limit:
+                        continue
+                    k = tris[t3 + 2]
+                    if z[k] > limit:
+                        continue
+                    nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
+                    if nzp < down_limit:
+                        a = areas[t]
+                        contact += a * -nzp
+                        contact_raw += a
+                        contact_vertices.add(i)
+                        contact_vertices.add(j)
+                        contact_vertices.add(k)
         overhang = max(0.0, overhang_total - contact_raw)
 
         stable = False
