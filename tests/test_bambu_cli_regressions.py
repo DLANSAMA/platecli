@@ -92,6 +92,10 @@ def _write_profiles(tmpdir):
         with open(p, "w") as fh:
             fh.write("{}")
         paths[nm] = p
+    fil_dir = os.path.join(tmpdir, "filament")
+    os.makedirs(fil_dir, exist_ok=True)
+    with open(os.path.join(fil_dir, "Bambu PLA Basic @base.json"), "w") as fh:
+        fh.write("{}")
     return paths
 
 # ---------------------------------------------------------------------------

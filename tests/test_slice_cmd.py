@@ -144,8 +144,10 @@ class TestBambuCmdSlice(unittest.TestCase):
         args.nozzle_temp = 220
         args.bed_temp = 60
 
-        # Let's just make all exists return True
+        # Let's just make all exists return True and expose one filament profile
         mock_exists.return_value = True
+        mock_isdir.return_value = True
+        mock_listdir.return_value = ["Bambu PLA Basic @base.json"]
 
         # Mock json load
         mock_json_load.return_value = {}
@@ -162,7 +164,11 @@ class TestBambuCmdSlice(unittest.TestCase):
         # Mock getsize
         mock_getsize.return_value = 10240  # 10KB
 
-        cmd_slice(args)
+        with patch(
+            "bambu_cli.slicer.cmd._resolve_filament_profile",
+            return_value=("/tmp/mock_profiles/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
+        ):
+            cmd_slice(args)
 
         # Check success message
         self.assertTrue(any("✅ Sliced: ./test_sliced.3mf" in call[0][0] for call in mock_logger.info.call_args_list))
@@ -210,6 +216,8 @@ class TestBambuCmdSlice(unittest.TestCase):
         args.bed_temp = 60
 
         mock_exists.return_value = True
+        mock_isdir.return_value = True
+        mock_listdir.return_value = ["Bambu PLA Basic @base.json"]
         mock_json_load.return_value = {}
 
         mock_temp = MagicMock()
@@ -221,7 +229,11 @@ class TestBambuCmdSlice(unittest.TestCase):
         mock_subprocess_run.return_value = mock_process
         mock_getsize.return_value = 10240
 
-        cmd_slice(args)
+        with patch(
+            "bambu_cli.slicer.cmd._resolve_filament_profile",
+            return_value=("/tmp/mock_profiles/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
+        ):
+            cmd_slice(args)
 
         # Verify advanced settings were passed to json.dump
         process_data = mock_json_dump.call_args_list[0][0][0]
@@ -465,6 +477,10 @@ class TestBambuCmdSliceEdgeCases(unittest.TestCase):
         with (
             settings_ctx(profiles_dir="/tmp", orca_slicer="/tmp/orca"),
             patch("platform.system", return_value="Windows"),
+            patch(
+                "bambu_cli.slicer.cmd._resolve_filament_profile",
+                return_value=("/tmp/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
+            ),
         ):
             cmd_slice(args)
 
@@ -632,6 +648,10 @@ class TestBambuCmdSliceEdgeCases(unittest.TestCase):
         with (
             settings_ctx(profiles_dir="/tmp", orca_slicer="/tmp/orca"),
             patch("platform.system", return_value="Windows"),
+            patch(
+                "bambu_cli.slicer.cmd._resolve_filament_profile",
+                return_value=("/tmp/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
+            ),
         ):
             with self.assertRaises((SystemExit, BambuError)) as cm:
                 cmd_slice(args)

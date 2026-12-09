@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -41,9 +43,11 @@ from bambu_cli.slicer.profiles import (
     _slicer_executable_problem,
     machine_profile_path,
     min_orca_hint,
+    normalize_quality,
     quality_map_for,
 )
 from bambu_cli.slicer.step_convert import _convert_step_to_stl
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import _ensure_output_dir, emit_json_error
 
 
@@ -63,35 +67,76 @@ def _produced_is_accepted(result, produced: str) -> bool:
     return outcome in (SliceOutcome.SUCCESS, SliceOutcome.BENIGN_GL_WARNING)
 
 
-def _resolve_filament_profile(filament_dir: str, requested_filament_name: str) -> tuple[str | None, bool]:
+_NUMERIC_LAYER_HEIGHT_RE = re.compile(r"0\.[0-9]+")
+
+
+def _is_valid_numeric_layer_height(value: str) -> bool:
+    """True when *value* is a positive ``0.<digits>`` layer height string."""
+    return bool(_NUMERIC_LAYER_HEIGHT_RE.fullmatch(value)) and float(value) > 0
+
+
+def _filament_display_name(filename: str) -> str:
+    stem = filename[: -len(".json")] if filename.endswith(".json") else filename
+    return stem.replace(" @base", "").strip()
+
+
+def _suggest_filaments(requested: str, available: list[str], n: int = 3) -> list[str]:
+    """Return close-matching filament display names for *requested*."""
+    query = str(requested).strip().lower()
+    if not query or not available:
+        return []
+    key_to_names: dict[str, list[str]] = {}
+    for name in available:
+        lower = name.lower()
+        key_to_names.setdefault(lower, []).append(name)
+        if lower.startswith("bambu "):
+            short = lower[len("bambu ") :]
+            if short:
+                key_to_names.setdefault(short, []).append(name)
+    matched_keys = difflib.get_close_matches(query, list(key_to_names.keys()), n=max(n * 2, 6))
+    suggestions: list[str] = []
+    seen: set[str] = set()
+    for key in matched_keys:
+        for name in key_to_names[key]:
+            if name not in seen:
+                seen.add(name)
+                suggestions.append(name)
+                if len(suggestions) >= n:
+                    return suggestions
+    return suggestions
+
+
+def _resolve_filament_profile(filament_dir: str, requested_filament_name: str) -> tuple[str | None, list[str]]:
     """Resolve *requested_filament_name* inside *filament_dir*.
 
-    Returns ``(matched_path_or_none, has_any_profiles)``.
+    Returns ``(matched_path_or_none, available_profile_names)``.
     """
     if not os.path.isdir(filament_dir):
-        return None, False
+        return None, []
 
     all_json = sorted(
         f for f in os.listdir(filament_dir) if f.endswith(".json") and os.path.isfile(os.path.join(filament_dir, f))
     )
-    requested_filament = str(requested_filament_name).lower()
-    files = [f for f in all_json if requested_filament in f.lower()]
+    available_names = sorted({_filament_display_name(f) for f in all_json if _filament_display_name(f)})
+    requested_filament = str(requested_filament_name).strip().lower()
+    files = [f for f in all_json if requested_filament in f.lower()] if requested_filament else []
     base_files = [f for f in files if "@base" in f]
     candidates = base_files or files
     exact_stems = {requested_filament, f"bambu {requested_filament}"}
 
     def _filament_rank(name: str) -> tuple[bool, int, str]:
-        stem = name[: -len(".json")] if name.endswith(".json") else name
-        stem = stem.lower().replace(" @base", "").strip()
+        stem = _filament_display_name(name).lower()
         return (stem not in exact_stems, len(name), name)
 
     if candidates:
         best = min(candidates, key=_filament_rank)
         if len(candidates) > 1:
-            logger.info(f"Filament '{requested_filament_name}' matched {len(candidates)} profiles; using {best}")
-        return os.path.join(filament_dir, best), True
+            logger.warning(
+                f"⚠️  Filament '{display_safe(requested_filament_name)}' matched {len(candidates)} profiles; using {best}"
+            )
+        return os.path.join(filament_dir, best), available_names
 
-    return None, bool(all_json)
+    return None, available_names
 
 
 def _list_settings(args: argparse.Namespace, settings) -> str:
@@ -237,22 +282,29 @@ def cmd_slice(
         full_model_name = model_info["full_name"]
 
         quality_map = quality_map_for(model_code)
-        # --quality is free-form (no argparse choices). An unrecognized value
-        # silently falls back to 0.20mm Standard — warn loudly on stderr (human
-        # chrome, not stdout data) so the user is not slicing at a different layer
-        # height than they asked for. Values starting with "0." are layer heights
-        # Orca may support directly and are handled by _discover_process_profile.
-        requested_quality = getattr(args, "quality", "standard")
-        if requested_quality not in quality_map and not str(requested_quality).startswith("0."):
-            logger.warning(
-                f"⚠️  Unrecognized --quality '{requested_quality}'; falling back to 0.20mm Standard. "
-                "Use one of: draft, standard, high (or a supported layer height like 0.12, 0.20, 0.28)."
+        raw_quality = _namespace_get(args, "quality", "standard")
+        if raw_quality is None:
+            raw_quality = "standard"
+        requested_quality = normalize_quality(raw_quality)
+        numeric_quality = requested_quality not in quality_map and _is_valid_numeric_layer_height(requested_quality)
+        if requested_quality not in quality_map and not numeric_quality:
+            valid_qualities = list(quality_map.keys())
+            suggestions = difflib.get_close_matches(requested_quality, valid_qualities, n=3)
+            hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
+            emit_json_error(
+                args,
+                "slice",
+                EXIT_COMMAND_ERROR,
+                f"Invalid --quality '{display_safe(raw_quality)}'.{hint} "
+                "Valid choices: draft, standard, high, fine (or a numeric layer height like 0.12, 0.16, 0.20, 0.24, 0.28).",
+                failed_step="validate",
+                file=filepath,
+                quality=str(raw_quality),
+                valid_qualities=valid_qualities,
+                suggestions=suggestions,
             )
         layer = quality_map.get(requested_quality, f"0.20mm Standard @BBL {model_code}")
         process_file = f"{layer}.json"
-        # An unmapped layer height must resolve to a profile of that height; the
-        # Standard file existing must not satisfy it.
-        numeric_quality = requested_quality not in quality_map and str(requested_quality).startswith("0.")
 
         outdir = _expand_path(args.output) if args.output else os.path.dirname(os.path.abspath(source_filepath))
         if outdir.startswith("-"):
@@ -302,7 +354,7 @@ def cmd_slice(
 
         filament_dir = os.path.join(profiles_dir, "filament")
         requested_filament_name = _namespace_get(args, "filament", "PLA Basic") or "PLA Basic"
-        filament, has_filament_profiles = _resolve_filament_profile(filament_dir, requested_filament_name)
+        filament, available_filaments = _resolve_filament_profile(filament_dir, requested_filament_name)
 
         slicer_problem = _slicer_executable_problem(settings.orca_slicer)
         if slicer_problem:
@@ -353,7 +405,7 @@ def cmd_slice(
         if numeric_quality or not os.path.exists(process):
             compatible_printer = f"{full_model_name} {settings.nozzle_size} nozzle"
             discovered_process = _discover_process_profile(
-                args.quality,
+                requested_quality,
                 quality_map,
                 model_code=model_code,
                 compatible_printer=compatible_printer,
@@ -393,17 +445,37 @@ def cmd_slice(
             layer = os.path.basename(process)[: -len(".json")]
 
         if not filament:
-            if has_filament_profiles:
+            if available_filaments:
+                suggestions = _suggest_filaments(requested_filament_name, available_filaments)
+                hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
                 emit_json_error(
                     args,
                     "slice",
                     EXIT_COMMAND_ERROR,
-                    f"No filament profile matching '{requested_filament_name}' found in {_path_for_message(filament_dir)}.",
+                    f"No filament profile matching '{display_safe(requested_filament_name)}' found in "
+                    f"{_path_for_message(filament_dir)}.{hint}",
                     failed_step="validate",
                     file=filepath,
                     filament=str(requested_filament_name),
+                    suggestions=suggestions,
                 )
-            filament = os.path.join(filament_dir, "Bambu PLA Basic @base.json")
+            hint, detected_profiles = _profiles_dir_diagnostic(settings.profiles_dir)
+            if hint:
+                logger.info(hint)
+            emit_json_error(
+                args,
+                "slice",
+                EXIT_CONFIG_ERROR,
+                f"No filament profiles found in {_path_for_message(filament_dir)} "
+                f"(requested filament '{display_safe(requested_filament_name)}').",
+                failed_step="profiles",
+                file=filepath,
+                profile="filament",
+                filament=str(requested_filament_name),
+                path=filament_dir,
+                profiles_dir=settings.profiles_dir,
+                detected_profiles_dir=detected_profiles,
+            )
 
         for path, name in [(machine, "machine"), (filament, "filament")]:
             if not os.path.exists(path):
@@ -601,6 +673,10 @@ def cmd_slice(
             step_converted,
             pre_snapshot=pre_snapshot,
             orientation=orientation_summary,
+            quality=requested_quality,
+            layer_height=layer_height,
+            process_profile=layer,
+            filament_profile=filament_name,
         )
     except BambuError as exc:
         # A model kept (--orient keep) in a pose that cannot stand, on a point
