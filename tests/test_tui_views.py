@@ -221,15 +221,55 @@ def test_tray_labels_match_bambu_studio():
 @pytest.mark.parametrize(
     ("color", "expected"),
     [
-        ("FFFF00", ("#FFFF00", "#0D1117")),  # yellow gets dark text
-        ("0000FF", ("#0000FF", "#F5F7FA")),  # blue gets light text
-        ("#f2f2f2", ("#F2F2F2", "#0D1117")),
-        ("000000", ("#000000", "#F5F7FA")),
-        ("0A6AC8FF", ("#0A6AC8", "#F5F7FA")),
+        ("FFFF00", ("#FFFF00", "#000000")),  # yellow gets dark text
+        ("0000FF", ("#0000FF", "#FFFFFF")),  # blue gets light text
+        ("#f2f2f2", ("#F2F2F2", "#000000")),
+        ("000000", ("#000000", "#FFFFFF")),
+        ("0A6AC8FF", ("#0A6AC8", "#FFFFFF")),
     ],
 )
 def test_swatch_colors_pick_readable_ink(color, expected):
     assert swatch_colors(color) == expected
+
+
+def _relative_luminance(hex_color: str) -> float:
+    raw = hex_color.lstrip("#")
+    channels = []
+    for offset in (0, 2, 4):
+        value = int(raw[offset : offset + 2], 16) / 255
+        channels.append(value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def _contrast_ratio(fg: str, bg: str) -> float:
+    l1 = _relative_luminance(fg)
+    l2 = _relative_luminance(bg)
+    lighter, darker = max(l1, l2), min(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+@pytest.mark.parametrize("color", ["#EC008C", "#767676", "#AA44DD", "#8855EE"])
+def test_swatch_colors_meet_wcag_aa_on_mid_luminance_swatches(color):
+    result = swatch_colors(color)
+    assert result is not None
+    swatch, ink = result
+    assert swatch == color
+    assert ink in ("#000000", "#FFFFFF")
+    assert _contrast_ratio(ink, swatch) >= 4.5
+
+
+def test_swatch_colors_meet_wcag_aa_across_srgb_grid():
+    steps = range(0, 256, 17)  # 16^3 = 4,096 sRGB colors
+    for r in steps:
+        for g in steps:
+            for b in steps:
+                color = f"#{r:02X}{g:02X}{b:02X}"
+                result = swatch_colors(color)
+                assert result is not None
+                swatch, ink = result
+                assert swatch == color
+                assert ink in ("#000000", "#FFFFFF")
+                assert _contrast_ratio(ink, swatch) >= 4.5
 
 
 @pytest.mark.parametrize("color", [None, "", "zzzzzz", "12345", 0xFFFFFF, "red"])
@@ -479,7 +519,7 @@ async def test_tray_card_paints_the_filament_colour():
         drawn = cards[1].render()
         swatch = drawn.spans[0].style  # the first row is the swatch, material on it
         assert swatch.bgcolor.name == "#0a6ac8"
-        assert swatch.color.name == "#f5f7fa"  # light ink on a dark blue
+        assert swatch.color.name == "#ffffff"  # light ink on a dark blue
         assert cards[1].has_class("-active")
         assert "▶ A2" in tree_text(cards[1])
         assert "empty" in tree_text(cards[2])
