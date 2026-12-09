@@ -349,6 +349,10 @@ class TestBambuSecurity(unittest.TestCase):
             patch("os.access", return_value=True),
             patch("os.path.isdir", return_value=True),
             patch("os.listdir", return_value=["0.20mm Standard @BBL P1P.json"]),
+            patch(
+                "bambu_cli.slicer.cmd._resolve_filament_profile",
+                return_value=("/tmp/mock_profiles/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
+            ),
             patch("builtins.open", side_effect=custom_open),
             patch("json.load", side_effect=custom_load),
             patch("tempfile.NamedTemporaryFile"),
