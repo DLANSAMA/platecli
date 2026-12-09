@@ -331,6 +331,10 @@ def _override_safety_problem(args: argparse.Namespace) -> str | None:
     Temperatures must be plain numbers inside the printer-safety bounds;
     G-code, scripts and printer (machine) settings cannot be overridden at all.
     """
+    sections = _override_sections(args)
+    if not any(section for _, section in sections):
+        return None
+
     from bambu_cli.constants import (
         MAX_BED_TEMP_C,
         MAX_CHAMBER_TEMP_C,
@@ -351,7 +355,7 @@ def _override_safety_problem(args: argparse.Namespace) -> str | None:
         # An unreadable packed cache is reported by the slice itself; here the
         # built-in machine-key list still applies.
         profiles_dir = ""
-    for kind, section in _override_sections(args):
+    for kind, section in sections:
         for key, value in section.items():
             key = str(key).strip()
             if _SCRIPT_KEY_RE.search(key):

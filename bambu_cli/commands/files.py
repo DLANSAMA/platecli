@@ -136,7 +136,8 @@ def cmd_upload(args, ctx=None):
             failed_step="validate",
             extra={"file": filepath, "remote_name": filename, "bytes": filesize},
         )
-    heater = file_heater_problem(filepath)
+    verified_path = getattr(args, "heater_verified_path", None)
+    heater = None if (isinstance(verified_path, str) and verified_path == filepath) else file_heater_problem(filepath)
     if heater:
         # A pre-sliced 3MF from a download or another slicer carries G-code
         # platecli never generated; hold it to the limits slicing obeys.

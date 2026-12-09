@@ -110,6 +110,22 @@
         "changed"
       ],
       "additionalProperties": true
+    },
+    "quality": {
+      "description": "Normalized quality preset or layer height requested for slicing.",
+      "type": "string"
+    },
+    "layer_height": {
+      "description": "Resolved layer height from the selected process profile (e.g. '0.20mm').",
+      "type": "string"
+    },
+    "process_profile": {
+      "description": "Resolved OrcaSlicer process profile name used for slicing.",
+      "type": "string"
+    },
+    "filament_profile": {
+      "description": "Resolved OrcaSlicer filament profile name used for slicing.",
+      "type": "string"
     }
   },
   "additionalProperties": true
