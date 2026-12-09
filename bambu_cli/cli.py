@@ -2,7 +2,6 @@ import ipaddress
 import logging
 import sys
 
-import bambu_cli.printer as _printer  # noqa: F401 — registers the RuntimeContext printer factory
 import bambu_cli.utils as utils
 from bambu_cli.errors import BambuError
 
@@ -37,33 +36,70 @@ from .constants import (
 # namespace without importing this entrypoint (audit item A1). Re-exported here
 # because build_parser() is the documented source of truth for the command set,
 # and the help/workflow smokes plus several tests import it from this module.
-from .contracts import ErrorEnvelope, Version
 from .jsonio import json_mode_requested as _json_mode_requested
 from .utils import emit_json, write_error_envelope
+
+
+def _lazy_printer_factory(ctx):
+    from bambu_cli.printer import _default_printer_factory
+
+    return _default_printer_factory(ctx)
+
+
+def _ensure_printer_factory():
+    from bambu_cli.context import get_printer_factory, set_printer_factory
+
+    if get_printer_factory() is None:
+        set_printer_factory(_lazy_printer_factory)
+
+
+_ensure_printer_factory()
+
+
+class _CurrentStderrFilter(logging.Filter):
+    """Keep a stderr StreamHandler bound to the active ``sys.stderr``."""
+
+    def __init__(self, handler: logging.Handler) -> None:
+        super().__init__()
+        self._handler = handler
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(self._handler, logging.StreamHandler) and self._handler.stream is not sys.stderr:
+            self._handler.stream = sys.stderr
+        return True
 
 
 def setup_logging(verbose=False, json_mode=False):
     logging_module = logging
     sys_module = sys
 
-    try:
-        from rich.console import Console
-        from rich.logging import RichHandler
-        from rich.traceback import install
-
-        install(show_locals=False)
-        console = Console(stderr=True)
-        # file.py:line origin column is developer detail — only show it with --verbose.
-        # markup=False is mandatory: log lines interpolate user-controlled filenames, and rich
-        # would parse 'part[v2].stl' as a style tag (silently dropping it) or raise MarkupError
-        # on 'a[/b]c.stl'. No logger call in bambu_cli/ uses markup tags (verified by grep); the
-        # only '[bold blue]' strings are rich Progress TextColumn templates, which are unaffected.
-        handler = RichHandler(console=console, rich_tracebacks=True, markup=False, show_path=verbose)
-    except ImportError:
+    handler: logging.Handler
+    if json_mode:
         stream = sys_module.stderr
         handler = logging_module.StreamHandler(stream)
         formatter = logging_module.Formatter("%(levelname)s: %(message)s")
         handler.setFormatter(formatter)
+        handler.addFilter(_CurrentStderrFilter(handler))
+    else:
+        try:
+            from rich.console import Console
+            from rich.logging import RichHandler
+            from rich.traceback import install
+
+            install(show_locals=False)
+            console = Console(stderr=True)
+            # file.py:line origin column is developer detail — only show it with --verbose.
+            # markup=False is mandatory: log lines interpolate user-controlled filenames, and rich
+            # would parse 'part[v2].stl' as a style tag (silently dropping it) or raise MarkupError
+            # on 'a[/b]c.stl'. No logger call in bambu_cli/ uses markup tags (verified by grep); the
+            # only '[bold blue]' strings are rich Progress TextColumn templates, which are unaffected.
+            handler = RichHandler(console=console, rich_tracebacks=True, markup=False, show_path=verbose)
+        except ImportError:
+            stream = sys_module.stderr
+            handler = logging_module.StreamHandler(stream)
+            formatter = logging_module.Formatter("%(levelname)s: %(message)s")
+            handler.setFormatter(formatter)
+            handler.addFilter(_CurrentStderrFilter(handler))
 
     handler.addFilter(TerminalSafeLogFilter())
 
@@ -138,9 +174,7 @@ def _safe_log_error(message, **kwargs):
 
 
 def main():
-    from bambu_cli.config import load_config, resolve_requested_printer
     from bambu_cli.constants import VERSION
-    from bambu_cli.setup_cmd import _cmd_setup_noninteractive
 
     utils._JSON_EMITTED = False
     utils._LAST_ERROR_PAYLOAD = None
@@ -148,11 +182,15 @@ def main():
     args = parser.parse_args()
     if getattr(args, "version", False):
         if bool(getattr(args, "json", False)):
+            from .contracts import Version
+
             emit_json(Version(status="ok", command="version", version=VERSION))
         else:
             print(f"plate {VERSION}")
         return
     if not args.cmd and bool(getattr(args, "json", False)):
+        from .contracts import ErrorEnvelope
+
         emit_json(
             ErrorEnvelope(
                 status="error",
@@ -198,6 +236,8 @@ def main():
         if msg and not msg.startswith("Command failed (exit ") and not getattr(exc, "logged", False):
             _safe_log_error(msg)
         sys.exit(exc.exit_code)
+
+    from bambu_cli.config import load_config, resolve_requested_printer
 
     requested_printer = resolve_requested_printer(args)
     # Commands that manage config.json directly (setup creating a new profile,
@@ -245,6 +285,8 @@ def main():
         sys.exit(EXIT_COMMAND_ERROR)
 
     if _json_setup_should_be_noninteractive(args):
+        from bambu_cli.setup_cmd import _cmd_setup_noninteractive
+
         try:
             _cmd_setup_noninteractive(args)
         except (KeyboardInterrupt, EOFError):

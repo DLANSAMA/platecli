@@ -69,10 +69,11 @@ def cmd_status(args, ctx=None):
     """Query and display the printer's current status."""
     from bambu_cli.ams import parse_ams
     from bambu_cli.constants import EXIT_NETWORK_ERROR
-    from bambu_cli.protocols.mqtt import monitor_status
 
     ctx = ctx or RuntimeContext.for_request(args)
     if bool(_namespace_get(args, "monitor", False)):
+        from bambu_cli.protocols.mqtt import monitor_status
+
         monitor_status(args, ctx.printer())
         return
 
