@@ -287,16 +287,16 @@ def wifi_text(snapshot: StatusSnapshot) -> str | None:
 # --- AMS -----------------------------------------------------------------------
 
 _HEX6 = re.compile(r"[0-9A-Fa-f]{6}")
-_DARK_INK = "#0D1117"
-_LIGHT_INK = "#F5F7FA"
+_DARK_INK = "#000000"
+_LIGHT_INK = "#FFFFFF"
 
 
 def swatch_colors(color: Any) -> tuple[str, str] | None:
     """``("#0A6AC8", ink)`` for a reported filament colour, or None if it is not one.
 
-    ``ink`` is the text colour that stays readable on that swatch: dark on a
-    light filament, light on a dark one (WCAG relative luminance, so yellow gets
-    dark text and blue gets light text).
+    ``ink`` is the text colour that stays readable on that swatch: pure black
+    on a light filament, pure white on a dark one (chosen by direct WCAG 2.2
+    contrast ratio comparison, so yellow gets black text and blue gets white).
     """
     if not isinstance(color, str):
         return None
@@ -309,8 +309,9 @@ def swatch_colors(color: Any) -> tuple[str, str] | None:
         return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
 
     luminance = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
-    # Above this, black text has the better contrast ratio; below it, white does.
-    ink = _DARK_INK if luminance > 0.179 else _LIGHT_INK
+    dark_contrast = (luminance + 0.05) / 0.05
+    light_contrast = 1.05 / (luminance + 0.05)
+    ink = _DARK_INK if dark_contrast >= light_contrast else _LIGHT_INK
     return f"#{hexpart.upper()}", ink
 
 
