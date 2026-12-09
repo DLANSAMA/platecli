@@ -12,6 +12,7 @@ profile default alone.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -125,14 +126,56 @@ def parse_field_value(field: SettingField, raw: str) -> tuple[Any, str | None]:
     return text, None
 
 
-def collect_field_overrides(raw_values: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
-    """Parse a ``{dest: raw_text}`` form snapshot into ``({dest: value}, errors)``."""
+_FLAG_PREFIX_RE = re.compile(r"^--([a-z0-9-]+)\b")
+_KNOWN_FIELD_WIDGET_IDS: frozenset[str] = frozenset(field.widget_id for field in SETTING_FIELDS)
+_OVERRIDE_PROBLEM_MARKERS: tuple[str, ...] = (
+    "--set",
+    "cannot be overridden",
+    "temperature override",
+)
+
+
+def collect_field_errors(raw_values: dict[str, str]) -> tuple[dict[str, Any], list[tuple[str, str]]]:
+    """Parse a ``{dest: raw_text}`` form snapshot into ``({dest: value}, [(widget_id, error)])``."""
     parsed: dict[str, Any] = {}
-    errors: list[str] = []
+    errors: list[tuple[str, str]] = []
     for field in SETTING_FIELDS:
         value, error = parse_field_value(field, raw_values.get(field.dest, ""))
         if error:
-            errors.append(error)
+            errors.append((field.widget_id, error))
         elif value is not None:
             parsed[field.dest] = value
     return parsed, errors
+
+
+def collect_field_overrides(raw_values: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
+    """Parse a ``{dest: raw_text}`` form snapshot into ``({dest: value}, errors)``."""
+    parsed, field_errors = collect_field_errors(raw_values)
+    return parsed, [message for _widget_id, message in field_errors]
+
+
+def widget_id_for_problem(problem: str) -> str | None:
+    """Map an ``overrides_problem`` message to the settings widget ID to highlight.
+
+    Named flag errors from ``_validate_slice_options`` begin with ``--<flag>``
+    and map to ``set-<flag>`` when a matching form field exists. Generic
+    override parse/safety errors map to ``override-key``. Unrecognised messages
+    return ``None`` so callers show and scroll the error summary without moving
+    focus to an unrelated field.
+    """
+    text = (problem or "").strip()
+    if not text:
+        return None
+    match = _FLAG_PREFIX_RE.match(text)
+    if match:
+        flag = match.group(1)
+        candidate = f"set-{flag}"
+        if candidate in _KNOWN_FIELD_WIDGET_IDS:
+            return candidate
+        if flag in ("set", "set-filament"):
+            return "override-key"
+        return None
+    lowered = text.lower()
+    if any(marker in lowered for marker in _OVERRIDE_PROBLEM_MARKERS):
+        return "override-key"
+    return None

@@ -48,17 +48,25 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from bambu_cli.interactive.core import SliceOverrides, overrides_problem
+from bambu_cli.tui.form_focus import apply_form_errors, clear_field_error, focus_initial_control
 from bambu_cli.tui.settings_model import (
     FILAMENT,
     PROCESS,
     SETTING_FIELDS,
     SettingField,
-    collect_field_overrides,
+    collect_field_errors,
     fields_by_group,
+    widget_id_for_problem,
 )
 from bambu_cli.tui.widgets.topbar import TopBar
 
 _NO_OVERRIDE_PROMPT = "(profile default)"
+_TRACKED_ERROR_IDS: tuple[str, ...] = (
+    *(field.widget_id for field in SETTING_FIELDS),
+    "override-key",
+    "override-value",
+    "override-current",
+)
 
 
 class SettingsScreen(Screen[SliceOverrides | None]):
@@ -168,14 +176,23 @@ class SettingsScreen(Screen[SliceOverrides | None]):
 
     def on_mount(self) -> None:
         self._refresh_override_list()
+        focus_initial_control(self, "#set-layer-height")
 
     # --- events -------------------------------------------------------------
 
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        clear_field_error(event.option_list)
+
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         if event.option_list.id == "override-current":
+            clear_field_error(event.option_list)
             self._load_pending(event.option.id or "")
 
+    def on_select_changed(self, event: Select.Changed) -> None:
+        clear_field_error(event.select)
+
     def on_input_changed(self, event: Input.Changed) -> None:
+        clear_field_error(event.input)
         if event.input.id == "override-key":
             self._reset_bucket_for_new_key(event.value.strip())
 
@@ -214,14 +231,23 @@ class SettingsScreen(Screen[SliceOverrides | None]):
 
     def _add_override(self) -> None:
         key = self.query_one("#override-key", Input).value.strip()
-        error_box = self.query_one("#settings-error", Static)
         if not key:
-            error_box.update("Type the name of the setting to override.")
+            apply_form_errors(
+                self,
+                [("override-key", "Type the name of the setting to override.")],
+                "#settings-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
         if "=" in key:
-            error_box.update("Setting name cannot contain '='.")
+            apply_form_errors(
+                self,
+                [("override-key", "Setting name cannot contain '='.")],
+                "#settings-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
-        error_box.update("")
+        apply_form_errors(self, [], "#settings-error", _TRACKED_ERROR_IDS)
         # The value is sent as typed -- an empty one included. Clearing a setting
         # (a custom g-code block, say) is a legitimate override, and this is what
         # `--set key=` does on the command line.
@@ -238,8 +264,14 @@ class SettingsScreen(Screen[SliceOverrides | None]):
         option_list = self.query_one("#override-current", OptionList)
         index = option_list.highlighted
         if index is None:
-            self.query_one("#settings-error", Static).update("Select a pending override to remove.")
+            apply_form_errors(
+                self,
+                [("override-current", "Select a pending override to remove.")],
+                "#settings-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
+        apply_form_errors(self, [], "#settings-error", _TRACKED_ERROR_IDS)
         option = option_list.get_option_at_index(index)
         self._forget(option.id or "")
         self._refresh_override_list()
@@ -285,18 +317,22 @@ class SettingsScreen(Screen[SliceOverrides | None]):
 
     def action_apply(self) -> None:
         raw = {field.dest: self._field_text(field) for field in SETTING_FIELDS}
-        parsed, errors = collect_field_overrides(raw)
-        error_box = self.query_one("#settings-error", Static)
-        if errors:
-            error_box.update("\n".join(errors))
+        parsed, field_errors = collect_field_errors(raw)
+        if field_errors:
+            apply_form_errors(self, field_errors, "#settings-error", _TRACKED_ERROR_IDS)
             return
         overrides = SliceOverrides(fields=parsed, process=dict(self._process), filament=dict(self._filament))
         # The printer-safety bounds, checked by the same code the CLI runs.
         problem = overrides_problem(overrides)
         if problem:
-            error_box.update(problem)
+            apply_form_errors(
+                self,
+                [(widget_id_for_problem(problem), problem)],
+                "#settings-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
-        error_box.update("")
+        apply_form_errors(self, [], "#settings-error", _TRACKED_ERROR_IDS)
         self.dismiss(overrides)
 
     def action_cancel(self) -> None:
