@@ -27,6 +27,7 @@ from bambu_cli.mesh.orient import (
 from bambu_cli.mesh.threemf import (
     ThreeMF,
     compose,
+    inspect_3mf,
     is_3mf_sliced,
     is_unsliced_3mf,
     load_3mf,
@@ -53,6 +54,7 @@ __all__ = [
     "Pose",
     "Vec3",
     "describe_turn",
+    "inspect_3mf",
     "is_3mf_sliced",
     "is_unsliced_3mf",
     "is_identity",

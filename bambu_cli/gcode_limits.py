@@ -10,6 +10,8 @@ path.
 Rank 10: stdlib, ``constants``, and ``ziputil`` only.
 """
 
+from __future__ import annotations
+
 import io
 import re
 import zipfile
@@ -34,6 +36,7 @@ __all__ = [
     "MAX_GCODE_ARCHIVE_BYTES",
     "MAX_GCODE_MEMBER_BYTES",
     "MAX_LINE_BYTES",
+    "archive_heater_problem",
     "file_heater_problem",
     "heater_problem",
     "peak_heater_targets",
@@ -200,24 +203,29 @@ def _gcode_members(archive):
     return [info for info in archive.infolist() if info.filename.lower().endswith(".gcode")]
 
 
+def archive_heater_problem(archive: zipfile.ZipFile) -> str | None:
+    """Why any ``.gcode`` entry in an already-open 3MF ``ZipFile`` breaks the limits, or None."""
+    budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
+    for info in _gcode_members(archive):
+        try:
+            with open_bounded_member(archive, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
+                problem = _lines_problem(fh, info.filename)
+        except ZipSizeLimitError as exc:
+            return str(exc)
+        except _READ_ERRORS as exc:
+            return f"could not read {info.filename} to check its temperatures ({type(exc).__name__})"
+        if problem:
+            return problem
+    return None
+
+
 def _archive_problem(source):
     try:
         archive = zipfile.ZipFile(source)
     except _READ_ERRORS as exc:
         return f"could not open it as a 3MF to check its temperatures ({type(exc).__name__})"
-    budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
     with archive:
-        for info in _gcode_members(archive):
-            try:
-                with open_bounded_member(archive, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
-                    problem = _lines_problem(fh, info.filename)
-            except ZipSizeLimitError as exc:
-                return str(exc)
-            except _READ_ERRORS as exc:
-                return f"could not read {info.filename} to check its temperatures ({type(exc).__name__})"
-            if problem:
-                return problem
-    return None
+        return archive_heater_problem(archive)
 
 
 def file_heater_problem(path):
