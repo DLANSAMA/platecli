@@ -213,6 +213,124 @@ def test_facets_degenerate_triangle_has_zero_normal_and_all_degenerate_raises():
         flat.facets()
 
 
+def test_mesh_vertex_tuples_cached_and_invalidated_on_append():
+    m = Mesh.empty()
+    empty = m._vertex_tuples()
+    assert empty == []
+    assert m._vertex_tuples() is empty
+
+    m.xs.append(1.0)
+    m.ys.append(2.0)
+    m.zs.append(3.0)
+    first = m._vertex_tuples()
+    assert first == [(1.0, 2.0, 3.0)]
+    assert first is not empty
+    assert m._vertex_tuples() is first
+
+    # Mutating any single coordinate array invalidates the cached view.
+    for attr in ("xs", "ys", "zs"):
+        arr = getattr(m, attr)
+        arr.append(9.0)
+        with pytest.raises(ValueError):
+            m._vertex_tuples()
+        arr.pop()
+        rebuilt = m._vertex_tuples()
+        assert rebuilt == [(1.0, 2.0, 3.0)]
+
+    m.xs.append(-4.0)
+    m.ys.append(8.0)
+    m.zs.append(10.0)
+    second = m._vertex_tuples()
+    assert second == [(1.0, 2.0, 3.0), (-4.0, 8.0, 10.0)]
+    assert second is not first
+    assert m._vertex_tuples() is second
+    # Non-axis _project_readonly uses the updated cached view.
+    assert m.projection((1.0, 2.0, 3.0)) == pytest.approx([14.0, 42.0])
+
+
+def test_mesh_streaming_projection_extents_match_full_projection():
+    m = box(10, 20, 30, origin=(1, -2, 3)).rotated(rotation_about("x", 23.0))
+    directions = [
+        (1.0, 0.0, 0.0),
+        (0.0, -1.0, 0.0),
+        (0.25, -0.5, 0.75),
+        (-0.6, 0.3, -0.74),
+    ]
+    for d in directions:
+        proj = m.projection(d)
+        lo, hi = m._project_extents(d)
+        assert lo == pytest.approx(min(proj), abs=1e-12)
+        assert hi == pytest.approx(max(proj), abs=1e-12)
+
+    d0, d1 = (0.25, -0.5, 0.75), (-0.6, 0.3, -0.74)
+    p0, p1 = m.projection(d0), m.projection(d1)
+    lo0, hi0, lo1, hi1 = m._project_extents_pair(d0, d1)
+    assert (lo0, hi0) == pytest.approx((min(p0), max(p0)), abs=1e-12)
+    assert (lo1, hi1) == pytest.approx((min(p1), max(p1)), abs=1e-12)
+
+    with pytest.raises(MeshError, match="no vertices"):
+        Mesh.empty()._project_extents((1.0, 0.0, 0.0))
+    with pytest.raises(MeshError, match="no vertices"):
+        Mesh.empty()._project_extents_pair((1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+
+
+def test_facets_matches_reference_within_1e12_and_preserves_array_types():
+    from array import array
+
+    def reference_facets(mesh: Mesh):
+        xs, ys, zs, tris = mesh.xs, mesh.ys, mesh.zs, mesh.tris
+        ox, oy, oz = xs[tris[0]], ys[tris[0]], zs[tris[0]]
+        nx, ny, nz, area = [], [], [], []
+        total = vol6 = cvx = cvy = cvz = cax = cay = caz = 0.0
+        for t in range(0, len(tris), 3):
+            i, j, k = tris[t], tris[t + 1], tris[t + 2]
+            ax, ay, az = xs[i], ys[i], zs[i]
+            ux, uy, uz = xs[j] - ax, ys[j] - ay, zs[j] - az
+            vx, vy, vz = xs[k] - ax, ys[k] - ay, zs[k] - az
+            cx, cy, cz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+            length = math.sqrt(cx * cx + cy * cy + cz * cz)
+            nx.append(cx / length if length > 0.0 else 0.0)
+            ny.append(cy / length if length > 0.0 else 0.0)
+            nz.append(cz / length if length > 0.0 else 0.0)
+            a = 0.5 * length
+            area.append(a)
+            total += a
+            mx, my, mz = (ax + xs[j] + xs[k]) / 3.0, (ay + ys[j] + ys[k]) / 3.0, (az + zs[j] + zs[k]) / 3.0
+            cax += a * mx
+            cay += a * my
+            caz += a * mz
+            v6 = (ax - ox) * cx + (ay - oy) * cy + (az - oz) * cz
+            vol6 += v6
+            cvx += v6 * 0.75 * (mx - ox)
+            cvy += v6 * 0.75 * (my - oy)
+            cvz += v6 * 0.75 * (mz - oz)
+        closed = abs(vol6) > 1e-9 * max(total, 1.0) ** 1.5
+        centroid = (
+            (ox + cvx / vol6, oy + cvy / vol6, oz + cvz / vol6) if closed else (cax / total, cay / total, caz / total)
+        )
+        if closed and vol6 < 0.0:
+            nx, ny, nz = [-v for v in nx], [-v for v in ny], [-v for v in nz]
+        return nx, ny, nz, area, total, centroid, closed
+
+    meshes = [
+        box(10, 20, 30, origin=(5, -3, 7)),
+        box(10, 20, 30, origin=(10000.0, -10000.0, 10000.0), reverse=True),
+        make_mesh([(0, 0, 2), (4, 0, 2), (0, 4, 2), (2, 0, 2)], [(0, 3, 1), (0, 1, 2)]),
+    ]
+    for m in meshes:
+        got = m.facets()
+        for buf in (got.nx, got.ny, got.nz, got.area):
+            assert isinstance(buf, array) and buf.typecode == "d"
+        r_nx, r_ny, r_nz, r_area, r_total, r_centroid, r_closed = reference_facets(m)
+        assert got.closed == r_closed
+        assert got.total_area == pytest.approx(r_total, abs=1e-12)
+        assert got.centroid == pytest.approx(r_centroid, abs=1e-12)
+        assert list(got.nx) == pytest.approx(r_nx, abs=1e-12)
+        assert list(got.ny) == pytest.approx(r_ny, abs=1e-12)
+        assert list(got.nz) == pytest.approx(r_nz, abs=1e-12)
+        assert list(got.area) == pytest.approx(r_area, abs=1e-12)
+
+
 def test_mesh_error_carries_exit_code():
     err = MeshError("boom")
     assert err.exit_code == geometry.EXIT_FILE_ERROR

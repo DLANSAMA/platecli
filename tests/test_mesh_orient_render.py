@@ -467,6 +467,52 @@ def test_analyzer_placement_matches_standalone_for_cached_and_uncached(monkeypat
     assert analyzer.placement(extra) == pytest.approx(placement(m, extra))
 
 
+def test_orient_streaming_extrema_avoids_full_projection_lists_and_matches_reference(monkeypatch):
+    # Tilt the mesh so both candidate scoring and pose materialization exercise
+    # general non-axis rotation rows.
+    m = flared_on_stem().rotated(rotation_about("x", 27.0)).rotated(rotation_about("y", 19.0))
+    m.facets()
+
+    orig_projection = Mesh.projection
+    monkeypatch.setattr(
+        Mesh,
+        "_project_readonly",
+        lambda self, d: pytest.fail("orientation should stream extrema instead of allocating projection lists"),
+    )
+    monkeypatch.setattr(
+        Mesh,
+        "projection",
+        lambda self, d: pytest.fail("orientation should not call Mesh.projection"),
+    )
+
+    analyzer = Analyzer(m)
+    plan = plan_orientation(m, OrientRequest(mode="auto"), analyzer)
+    extra = orient.matmul(rotation_about("z", 33.0), rotation_about("x", 21.0))
+    extra_pose = analyzer.pose(extra)
+    extra_place = placement(m, extra)
+
+    monkeypatch.undo()
+    # Cross-check every materialized pose's height, size, and placement against
+    # full-list projections.
+    lo, hi = m.bounds()
+    cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
+    for pose in [*plan.faces, plan.pose, extra_pose]:
+        px = orig_projection(m, pose.rotation[0])
+        py = orig_projection(m, pose.rotation[1])
+        pz = orig_projection(m, pose.rotation[2])
+        assert pose.height == pytest.approx(max(pz) - min(pz), abs=1e-12)
+        assert pose.size == pytest.approx((max(px) - min(px), max(py) - min(py), max(pz) - min(pz)), abs=1e-12)
+        expected_place = (cx - (min(px) + max(px)) / 2.0, cy - (min(py) + max(py)) / 2.0, -min(pz))
+        assert analyzer.placement(pose.rotation) == pytest.approx(expected_place, abs=1e-12)
+    px = orig_projection(m, extra[0])
+    py = orig_projection(m, extra[1])
+    pz = orig_projection(m, extra[2])
+    assert extra_place == pytest.approx(
+        (cx - (min(px) + max(px)) / 2.0, cy - (min(py) + max(py)) / 2.0, -min(pz)),
+        abs=1e-12,
+    )
+
+
 def test_render_without_grid_draws_a_plain_bed():
     from bambu_cli.mesh.render import BED_GRID
 
