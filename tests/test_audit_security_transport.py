@@ -400,6 +400,8 @@ def test_files_and_delete_use_ctx_printer_and_propagate_config_error():
     fake_printer = MagicMock()
     fake_printer.list_files.return_value = ["/model/cube.3mf"]
     fake_printer.delete_file.return_value = True
+    fake_printer.storage_layout.return_value = "/model/"
+    fake_printer.remote_file_path.return_value = "/model/cube.3mf"
 
     ctx = MagicMock()
     ctx.printer.return_value = fake_printer

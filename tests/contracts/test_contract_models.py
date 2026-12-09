@@ -170,6 +170,16 @@ SAMPLES = [
     contracts.Resume(status="resumed", command="resume", resumed=True),
     contracts.Stop(status="stopped", command="stop", stopped=True),
     contracts.Gcode(status="ok", command="gcode", gcode="G28", sent=True),
+    contracts.AmsStatus(
+        status="ok",
+        command="ams",
+        ams=contracts.AmsState(units=[contracts.AmsUnit(id=0, humidity=5, temp=25.0, trays=[
+            contracts.AmsTray(slot=0, type="PLA", color="F2F2F2", remain=90, empty=False, active=True)
+        ])]),
+    ),
+    contracts.AmsSet(status="ams_filament_set", command="ams", unit=0, slot=1, tray_type="PLA", set=True),
+    contracts.AmsChange(status="ams_tray_changed", command="ams", changed=True),
+    contracts.AmsRetryLoad(status="ams_retry_load", command="ams", resumed=True, applied=True),
     contracts.Files(status="ok", command="files", count=1, files=[contracts.RemoteFile(name="a.3mf", path="/a.3mf")]),
     contracts.Delete(status="ok", command="delete", file="a.3mf", deleted=True),
     contracts.Upload(status="uploaded", command="upload", file="a.3mf", remote_name="a.3mf", bytes=10, uploaded=True),

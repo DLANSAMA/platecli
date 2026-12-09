@@ -264,6 +264,15 @@ def _is_bed_temp_key(key: str) -> bool:
     return lowered.endswith(("_plate_temp", "_plate_temp_initial_layer")) or "bed_temp" in lowered
 
 
+def _is_chamber_temp_key(key: str) -> bool:
+    """True for any chamber temperature key (e.g. ``chamber_temperature``,
+    ``chamber_temperatures``, ``chamber_temp``).
+    """
+    if not isinstance(key, str):
+        return False
+    return "chamber" in key.lower() and _is_temperature_key(key)
+
+
 def _is_temperature_key(key: str) -> bool:
     """Any setting that holds a temperature: nozzle, bed, chamber, or otherwise."""
     lowered = key.lower()
@@ -322,7 +331,14 @@ def _override_safety_problem(args: argparse.Namespace) -> str | None:
     Temperatures must be plain numbers inside the printer-safety bounds;
     G-code, scripts and printer (machine) settings cannot be overridden at all.
     """
-    from bambu_cli.constants import MAX_BED_TEMP_C, MAX_NOZZLE_TEMP_C, MIN_BED_TEMP_C, MIN_NOZZLE_TEMP_C
+    from bambu_cli.constants import (
+        MAX_BED_TEMP_C,
+        MAX_CHAMBER_TEMP_C,
+        MAX_NOZZLE_TEMP_C,
+        MIN_BED_TEMP_C,
+        MIN_CHAMBER_TEMP_C,
+        MIN_NOZZLE_TEMP_C,
+    )
     from bambu_cli.context import current_settings
 
     profiles_dir = current_settings().profiles_dir
@@ -353,6 +369,8 @@ def _override_safety_problem(args: argparse.Namespace) -> str | None:
                 return f"temperature override {key}={value!r} must be a number or a comma-separated list of numbers"
             if _is_bed_temp_key(key):
                 label, low, high = "bed", MIN_BED_TEMP_C, MAX_BED_TEMP_C
+            elif _is_chamber_temp_key(key):
+                label, low, high = "chamber", MIN_CHAMBER_TEMP_C, MAX_CHAMBER_TEMP_C
             elif key.lower().endswith("_delta"):
                 # standby_temperature_delta is an offset and legitimately negative.
                 label, low, high = "nozzle", -MAX_NOZZLE_TEMP_C, MAX_NOZZLE_TEMP_C

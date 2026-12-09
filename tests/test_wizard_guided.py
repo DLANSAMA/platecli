@@ -249,6 +249,129 @@ def test_guided_setup_mdns_one_printer(tmp_path, monkeypatch):
     assert data["serial"] == "01P00A123"
     assert data["model"] == "P1P"
 
+
+def test_guided_setup_warns_when_orca_missing_and_omits_fake_defaults(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.json"
+    answers = iter(["", "87654321", "", ""])
+
+    def fake_prompt(msg, args=None, default=None):
+        return next(answers, default or "")
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    args = Namespace(
+        json=False,
+        migrate_access_code=False,
+        scan_timeout=0.01,
+        printer_ip=None,
+        serial=None,
+        access_code=None,
+        access_code_file=None,
+        access_code_env=None,
+        model=None,
+        nozzle=None,
+        orca_slicer=None,
+        profiles_dir=None,
+        cert_fingerprint=None,
+        insecure_tls=False,
+        config=str(cfg),
+    )
+    services = [("BBLP-P1P-01P00A123._bblp._tcp.local.", "10.0.0.50")]
+
+    import builtins
+
+    real_import = builtins.__import__
+
+    def guarded(name, *a, **k):
+        if name == "zeroconf":
+            mock_zc_module = MagicMock()
+            mock_zc_module.Zeroconf = create_mock_zeroconf(services)
+            mock_zc_module.ServiceBrowser = mock_service_browser(services)
+            return mock_zc_module
+        return real_import(name, *a, **k)
+
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", side_effect=fake_prompt),
+        patch.object(wizard_mod, "_prompt_secret", side_effect=fake_prompt),
+        patch.object(wizard_mod, "_prompt_access_code_file_path", return_value=None),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="aa:bb:cc"),
+        patch("bambu_cli.config.detect_orca_slicer", return_value=None),
+        patch("bambu_cli.config.detect_profiles_dir", return_value=None),
+        patch.object(wizard_mod, "logger") as mock_logger,
+        patch("builtins.__import__", side_effect=guarded),
+    ):
+        wizard_mod._cmd_setup(args)
+
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert "orca_slicer" not in data
+    assert "profiles_dir" not in data
+    warnings = [call[0][0] for call in mock_logger.warning.call_args_list]
+    assert any("OrcaSlicer" in msg and "plate setup" in msg for msg in warnings)
+    assert any("Pre-sliced" in msg for msg in warnings)
+
+
+def test_guided_setup_saves_detected_orca_paths_without_warning(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.json"
+    answers = iter(["", "87654321", "", ""])
+
+    def fake_prompt(msg, args=None, default=None):
+        return next(answers, default or "")
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    args = Namespace(
+        json=False,
+        migrate_access_code=False,
+        scan_timeout=0.01,
+        printer_ip=None,
+        serial=None,
+        access_code=None,
+        access_code_file=None,
+        access_code_env=None,
+        model=None,
+        nozzle=None,
+        orca_slicer=None,
+        profiles_dir=None,
+        cert_fingerprint=None,
+        insecure_tls=False,
+        config=str(cfg),
+    )
+    services = [("BBLP-P1P-01P00A123._bblp._tcp.local.", "10.0.0.50")]
+
+    import builtins
+
+    real_import = builtins.__import__
+
+    def guarded(name, *a, **k):
+        if name == "zeroconf":
+            mock_zc_module = MagicMock()
+            mock_zc_module.Zeroconf = create_mock_zeroconf(services)
+            mock_zc_module.ServiceBrowser = mock_service_browser(services)
+            return mock_zc_module
+        return real_import(name, *a, **k)
+
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", side_effect=fake_prompt),
+        patch.object(wizard_mod, "_prompt_secret", side_effect=fake_prompt),
+        patch.object(wizard_mod, "_prompt_access_code_file_path", return_value=None),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="aa:bb:cc"),
+        patch("bambu_cli.config.detect_orca_slicer", return_value="/real/orca"),
+        patch("bambu_cli.config.detect_profiles_dir", return_value="/real/profiles"),
+        patch.object(wizard_mod, "logger") as mock_logger,
+        patch("builtins.__import__", side_effect=guarded),
+    ):
+        wizard_mod._cmd_setup(args)
+
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["orca_slicer"] == "/real/orca"
+    assert data["profiles_dir"] == "/real/profiles"
+    warnings = [call[0][0] for call in mock_logger.warning.call_args_list]
+    assert not any("OrcaSlicer" in msg for msg in warnings)
+
 def test_guided_setup_mdns_multiple_printers(tmp_path, monkeypatch):
     cfg = tmp_path / "config.json"
     answers = iter(
@@ -349,6 +472,7 @@ def test_guided_setup_mdns_no_printers(tmp_path, monkeypatch):
     with (
         patch.object(common_mod, "_config_path", return_value=str(cfg)),
         patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", return_value="n") as mock_prompt,
     ):
         import builtins
 
@@ -371,6 +495,9 @@ def test_guided_setup_mdns_no_printers(tmp_path, monkeypatch):
 
     assert raised is not None
     assert raised.exit_code == 2  # EXIT_NETWORK_ERROR
+    mock_prompt.assert_called_once_with(
+        "Would you like to perform a manual configuration instead? [Y/n]: ", args
+    )
 
 def test_guided_setup_mdns_discovery_error(tmp_path, monkeypatch):
     cfg = tmp_path / "config.json"

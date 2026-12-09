@@ -182,10 +182,26 @@ def _same_path(first, second):
     return bool(first and second) and os.path.abspath(_expand_path(first)) == os.path.abspath(_expand_path(second))
 
 
+def _warn_if_slicer_missing(orca_slicer, profiles_dir):
+    """Warn when OrcaSlicer or its profiles were not found on disk."""
+    from bambu_cli.config import orca_install_hint
+
+    if orca_slicer and profiles_dir:
+        return
+    if not orca_slicer and not profiles_dir:
+        missing = "OrcaSlicer and its BBL profiles were not found on this machine."
+    elif not orca_slicer:
+        missing = "OrcaSlicer was not found on this machine."
+    else:
+        missing = "OrcaSlicer BBL profiles were not found on this machine."
+    logger.warning(f"⚠️  {missing} {orca_install_hint()}")
+    logger.warning("   Pre-sliced .gcode and .gcode.3mf files still print without OrcaSlicer.")
+
+
 def _cmd_setup_noninteractive(args):
     from bambu_cli.config import (
-        _DEFAULT_ORCA,
-        _DEFAULT_PROFILES,
+        detect_orca_slicer,
+        detect_profiles_dir,
         is_multi_printer_config,
         resolve_requested_printer,
         validate_profile_name,
@@ -335,6 +351,8 @@ def _cmd_setup_noninteractive(args):
         _setup_json_error(args, message, placeholders=placeholder_errors)
         abort("", exit_code=EXIT_CONFIG_ERROR)
 
+    orca_slicer = _namespace_get(args, "orca_slicer") or existing.get("orca_slicer") or detect_orca_slicer()
+    profiles_dir = _namespace_get(args, "profiles_dir") or existing.get("profiles_dir") or detect_profiles_dir()
     try:
         config = _build_setup_config(
             ip=ip,
@@ -344,8 +362,8 @@ def _cmd_setup_noninteractive(args):
             access_code=access_code,
             access_code_file=access_code_file,
             # Local install paths belong to this machine, not the printer.
-            orca_slicer=_namespace_get(args, "orca_slicer") or existing.get("orca_slicer") or _DEFAULT_ORCA,
-            profiles_dir=_namespace_get(args, "profiles_dir") or existing.get("profiles_dir") or _DEFAULT_PROFILES,
+            orca_slicer=orca_slicer,
+            profiles_dir=profiles_dir,
             cert_fingerprint=_namespace_get(args, "cert_fingerprint") or inherited.get("cert_fingerprint"),
             insecure_tls=bool(_namespace_get(args, "insecure_tls", False)) or inherited.get("insecure_tls") is True,
         )
@@ -380,6 +398,7 @@ def _cmd_setup_noninteractive(args):
             **_setup_path_details(config_path=_config_path(), access_code_file=expanded_access_code_file),
         )
         abort("", exit_code=EXIT_FILE_ERROR)
+    _warn_if_slicer_missing(orca_slicer, profiles_dir)
     if _namespace_get(args, "json", False):
         emit_json(_setup_summary(config, printer_name=printer_name))
 
@@ -451,8 +470,8 @@ def _prompt_interactive_access_code(args, max_attempts=3):
 def _cmd_setup_interactive(args):
     """TTY-only guided setup (mDNS + prompts). Unit-tested via headless rejection + noninteractive."""
     from bambu_cli.config import (
-        _DEFAULT_ORCA,
-        _DEFAULT_PROFILES,
+        detect_orca_slicer,
+        detect_profiles_dir,
         resolve_requested_printer,
         validate_profile_name,
     )
@@ -467,21 +486,22 @@ def _cmd_setup_interactive(args):
             abort("", exit_code=EXIT_CONFIG_ERROR)
 
     discovered = []
-    use_manual = False
+    use_manual = bool(_namespace_get(args, "manual", False))
 
-    try:
-        from zeroconf import ServiceBrowser, Zeroconf
-    except ImportError:
-        logger.warning("⚠️  'zeroconf' package is not installed; network printer auto-discovery is disabled.")
-        logger.info(
-            "   To enable auto-discovery, reinstall the package "
-            "(e.g. `uv pip install -e .` from a source checkout, or `pip install platecli`)."
-        )
-        choice = _prompt_text("Would you like to perform a manual configuration instead? [Y/n]: ", args).lower()
-        if choice in ("", "y", "yes"):
-            use_manual = True
-        else:
-            abort("", exit_code=EXIT_CONFIG_ERROR)
+    if not use_manual:
+        try:
+            from zeroconf import ServiceBrowser, Zeroconf
+        except ImportError:
+            logger.warning("⚠️  'zeroconf' package is not installed; network printer auto-discovery is disabled.")
+            logger.info(
+                "   To enable auto-discovery, reinstall the package "
+                "(e.g. `uv pip install -e .` from a source checkout, or `pip install platecli`)."
+            )
+            choice = _prompt_text("Would you like to perform a manual configuration instead? [Y/n]: ", args).lower()
+            if choice in ("", "y", "yes"):
+                use_manual = True
+            else:
+                abort("", exit_code=EXIT_CONFIG_ERROR)
 
     if not use_manual:
         logger.info("🔍 Scanning local network for Bambu printers...")
@@ -546,10 +566,17 @@ def _cmd_setup_interactive(args):
     selected = None
     if not use_manual:
         if not discovered:
-            logger.error("No printers found. Ensure printer is on the same network.")
-            abort("", exit_code=EXIT_NETWORK_ERROR)
-        selected = _choose_discovered(args, discovered)
-        use_manual = selected is None
+            logger.warning(
+                "⚠️  No printers found via mDNS. VLANs, VPNs, and firewalls can block local network discovery."
+            )
+            choice = _prompt_text("Would you like to perform a manual configuration instead? [Y/n]: ", args).lower()
+            if choice in ("", "y", "yes"):
+                use_manual = True
+            else:
+                abort("", exit_code=EXIT_NETWORK_ERROR)
+        else:
+            selected = _choose_discovered(args, discovered)
+            use_manual = selected is None
 
     if selected is None:
         ip = _prompt_text("Enter Printer IP Address (e.g. 192.168.1.50): ", args)
@@ -606,6 +633,8 @@ def _cmd_setup_interactive(args):
         logger.warning("   Connections may fail if the fingerprint is required.")
         cert_fingerprint = None
 
+    orca_slicer = detect_orca_slicer()
+    profiles_dir = detect_profiles_dir()
     try:
         config = _build_setup_config(
             ip=ip,
@@ -614,8 +643,8 @@ def _cmd_setup_interactive(args):
             nozzle=nozzle_input,
             access_code=access_code,
             access_code_file=access_code_file,
-            orca_slicer=_DEFAULT_ORCA,
-            profiles_dir=_DEFAULT_PROFILES,
+            orca_slicer=orca_slicer,
+            profiles_dir=profiles_dir,
             cert_fingerprint=cert_fingerprint,
         )
     except ValueError as exc:
@@ -638,6 +667,7 @@ def _cmd_setup_interactive(args):
             **_setup_path_details(config_path=_config_path(), access_code_file=access_code_file),
         )
         abort("", exit_code=EXIT_FILE_ERROR)
+    _warn_if_slicer_missing(orca_slicer, profiles_dir)
     if _namespace_get(args, "json", False):
         emit_json(_setup_summary(config, printer_name=printer_name))
 

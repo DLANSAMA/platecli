@@ -11,7 +11,37 @@ import logging
 import sys
 from typing import Any
 
+from bambu_cli.textsafe import display_safe
+
 _BACKEND: Any = logging.getLogger("bambu")
+
+
+def sanitize_log_text(value: Any, replacement: str = "?") -> str:
+    """Sanitize control and bidi characters for log output while preserving ``\\n``.
+
+    Delegates per-line sanitization to :func:`bambu_cli.textsafe.display_safe` so
+    C0 controls (except intentional newlines), DEL, C1 controls (``0x80-0x9F``),
+    and Unicode bidi/line-separator format characters are replaced consistently.
+    """
+    text = str(value if value is not None else "")
+    if "\n" not in text:
+        return display_safe(text, replacement=replacement)
+    return "\n".join(display_safe(line, replacement=replacement) for line in text.split("\n"))
+
+
+class TerminalSafeLogFilter(logging.Filter):
+    """Sanitize terminal control and bidi sequences on formatted log records."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            formatted = record.getMessage()
+        except Exception:
+            formatted = str(record.msg)
+        sanitized = sanitize_log_text(formatted)
+        if sanitized != formatted:
+            record.msg = sanitized
+            record.args = None
+        return True
 
 
 class LoggerProxy:
@@ -56,6 +86,6 @@ def safe_log_error(message: Any, **kwargs: Any) -> None:
     except Exception:
         # Logging must never be fatal; fall back to the rawest possible write.
         try:
-            print(f"ERROR: {message}", file=sys.stderr)
+            print(f"ERROR: {sanitize_log_text(message)}", file=sys.stderr)
         except Exception:
             pass
