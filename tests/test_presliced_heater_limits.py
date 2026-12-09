@@ -262,3 +262,101 @@ def test_job_dry_run_of_a_zip_checks_the_member_too(tmp_path, capsys, member):
     payload = json.loads(capsys.readouterr().out)
     assert payload["failed_step"] == "validate"
     assert "above the 150 °C limit" in payload["error"]
+
+
+# --- multiline chunk scanner edge cases and regression tests -----------------
+
+
+def test_consecutive_heater_lines_preserve_exact_line_numbers_and_peaks(tmp_path):
+    from bambu_cli.gcode_limits import peak_heater_targets
+
+    path = tmp_path / "consecutive.gcode"
+    path.write_bytes(b"M140 S55 ; bed\nM104 S220\nM190 S60 ; wait\nM109 S230\nM141 S40\nM104 S400\n")
+    assert file_heater_problem(path) == "consecutive.gcode line 6: Nozzle temperature 400 °C is above the 350 °C limit."
+    assert peak_heater_targets(path) == {"bed": 60.0, "nozzle": 400.0}
+
+
+def test_trailing_heater_line_without_final_newline_is_checked(tmp_path):
+    from bambu_cli.gcode_limits import peak_heater_targets
+
+    hot = tmp_path / "no_eol_hot.gcode"
+    hot.write_bytes(b"G28\nM140 S55\nM104 S400")
+    assert file_heater_problem(hot) == "no_eol_hot.gcode line 3: Nozzle temperature 400 °C is above the 350 °C limit."
+    assert peak_heater_targets(hot) == {"bed": 55.0, "nozzle": 400.0}
+
+    ok = tmp_path / "no_eol_cr.gcode"
+    ok.write_bytes(b"G28\rM104 S225")
+    assert file_heater_problem(ok) is None
+    assert peak_heater_targets(ok) == {"nozzle": 225.0}
+
+
+def test_mixed_lf_cr_and_crlf_line_endings_keep_line_numbers_exact(tmp_path):
+    from bambu_cli.gcode_limits import peak_heater_targets
+
+    path = tmp_path / "mixed.gcode"
+    path.write_bytes(b"G28\r\nM140 S55\r\rM104 S220\nM104 S400\r")
+    assert file_heater_problem(path) == "mixed.gcode line 5: Nozzle temperature 400 °C is above the 350 °C limit."
+    assert peak_heater_targets(path) == {"bed": 55.0, "nozzle": 400.0}
+
+
+@pytest.mark.parametrize("chunk_size", [3, 4, 5, 7, 13])
+def test_split_crlf_and_heater_commands_across_small_chunks(tmp_path, monkeypatch, chunk_size):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "_CHUNK", chunk_size)
+    path = tmp_path / "chunked.gcode"
+    path.write_bytes(b"G28\r\nM140 S55 ; bed\r\nM104 S220\rM190 S60\nM104 S400")
+    assert file_heater_problem(path) == "chunked.gcode line 5: Nozzle temperature 400 °C is above the 350 °C limit."
+    assert gcode_limits.peak_heater_targets(path) == {"bed": 60.0, "nozzle": 400.0}
+
+
+def test_max_line_bytes_refusal_reports_exact_line_number_after_earlier_lines(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_LINE_BYTES", 32)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 8)
+    path = tmp_path / "long.gcode"
+    path.write_bytes(b"G28\nM140 S55\nM104 S220\nG1 " + b"X" * 500)
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert problem.startswith("long.gcode line 4 is over ")
+    assert gcode_limits.peak_heater_targets(path) is None
+
+
+def test_non_ascii_bytes_in_code_are_refused_but_allowed_in_comment(tmp_path):
+    ok = tmp_path / "comment_utf8.gcode"
+    ok.write_bytes(b"M104 S220 ; caf\xc3\xa9\n")
+    assert file_heater_problem(ok) is None
+
+    bad = tmp_path / "code_utf8.gcode"
+    bad.write_bytes(b"G28\nM104 S220 \xc3\xa9\n")
+    assert file_heater_problem(bad) == "code_utf8.gcode line 2: G-code must be plain ASCII."
+
+
+def test_large_gcode_scan_avoids_per_line_eol_splitting_and_stays_fast(tmp_path):
+    import re
+    import time
+
+    from bambu_cli import gcode_limits
+
+    assert not hasattr(gcode_limits, "_EOL")
+    assert not hasattr(gcode_limits, "_lines")
+    assert gcode_limits._HEATER_LINE.flags & re.MULTILINE
+
+    header = b"; HEADER\nM140 S60 ; bed\nM104 S220 ; nozzle\n"
+    body = b"G1 X123.456 Y78.901 E0.12345 F3000\n" * 250_000
+    footer = b"M104 S0\nM140 S0\n"
+    path = tmp_path / "large.gcode"
+    path.write_bytes(header + body + footer)
+
+    t0 = time.perf_counter()
+    problem = file_heater_problem(path)
+    scan_s = time.perf_counter() - t0
+    assert problem is None
+    assert scan_s < 1.0
+
+    t1 = time.perf_counter()
+    peaks = gcode_limits.peak_heater_targets(path)
+    peak_s = time.perf_counter() - t1
+    assert peaks == {"bed": 60.0, "nozzle": 220.0}
+    assert peak_s < 1.0

@@ -41,7 +41,10 @@ _HEATERS = {
 }
 # A file line whose command is a heater command (after an optional line number).
 # Firmware runs the first word of a line, so only those lines can set a heater.
-_HEATER_LINE = re.compile(rb"[ \t]*(?:[Nn][0-9]+[ \t]*)?[Mm][ \t]*0*1(?:04|09|40|41|90|91)(?![0-9])")
+_HEATER_LINE = re.compile(
+    rb"^[ \t]*(?:[Nn][0-9]+[ \t]*)?[Mm][ \t]*0*1(?:04|09|40|41|90|91)(?![0-9])[^\n;]*",
+    re.MULTILINE,
+)
 # The number a comment word starts with ("S999", "S999x"); signs and exponents do not count.
 _LEADING_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
 
@@ -111,7 +114,6 @@ def heater_problem(gcode):
 
 # Firmware ends a line at LF, CR or CRLF. Files are read in bounded chunks so a
 # member with no line breaks cannot pull gigabytes into memory.
-_EOL = re.compile(rb"\r\n|\r|\n")
 _CHUNK = 1 << 20
 MAX_LINE_BYTES = 1 << 20
 _READ_ERRORS = (OSError, EOFError, RuntimeError, NotImplementedError, zipfile.BadZipFile, zlib.error)
@@ -121,25 +123,18 @@ class _LineTooLong(ValueError):
     pass
 
 
-def _lines(fh):
-    """Every line of the binary stream ``fh``; a line over MAX_LINE_BYTES raises _LineTooLong."""
-    pending = b""
-    count = 0
-    while True:
-        chunk = fh.read(_CHUNK)
-        if not chunk:
-            break
-        data = pending + chunk
-        # Hold back a trailing CR: the LF that would make it CRLF may start the next chunk.
-        held = b"\r" if data.endswith(b"\r") else b""
-        parts = _EOL.split(data[:-1] if held else data)
-        pending = parts.pop() + held
-        count += len(parts)
-        yield from parts
-        if len(pending) > MAX_LINE_BYTES:
-            raise _LineTooLong(count + 1)
-    if pending:
-        yield from _EOL.split(pending)
+def _scan_lines(data, line_base):
+    """Yield ``(line_number, code)`` for heater lines in LF-normalized ``data``; return new line_base."""
+    if b"M" not in data and b"m" not in data:
+        return line_base + data.count(b"\n")
+    line = line_base + 1
+    prev = 0
+    for match in _HEATER_LINE.finditer(data):
+        start = match.start()
+        line += data.count(b"\n", prev, start)
+        prev = start
+        yield line, match.group(0).decode("utf-8", errors="replace").strip()
+    return (line - 1) + data.count(b"\n", prev)
 
 
 def _heater_codes(fh):
@@ -148,9 +143,35 @@ def _heater_codes(fh):
     Comments in a sliced file are prose ("; set nozzle temperature"), not
     parameters; only the code before ";" reaches the firmware.
     """
-    for number, raw in enumerate(_lines(fh), 1):
-        if _HEATER_LINE.match(raw):
-            yield number, raw.split(b";", 1)[0].decode("utf-8", errors="replace").strip()
+    pending = b""
+    line_base = 0
+    while True:
+        chunk = fh.read(_CHUNK)
+        if not chunk:
+            break
+        data = pending + chunk
+        # Hold back a trailing CR: the LF that would make it CRLF may start the next chunk.
+        held = b"\r" if data.endswith(b"\r") else b""
+        body = data[:-1] if held else data
+        if b"\r" in body:
+            body = body.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        last_nl = body.rfind(b"\n")
+        if last_nl != -1:
+            if last_nl == len(body) - 1:
+                complete = body
+                pending = held
+            else:
+                complete = body[: last_nl + 1]
+                pending = body[last_nl + 1 :] + held
+            line_base = yield from _scan_lines(complete, line_base)
+        else:
+            pending = body + held
+        if len(pending) > MAX_LINE_BYTES:
+            raise _LineTooLong(line_base + 1)
+    if pending:
+        if b"\r" in pending:
+            pending = pending.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        yield from _scan_lines(pending, line_base)
 
 
 def _lines_problem(fh, member):
