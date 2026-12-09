@@ -185,6 +185,7 @@ PRINTER_CONFIG_COMMANDS = {
     "pause",
     "resume",
     "stop",
+    "ams",
     "upload",
     "files",
     "print",
