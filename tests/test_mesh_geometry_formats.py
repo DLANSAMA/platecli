@@ -101,6 +101,50 @@ def test_empty_mesh_bounds_raises():
         Mesh.empty().bounds()
 
 
+def test_mesh_bounds_cached_and_invalidated_on_append():
+    m = Mesh.empty()
+    with pytest.raises(MeshError, match="no vertices"):
+        m.bounds()
+
+    m.xs.append(1.0)
+    m.ys.append(2.0)
+    m.zs.append(3.0)
+    first = m.bounds()
+    assert first == ((1.0, 2.0, 3.0), (1.0, 2.0, 3.0))
+    assert m.bounds() is first
+
+    m.xs.append(-4.0)
+    m.ys.append(8.0)
+    m.zs.append(10.0)
+    second = m.bounds()
+    assert second == ((-4.0, 2.0, 3.0), (1.0, 8.0, 10.0))
+    assert m.bounds() is second
+
+
+def test_mesh_projection_axis_aligned_and_readonly_fast_paths():
+    m = box(10, 20, 30, origin=(1, -2, 3))
+
+    assert m._project_readonly((1.0, 0.0, 0.0)) is m.xs
+    assert m._project_readonly((0.0, 1.0, 0.0)) is m.ys
+    assert m._project_readonly((0.0, 0.0, 1.0)) is m.zs
+
+    directions = [
+        (1.0, 0.0, 0.0),
+        (-1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (0.0, -1.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, -1.0),
+        (0.25, -0.5, 0.75),
+    ]
+    for d in directions:
+        got = m.projection(d)
+        expected = [d[0] * x + d[1] * y + d[2] * z for x, y, z in zip(m.xs, m.ys, m.zs, strict=True)]
+        assert isinstance(got, list)
+        assert got == pytest.approx(expected)
+        assert list(m._project_readonly(d)) == pytest.approx(expected)
+
+
 def test_facets_closed_box_centroid_and_outward_normals():
     f = box(10, 20, 30, origin=(5, 5, 5)).facets()
     assert f.closed

@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import threading
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from textual.app import ComposeResult
@@ -58,7 +59,7 @@ class MonitorScreen(Screen):
         self._title = title or "Watching the current job live."
         self._service = deps.get_monitor_service()
         self._interval = float(deps.get_poll_interval())
-        self._stop = threading.Event()
+        self._stop: threading.Event | None = None
         self._left_screen = False
         self._history = TempHistory()
         self.clock = datetime.now
@@ -77,31 +78,52 @@ class MonitorScreen(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
+        self._start_polling()
+
+    def on_screen_suspend(self) -> None:
+        self._stop_polling()
+
+    def on_screen_resume(self) -> None:
+        self._start_polling()
+
+    def on_unmount(self) -> None:
+        # Stop watching; never stop the print.
+        self._left_screen = True
+        self._stop_polling()
+
+    # --- polling ------------------------------------------------------------
+
+    def _start_polling(self) -> None:
+        if self._left_screen or self.finished or self._stop is not None:
+            return
+        stop = threading.Event()
+        self._stop = stop
         self.run_worker(
-            self._poll_worker,
+            partial(self._poll_worker, stop),
             thread=True,
             exclusive=True,
             group="job-monitor",
             exit_on_error=False,
         )
 
-    def on_unmount(self) -> None:
-        # Stop watching; never stop the print.
-        self._left_screen = True
-        self._stop.set()
+    def _stop_polling(self) -> None:
+        stop = self._stop
+        self._stop = None
+        if stop is not None:
+            stop.set()
 
-    # --- polling ------------------------------------------------------------
-
-    def _poll_worker(self) -> None:
-        while not self._stop.is_set():
+    def _poll_worker(self, stop: threading.Event) -> None:
+        while not stop.is_set():
             snapshot = self._service.poll(self._args)
+            if stop.is_set():
+                return
             terminal = self._service.is_terminal(snapshot)
             self.app.call_from_thread(self._apply, snapshot, terminal)
             if terminal:
                 return
-            # Interruptible wait: unmount sets the event and the loop ends now
-            # rather than after the full interval.
-            if self._stop.wait(self._interval):
+            # Interruptible wait: suspend or unmount sets the event and the loop
+            # ends now rather than after the full interval.
+            if stop.wait(self._interval):
                 return
 
     def _apply(self, snapshot: StatusSnapshot, terminal: bool) -> None:
@@ -118,6 +140,7 @@ class MonitorScreen(Screen):
         hint = self.query_one("#monitor-hint", Static)
         if terminal:
             self.finished = True
+            self._stop = None
             hint.update(f"{view.badge.label}: this job is over, so there is nothing left to watch · Esc goes back")
         elif snapshot.ok:
             hint.update("Esc goes back — the print keeps going; nothing here can stop it")

@@ -472,6 +472,7 @@ def test_guided_setup_mdns_no_printers(tmp_path, monkeypatch):
     with (
         patch.object(common_mod, "_config_path", return_value=str(cfg)),
         patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", return_value="n") as mock_prompt,
     ):
         import builtins
 
@@ -494,6 +495,9 @@ def test_guided_setup_mdns_no_printers(tmp_path, monkeypatch):
 
     assert raised is not None
     assert raised.exit_code == 2  # EXIT_NETWORK_ERROR
+    mock_prompt.assert_called_once_with(
+        "Would you like to perform a manual configuration instead? [Y/n]: ", args
+    )
 
 def test_guided_setup_mdns_discovery_error(tmp_path, monkeypatch):
     cfg = tmp_path / "config.json"

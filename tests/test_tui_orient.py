@@ -389,6 +389,44 @@ def test_half_blocks_odd_last_row_pairs_with_itself():
     assert style.bgcolor.get_truecolor().hex == "#00ff00"
 
 
+@pytest.mark.parametrize("height", [1, 2, 3, 4, 5, 6])
+def test_half_blocks_equivalence_and_runs(height, monkeypatch):
+    from rich.style import Style
+
+    # Pattern with multi-cell runs, repeated runs across rows, and single-cell transitions.
+    palette = [(12, 34, 56), (12, 34, 56), (200, 100, 50), (200, 100, 50), (200, 100, 50), (9, 8, 7), (12, 34, 56)]
+    img = _img(len(palette), height, lambda x, y: palette[(x + y // 2) % len(palette)])
+
+    # Reference implementation using Image.get() and fresh Style() per cell.
+    want = Text(no_wrap=True, overflow="crop")
+    for y in range(0, img.height, 2):
+        lower_y = y + 1 if y + 1 < img.height else y
+        run_style = None
+        run = 0
+        for x in range(img.width):
+            top = img.get(x, y)
+            bottom = img.get(x, lower_y)
+            style = Style(
+                color=f"#{top[0]:02x}{top[1]:02x}{top[2]:02x}",
+                bgcolor=f"#{bottom[0]:02x}{bottom[1]:02x}{bottom[2]:02x}",
+            )
+            if style == run_style:
+                run += 1
+                continue
+            if run:
+                want.append("▀" * run, run_style)
+            run_style, run = style, 1
+        if run:
+            want.append("▀" * run, run_style)
+        if y + 2 < img.height:
+            want.append("\n")
+
+    monkeypatch.setattr(Image, "get", lambda *_args, **_kwargs: pytest.fail("half_blocks must not call Image.get"))
+    got = half_blocks(img)
+    assert got.plain == want.plain
+    assert [(s.start, s.end, s.style) for s in got.spans] == [(s.start, s.end, s.style) for s in want.spans]
+
+
 def test_draw_model_sized_to_cells():
     text = draw_model(box(10, 10, 10), rotation_about("z", 0), 20, 6)
     assert isinstance(text, Text)
@@ -1045,6 +1083,44 @@ def test_load_pose_model_is_cached_until_the_file_changes(tmp_path):
     assert changed is not first and changed.mesh.triangle_count == 12
     missing, error = svc.load_pose_model(str(tmp_path / "gone.stl"))
     assert missing is None and error
+
+
+def test_tuideps_get_pipeline_reuses_pose_cache(tmp_path):
+    deps = TuiDeps()
+    path = _stl(tmp_path)
+    first, err1 = deps.get_pipeline().load_pose_model(path)
+    again, err2 = deps.get_pipeline().load_pose_model(path)
+    assert err1 is None and err2 is None
+    assert first is not None and again is first
+
+
+def test_tuideps_pose_cache_invalidates_on_file_edit_and_is_thread_safe(tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    assert TuiDeps() == TuiDeps()
+    assert "_pipeline_lock" not in repr(TuiDeps())
+
+    deps = TuiDeps()
+    workers = 8
+    barrier = threading.Barrier(workers)
+
+    def _get(_: int) -> PipelineService:
+        barrier.wait()
+        return deps.get_pipeline()
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pipelines = list(pool.map(_get, range(workers)))
+    assert len({id(p) for p in pipelines}) == 1
+    assert isinstance(pipelines[0], PipelineService)
+
+    path = _stl(tmp_path)
+    first, _ = deps.get_pipeline().load_pose_model(path)
+    assert first is not None
+    write_stl(path, box(20, 20, 20))
+    os.utime(path, ns=(1, 1))
+    changed, _ = deps.get_pipeline().load_pose_model(path)
+    assert changed is not None and changed is not first and changed.mesh.triangle_count == 12
 
 
 def test_draw_views_side_by_side_with_captions():

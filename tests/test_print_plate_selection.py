@@ -72,9 +72,20 @@ def test_print_command_sends_the_plate(monkeypatch):
     monkeypatch.setattr("bambu_cli.protocols.mqtt.execute_print_command", fake_execute)
     args = argparse.Namespace(file="a.3mf", confirm=True, dry_run=False, json=False, plate=2)
     print_cmd.cmd_print(
-        args, ctx=argparse.Namespace(printer=lambda: object(), settings=argparse.Namespace(printer_model="P1P"))
+        args, ctx=argparse.Namespace(printer=lambda: _FakePrinter(), settings=argparse.Namespace(printer_model="P1P"))
     )
     assert sent["payload"]["print"]["param"] == "Metadata/plate_2.gcode"
+    assert sent["payload"]["print"]["url"] == "file:///sdcard/model/a.3mf"
+
+
+class _FakePrinter:
+    """The slice of BambuPrinter cmd_print needs: the project_file url."""
+
+    def storage_layout(self, timeout=None, ftp=None):
+        return "/model/"
+
+    def print_url(self, filename, timeout=None, model=None):
+        return f"file:///sdcard/model/{filename}"
 
 
 # --- 3MF inspection -------------------------------------------------------------

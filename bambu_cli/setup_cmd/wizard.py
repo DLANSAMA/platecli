@@ -422,21 +422,22 @@ def _cmd_setup_interactive(args):
     from bambu_cli.config import detect_orca_slicer, detect_profiles_dir
 
     discovered = []
-    use_manual = False
+    use_manual = bool(_namespace_get(args, "manual", False))
 
-    try:
-        from zeroconf import ServiceBrowser, Zeroconf
-    except ImportError:
-        logger.warning("⚠️  'zeroconf' package is not installed; network printer auto-discovery is disabled.")
-        logger.info(
-            "   To enable auto-discovery, reinstall the package "
-            "(e.g. `uv pip install -e .` from a source checkout, or `pip install platecli`)."
-        )
-        choice = _prompt_text("Would you like to perform a manual configuration instead? [Y/n]: ", args).lower()
-        if choice in ("", "y", "yes"):
-            use_manual = True
-        else:
-            abort("", exit_code=EXIT_CONFIG_ERROR)
+    if not use_manual:
+        try:
+            from zeroconf import ServiceBrowser, Zeroconf
+        except ImportError:
+            logger.warning("⚠️  'zeroconf' package is not installed; network printer auto-discovery is disabled.")
+            logger.info(
+                "   To enable auto-discovery, reinstall the package "
+                "(e.g. `uv pip install -e .` from a source checkout, or `pip install platecli`)."
+            )
+            choice = _prompt_text("Would you like to perform a manual configuration instead? [Y/n]: ", args).lower()
+            if choice in ("", "y", "yes"):
+                use_manual = True
+            else:
+                abort("", exit_code=EXIT_CONFIG_ERROR)
 
     if not use_manual:
         logger.info("🔍 Scanning local network for Bambu printers...")
@@ -501,10 +502,17 @@ def _cmd_setup_interactive(args):
     selected = None
     if not use_manual:
         if not discovered:
-            logger.error("No printers found. Ensure printer is on the same network.")
-            abort("", exit_code=EXIT_NETWORK_ERROR)
-        selected = _choose_discovered(args, discovered)
-        use_manual = selected is None
+            logger.warning(
+                "⚠️  No printers found via mDNS. VLANs, VPNs, and firewalls can block local network discovery."
+            )
+            choice = _prompt_text("Would you like to perform a manual configuration instead? [Y/n]: ", args).lower()
+            if choice in ("", "y", "yes"):
+                use_manual = True
+            else:
+                abort("", exit_code=EXIT_NETWORK_ERROR)
+        else:
+            selected = _choose_discovered(args, discovered)
+            use_manual = selected is None
 
     if selected is None:
         ip = _prompt_text("Enter Printer IP Address (e.g. 192.168.1.50): ", args)
