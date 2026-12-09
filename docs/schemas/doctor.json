@@ -41,6 +41,14 @@
         "string",
         "null"
       ]
+    },
+    "slicer_ready": {
+      "description": "Whether OrcaSlicer and its BBL profiles are ready for slicing. false does not fail doctor because pre-sliced .gcode and .gcode.3mf files still print without OrcaSlicer.",
+      "type": "boolean"
+    },
+    "slicer_warning": {
+      "description": "Diagnostic message (including install steps) when OrcaSlicer or its profiles are missing.",
+      "type": "string"
     }
   },
   "additionalProperties": true

@@ -16,6 +16,7 @@ and ``q`` refuses to quit while an upload/print-start worker is still running.
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -79,12 +80,12 @@ class PlateApp(App):
         return not any(isinstance(screen, target_types) for screen in self.screen_stack)
 
     def action_new_print(self) -> None:
-        """Open the prepare flow — or explain why the setup cannot print yet.
+        """Open the prepare flow — or explain why the printer is not configured yet.
 
-        The preflight is the wizard's step-0 checks minus the prompts (shared
-        ``interactive.core.preflight_problem``): an unconfigured printer, an
-        unusable OrcaSlicer, or a missing profiles directory sends the user to
-        ``plate setup`` rather than into a form whose answers we cannot act on.
+        Checks only printer configuration (shared ``interactive.core.preflight_problem``)
+        so pre-sliced files can still be prepared and printed without OrcaSlicer;
+        ``PrepareScreen`` surfaces a non-blocking notice and checks OrcaSlicer
+        when a sliceable model is prepared.
         """
         if not self._can_push_screen((PrepareScreen, PreflightErrorScreen)):
             return
@@ -133,8 +134,8 @@ class PlateApp(App):
         if callable(refresh):
             refresh()
 
-    def on_unmount(self) -> None:
-        self.release_mqtt()
+    async def on_unmount(self) -> None:
+        await asyncio.to_thread(self.release_mqtt)
 
     def release_mqtt(self) -> None:
         """Tear down the dashboard MQTT session. Idempotent."""
@@ -143,12 +144,12 @@ class PlateApp(App):
         if callable(closer):
             closer()
 
-    def action_quit(self) -> None:
+    async def action_quit(self) -> None:
         """Quit, unless a job worker is mid-flight (then say so and stay)."""
         if self._job_in_flight:
             self.notify("Upload in progress — wait for it to finish.", severity="warning")
             return
-        self.release_mqtt()
+        await asyncio.to_thread(self.release_mqtt)
         self.exit()
 
 

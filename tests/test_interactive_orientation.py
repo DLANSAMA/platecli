@@ -19,8 +19,21 @@ from bambu_cli.slicer import SliceResult
 @pytest.fixture(autouse=True)
 def _ready_settings(tmp_path):
     saved = _context.get_current()
+    orca = tmp_path / "orca"
+    orca.write_text("#!/bin/sh\n", encoding="utf-8")
+    os.chmod(orca, 0o755)
+    profiles = tmp_path / "profiles"
+    (profiles / "process").mkdir(parents=True)
     _context.set_current(
-        RuntimeContext(settings=Settings(printer_ip="192.168.1.23", printer_model="P1S", nozzle_size="0.4"))
+        RuntimeContext(
+            settings=Settings(
+                printer_ip="192.168.1.23",
+                printer_model="P1S",
+                nozzle_size="0.4",
+                orca_slicer=str(orca),
+                profiles_dir=str(profiles),
+            )
+        )
     )
     yield
     _context.set_current(saved)

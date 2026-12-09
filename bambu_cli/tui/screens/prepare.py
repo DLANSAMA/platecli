@@ -50,6 +50,7 @@ from bambu_cli.interactive.core import (
     detect_ams_material,
     make_workdir,
     normalize_source_text,
+    slicer_preflight_problem,
     state_matches_prepare_inputs,
     under_workdir,
     validate_source,
@@ -76,6 +77,10 @@ _RESULTS_PLACEHOLDER = (
 TWO_COLUMN_MIN_WIDTH = 100
 _PRESLICED_SETTINGS_CAVEAT = "Settings unavailable — pre-sliced file, material and slice settings are not applied."
 _PRESLICED_ORIENT_CAVEAT = "Pre-sliced file: its orientation is fixed in the G-code."
+_SLICER_MISSING_NOTICE = (
+    "OrcaSlicer not found — pre-sliced .gcode and .gcode.3mf files still print; "
+    "slicing unsliced models requires OrcaSlicer."
+)
 
 
 class PreflightErrorScreen(Screen):
@@ -106,11 +111,11 @@ class PreflightErrorScreen(Screen):
     def action_back(self) -> None:
         self.app.pop_screen()
 
-    def action_quit(self) -> None:
+    async def action_quit(self) -> None:
         # Route through the app so the in-flight-job guard applies here too
         # (unreachable with a job running today, but there is exactly one quit
         # policy and every path goes through it).
-        self.app.action_quit()
+        await self.app.action_quit()
 
 
 class PrepareScreen(Screen):
@@ -172,6 +177,7 @@ class PrepareScreen(Screen):
             # produces — so the estimate and "Start print…" land beside the form
             # instead of a screen below it.
             with VerticalScroll(id="prepare-inputs"):
+                yield Static("", id="slicer-notice", markup=False)
                 # Label beside the control (the settings-screen idiom): a stacked
                 # label over a bordered Input costs four rows for one field.
                 with Horizontal(classes="settings-row"):
@@ -255,6 +261,12 @@ class PrepareScreen(Screen):
         # same rule StatusPanel follows). round, not thick: a thick border
         # renders as solid slabs top and bottom and reads as a broken widget.
         self.query_one("#prepare-output").border_title = _RESULTS_TITLE
+        from bambu_cli.context import current_settings
+
+        if slicer_preflight_problem(current_settings()):
+            notice = self.query_one("#slicer-notice", Static)
+            notice.update(_SLICER_MISSING_NOTICE)
+            notice.set_class(True, "shown")
         self.query_one("#source-input", Input).focus()
         # The AMS read blocks on MQTT; do it off the UI thread and apply the
         # pre-selection when (and only when) it comes back with a known material.
