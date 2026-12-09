@@ -260,3 +260,97 @@ async def test_quit_releases_the_status_provider():
         await pilot.press("q")
         await pilot.pause()
     assert closed
+
+
+async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
+    import asyncio
+    import threading
+    import time
+
+    from bambu_cli.printer import BambuPrinter
+
+    pushall_sent = threading.Event()
+
+    class SilentMqttClient:
+        def __init__(self):
+            self.on_connect = None
+            self.on_disconnect = None
+            self.on_message = None
+            self.on_publish = None
+
+        def user_data_set(self, data):
+            pass
+
+        def connect(self, host, port, keepalive=10):
+            if self.on_connect:
+                self.on_connect(self, None, None, 0)
+
+        def subscribe(self, topic):
+            pass
+
+        def publish(self, topic, payload, qos=0):
+            pushall_sent.set()
+            return None
+
+        def loop_start(self):
+            pass
+
+        def loop_stop(self):
+            pass
+
+        def disconnect(self):
+            pass
+
+    printer = BambuPrinter(ip="192.168.1.9", serial="01S", access_code="code")
+    printer.mqtt_timeout = 2.0
+    printer.hold_mqtt(client_factory=lambda _p: SilentMqttClient())
+
+    class _Ctx:
+        def printer(self):
+            return printer
+
+    closed: list[bool] = []
+
+    class TrackingStatusService(StatusService):
+        def close(self) -> None:
+            closed.append(True)
+            super().close()
+
+    provider = TrackingStatusService(ctx=_Ctx())
+    app = PlateApp(_args(), TuiDeps(status_provider=provider))
+
+    max_gap = 0.0
+    stop_heartbeat = False
+
+    async def heartbeat():
+        nonlocal max_gap
+        last = time.perf_counter()
+        while not stop_heartbeat:
+            await asyncio.sleep(0.005)
+            now = time.perf_counter()
+            max_gap = max(max_gap, now - last)
+            last = now
+
+    async with app.run_test() as pilot:
+        # Wait until the background dashboard worker is actively blocked in MqttSession.get_status.
+        for _ in range(100):
+            if pushall_sent.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert pushall_sent.is_set()
+
+        hb_task = asyncio.create_task(heartbeat())
+        await asyncio.sleep(0.02)
+
+        t0 = time.perf_counter()
+        await pilot.press("q")
+        await pilot.pause()
+        quit_elapsed = time.perf_counter() - t0
+
+        stop_heartbeat = True
+        await hb_task
+
+    assert app.is_running is False
+    assert closed
+    assert max_gap < 0.1
+    assert quit_elapsed < 1.0

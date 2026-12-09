@@ -1,5 +1,4 @@
 import contextlib
-import ftplib
 import logging
 import os
 import secrets
@@ -12,19 +11,28 @@ from urllib.parse import quote
 from bambu_cli.constants import FTP_MODEL_DIR, FTP_ROOT_DIR, MODEL_URL_SCHEME, PRINTER_MODEL_DIR, ROOT_URL_SCHEME
 from bambu_cli.context import set_printer_factory
 from bambu_cli.fsutil import _has_command_injection_chars
-from bambu_cli.protocols import ftps as ftps_protocol
 from bambu_cli.protocols import mqtt as mqtt_protocol
 
 logger = logging.getLogger("bambu.printer")
 
+
 # mypy-friendly exception tuples (star-unpack of ftplib.all_errors is rejected).
-_FTP_SSL_ERRORS: tuple[type[BaseException], ...] = ftplib.all_errors + (ssl.SSLError,)
-_FTP_SSL_OS_ERRORS: tuple[type[BaseException], ...] = ftplib.all_errors + (ssl.SSLError, OSError)
-_FTP_SIZE_ERRORS: tuple[type[BaseException], ...] = ftplib.all_errors + (
-    ssl.SSLError,
-    TypeError,
-    ValueError,
-)
+def _ftp_ssl_errors() -> tuple[type[BaseException], ...]:
+    import ftplib
+
+    return ftplib.all_errors + (ssl.SSLError,)
+
+
+def _ftp_ssl_os_errors() -> tuple[type[BaseException], ...]:
+    import ftplib
+
+    return ftplib.all_errors + (ssl.SSLError, OSError)
+
+
+def _ftp_size_errors() -> tuple[type[BaseException], ...]:
+    import ftplib
+
+    return ftplib.all_errors + (ssl.SSLError, TypeError, ValueError)
 
 
 class BambuPrinter:
@@ -87,6 +95,8 @@ class BambuPrinter:
             return self._storage_layout
 
         def probe(session):
+            import ftplib
+
             try:
                 session.nlst(FTP_MODEL_DIR)
             except ftplib.error_perm as e:
@@ -106,7 +116,7 @@ class BambuPrinter:
         try:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as session:
                 return probe(session)
-        except _FTP_SSL_ERRORS as e:
+        except _ftp_ssl_errors() as e:
             # Transient failure: answer with the classic layout for this call
             # but leave the cache unset so the next call probes again.
             logger.debug(f"Storage layout probe failed ({e}); assuming {FTP_MODEL_DIR} for this call.")
@@ -187,6 +197,8 @@ class BambuPrinter:
     @contextlib.contextmanager
     def get_ftp_client(self, timeout: float | None = None):
         """Context manager to get a connected FTP client."""
+        from bambu_cli.protocols import ftps as ftps_protocol
+
         if timeout is None:
             timeout = self.ftps_timeout
         client = ftps_protocol._create_raw_ftp(self, timeout=timeout)
@@ -197,7 +209,7 @@ class BambuPrinter:
             # the socket down without waiting for the 221 reply.
             try:
                 client.close()
-            except _FTP_SSL_ERRORS:
+            except _ftp_ssl_errors():
                 pass
 
     def _probe_remote_size(self, ftp, remote_path: str) -> int | None:
@@ -205,7 +217,7 @@ class BambuPrinter:
         try:
             size = ftp.size(remote_path)
             return int(size) if size is not None else None
-        except _FTP_SIZE_ERRORS:
+        except _ftp_size_errors():
             return None
 
     def _backoff_delay(self, attempt: int) -> float:
@@ -214,6 +226,8 @@ class BambuPrinter:
         return base + secrets.SystemRandom().uniform(0, base * 0.25)
 
     def _delete_remote_quiet(self, ftp, remote_path: str) -> None:
+        import ftplib
+
         try:
             ftp.delete(remote_path)
         except ftplib.all_errors:
@@ -231,6 +245,8 @@ class BambuPrinter:
         """Upload a file via FTPS as a verified state machine: (fresh|probe) -> (resume|restart) -> transfer -> verify."""
         # Resolve the default at call time, not definition time, so a patched
         # time.sleep takes effect (a default bound at import costs real seconds).
+        import ftplib
+
         sleep = sleep or time.sleep
         if _has_command_injection_chars(remote_path):
             logger.error(f"Upload failed: unsafe remote path {remote_path!r}")
@@ -300,7 +316,7 @@ class BambuPrinter:
                 else:
                     logger.error(f"Upload failed: {e}")
                 return False
-            except _FTP_SSL_ERRORS as e:
+            except _ftp_ssl_errors() as e:
                 if attempt < max_retries:
                     logger.warning(f"⚠️ Upload attempt {attempt + 1} failed: {e}")
                     # Probe remote size to decide whether to resume, restart, or shortcut.
@@ -327,7 +343,7 @@ class BambuPrinter:
                                     uploaded_bytes = 0
                                 else:
                                     uploaded_bytes = remote_size
-                    except _FTP_SSL_ERRORS:
+                    except _ftp_ssl_errors():
                         pass
                     delay = self._backoff_delay(attempt)
                     logger.info(f"   Retrying in {delay:.1f}s...")
@@ -382,7 +398,7 @@ class BambuPrinter:
             if remote_size is not None:
                 self.last_size_verified = True
             return True
-        except _FTP_SSL_OS_ERRORS as e:
+        except _ftp_ssl_os_errors() as e:
             logger.error(f"Download failed: {e}")
             if partial_fd is not None:  # pragma: no cover -- fd not yet transferred
                 with contextlib.suppress(OSError):
@@ -400,7 +416,7 @@ class BambuPrinter:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp:
                 ftp.delete(remote_path)
             return True
-        except _FTP_SSL_ERRORS as e:
+        except _ftp_ssl_errors() as e:
             logger.error(f"Delete failed: {e}")
             return False
 
@@ -412,7 +428,7 @@ class BambuPrinter:
         try:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp:
                 return ftp.nlst(remote_dir)
-        except _FTP_SSL_ERRORS as e:
+        except _ftp_ssl_errors() as e:
             logger.error(f"List files failed: {e}")
             return None
 

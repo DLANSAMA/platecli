@@ -1,18 +1,23 @@
-"""The `config` command: show the effective config or validate it locally."""
+"""The `config` command: show, validate, list, switch, or remove printer profiles."""
 
 import json
 import os
 
 from bambu_cli.argutils import namespace_get as _namespace_get
-from bambu_cli.config import read_config_json
-from bambu_cli.constants import EXIT_CONFIG_ERROR, EXIT_SUCCESS
+from bambu_cli.config import (
+    config_has_inline_secret,
+    is_multi_printer_config,
+    read_config_json,
+    resolve_requested_printer,
+)
+from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR, EXIT_SUCCESS
 from bambu_cli.errors import abort
 from bambu_cli.jsonio import redact_url_credentials
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
-from bambu_cli.setup_cmd.common import _config_path
+from bambu_cli.setup_cmd.common import _config_path, _scrub_config_backup, _secure_write_json
 from bambu_cli.setup_cmd.preflight import collect_preflight_checks
 from bambu_cli.utils import emit_json, emit_json_error
 
@@ -69,14 +74,9 @@ def _redact_url_secrets(value):
     return out
 
 
-def _redacted_config(config):
-    """Return a copy of the config dict safe to print (no secret values).
-
-    ``access_code`` is replaced outright; URL-valued keys (``camera_stream_url``
-    and any other ``*_url``) keep their address but lose any ``user:password@``
-    and every query-string and fragment value (names and order are kept).
-    """
-    redacted = dict(config)
+def _redact_entry(entry):
+    """Return a redacted shallow copy of one config or printer-profile dict."""
+    redacted = dict(entry)
     for key in _REDACTED_CONFIG_KEYS:
         if redacted.get(key):
             redacted[key] = "<redacted>"
@@ -86,7 +86,25 @@ def _redacted_config(config):
     return redacted
 
 
-def _cmd_config_show(args):
+def _redacted_config(config):
+    """Return a copy of the config dict safe to print (no secret values).
+
+    ``access_code`` is replaced outright; URL-valued keys (``camera_stream_url``
+    and any other ``*_url``) keep their address but lose any ``user:password@``
+    and every query-string and fragment value (names and order are kept).
+    Applies to both top-level keys and every entry under ``printers``.
+    """
+    redacted = _redact_entry(config)
+    printers = redacted.get("printers")
+    if isinstance(printers, dict):
+        redacted["printers"] = {
+            name: _redact_entry(profile) if isinstance(profile, dict) else profile for name, profile in printers.items()
+        }
+    return redacted
+
+
+def _read_config_or_abort(args, action):
+    """Read config.json for a `config` subcommand, emitting a structured error on failure."""
     config_path = _expand_path(_config_path())
     if not os.path.exists(config_path):
         message = f"Config not found at {_display_path(config_path)}. Run `setup` first."
@@ -96,15 +114,15 @@ def _cmd_config_show(args):
             EXIT_CONFIG_ERROR,
             message,
             failed_step="config",
-            action="show",
+            action=action,
             config_path=_display_path(config_path),
         )
         safe_log_error(message)
         abort("", exit_code=EXIT_CONFIG_ERROR)
     try:
         # utf-8-sig via the canonical reader: a Windows-editor BOM must not make
-        # `config show` reject the exact file every other command loads fine.
-        config = read_config_json(config_path)
+        # `config` subcommands reject the exact file every other command loads fine.
+        return config_path, read_config_json(config_path)
     except (OSError, ValueError) as exc:
         message = f"Could not read config: {_exception_for_message(exc)}"
         emit_json_error(
@@ -113,12 +131,23 @@ def _cmd_config_show(args):
             EXIT_CONFIG_ERROR,
             message,
             failed_step="config",
-            action="show",
+            action=action,
             config_path=_display_path(config_path),
         )
         safe_log_error(message)
         abort("", exit_code=EXIT_CONFIG_ERROR)
 
+
+def _profile_storage_kind(entry):
+    if isinstance(entry.get("access_code_file"), str) and entry["access_code_file"].strip():
+        return "file"
+    if entry.get("access_code"):
+        return "inline"
+    return "none"
+
+
+def _cmd_config_show(args):
+    config_path, config = _read_config_or_abort(args, "show")
     redacted = _redacted_config(config)
     if _namespace_get(args, "json", False):
         from bambu_cli.contracts import ConfigCmd
@@ -138,7 +167,12 @@ def _cmd_config_show(args):
 
 
 def _cmd_config_validate(args):
-    checks = [check for check in collect_preflight_checks() if check["name"] in CONFIG_CHECK_NAMES]
+    requested_printer = resolve_requested_printer(args)
+    if requested_printer is not None:
+        raw_checks = collect_preflight_checks(printer_name=requested_printer, all_profiles=False)
+    else:
+        raw_checks = collect_preflight_checks(all_profiles=True)
+    checks = [check for check in raw_checks if check["name"] in CONFIG_CHECK_NAMES]
     error_count = sum(1 for check in checks if check["status"] == "error")
     warning_count = sum(1 for check in checks if check["status"] == "warning")
     strict_failed = bool(_namespace_get(args, "strict", False) and warning_count)
@@ -166,6 +200,7 @@ def _cmd_config_validate(args):
                 strict=bool(_namespace_get(args, "strict", False)),
                 config_path=_display_path(_config_path()),
                 checks=checks,
+                printer=requested_printer,
             )
         )
     else:
@@ -184,10 +219,242 @@ def _cmd_config_validate(args):
         abort("", exit_code=exit_code)
 
 
+def _cmd_config_list(args):
+    from bambu_cli.contracts import ConfigCmd, PrinterProfileSummary
+
+    config_path, config = _read_config_or_abort(args, "list")
+    summaries: list[PrinterProfileSummary] = []
+    default_printer: str | None = None
+
+    if is_multi_printer_config(config):
+        printers = config.get("printers")
+        if not isinstance(printers, dict):
+            message = "Invalid config.json: 'printers' must be a JSON object."
+            emit_json_error(
+                args,
+                "config",
+                EXIT_CONFIG_ERROR,
+                message,
+                failed_step="config",
+                action="list",
+                config_path=_display_path(config_path),
+            )
+            safe_log_error(message)
+            abort("", exit_code=EXIT_CONFIG_ERROR)
+        raw_default = config.get("default_printer")
+        if isinstance(raw_default, str) and raw_default.strip() in printers:
+            default_printer = raw_default.strip()
+        elif len(printers) == 1:
+            default_printer = next(iter(printers))
+        for name, entry in printers.items():
+            if not isinstance(entry, dict):
+                continue
+            summaries.append(
+                PrinterProfileSummary(
+                    name=name,
+                    default=(name == default_printer),
+                    printer_ip=entry.get("printer_ip") if isinstance(entry.get("printer_ip"), str) else None,
+                    model=str(entry.get("model", entry.get("printer_model", ""))) or None,
+                    nozzle=str(entry.get("nozzle", entry.get("nozzle_size", "0.4"))),
+                    access_code_storage=_profile_storage_kind(entry),
+                )
+            )
+    else:
+        default_printer = "default"
+        summaries.append(
+            PrinterProfileSummary(
+                name="default",
+                default=True,
+                printer_ip=config.get("printer_ip") if isinstance(config.get("printer_ip"), str) else None,
+                model=str(config.get("model", config.get("printer_model", ""))) or None,
+                nozzle=str(config.get("nozzle", config.get("nozzle_size", "0.4"))),
+                access_code_storage=_profile_storage_kind(config),
+            )
+        )
+
+    if _namespace_get(args, "json", False):
+        emit_json(
+            ConfigCmd(
+                status="ok",
+                command="config",
+                action="list",
+                config_path=_display_path(config_path),
+                default_printer=default_printer,
+                printers=summaries,
+            )
+        )
+        return
+
+    logger.info(f"🖨️  Configured printers ({_display_path(config_path)}):")
+    if not summaries:
+        logger.info("   (none)")
+        return
+    for item in summaries:
+        marker = "* " if item.default else "  "
+        default_tag = " (default)" if item.default else ""
+        model = item.model or "unknown"
+        ip = item.printer_ip or "unconfigured"
+        logger.info(f"   {marker}{item.name}{default_tag}: {model} at {ip} ({item.nozzle}mm)")
+
+
+def _require_profile_name(args, action):
+    name = _namespace_get(args, "name")
+    if not isinstance(name, str) or not name.strip():
+        message = f"`plate config {action}` requires a printer profile name."
+        emit_json_error(
+            args,
+            "config",
+            EXIT_COMMAND_ERROR,
+            message,
+            failed_step="parse",
+            action=action,
+        )
+        safe_log_error(message)
+        abort("", exit_code=EXIT_COMMAND_ERROR)
+    return name.strip()
+
+
+def _write_config_preserving_secret_hygiene(config_path, old_config, new_config):
+    has_secret = config_has_inline_secret(old_config) or config_has_inline_secret(new_config)
+    _secure_write_json(config_path, new_config, backup=not has_secret)
+    if has_secret:
+        _scrub_config_backup(config_path)
+
+
+def _cmd_config_use(args):
+    from bambu_cli.contracts import ConfigCmd
+
+    target = _require_profile_name(args, "use")
+    config_path, config = _read_config_or_abort(args, "use")
+    printers = config.get("printers") if is_multi_printer_config(config) else None
+    if not isinstance(printers, dict) or target not in printers:
+        available = sorted(printers.keys()) if isinstance(printers, dict) else []
+        available_text = ", ".join(available) if available else "(none)"
+        message = f"Unknown printer profile '{target}'. Available profiles: {available_text}."
+        emit_json_error(
+            args,
+            "config",
+            EXIT_CONFIG_ERROR,
+            message,
+            failed_step="config",
+            action="use",
+            config_path=_display_path(config_path),
+        )
+        safe_log_error(message)
+        abort("", exit_code=EXIT_CONFIG_ERROR)
+
+    updated = dict(config)
+    updated["default_printer"] = target
+    try:
+        _write_config_preserving_secret_hygiene(config_path, config, updated)
+    except OSError as exc:
+        message = f"Could not write config: {_exception_for_message(exc)}"
+        emit_json_error(
+            args,
+            "config",
+            EXIT_FILE_ERROR,
+            message,
+            failed_step="write",
+            action="use",
+            config_path=_display_path(config_path),
+        )
+        safe_log_error(message)
+        abort("", exit_code=EXIT_FILE_ERROR)
+
+    if _namespace_get(args, "json", False):
+        emit_json(
+            ConfigCmd(
+                status="ok",
+                command="config",
+                action="use",
+                config_path=_display_path(config_path),
+                printer=target,
+                default_printer=target,
+            )
+        )
+        return
+    logger.info(f"✅ Default printer set to '{target}'.")
+
+
+def _cmd_config_remove(args):
+    from bambu_cli.contracts import ConfigCmd
+
+    target = _require_profile_name(args, "remove")
+    config_path, config = _read_config_or_abort(args, "remove")
+    printers = config.get("printers") if is_multi_printer_config(config) else None
+    if not isinstance(printers, dict) or target not in printers:
+        available = sorted(printers.keys()) if isinstance(printers, dict) else []
+        available_text = ", ".join(available) if available else "(none)"
+        message = f"Unknown printer profile '{target}'. Available profiles: {available_text}."
+        emit_json_error(
+            args,
+            "config",
+            EXIT_CONFIG_ERROR,
+            message,
+            failed_step="config",
+            action="remove",
+            config_path=_display_path(config_path),
+        )
+        safe_log_error(message)
+        abort("", exit_code=EXIT_CONFIG_ERROR)
+
+    updated = dict(config)
+    new_printers = {k: v for k, v in printers.items() if k != target}
+    updated["printers"] = new_printers
+    remaining = list(new_printers.keys())
+    new_default = updated.get("default_printer")
+    if new_default == target or (isinstance(new_default, str) and new_default not in new_printers):
+        if remaining:
+            new_default = remaining[0]
+            updated["default_printer"] = new_default
+        else:
+            new_default = None
+            updated.pop("default_printer", None)
+
+    try:
+        _write_config_preserving_secret_hygiene(config_path, config, updated)
+    except OSError as exc:
+        message = f"Could not write config: {_exception_for_message(exc)}"
+        emit_json_error(
+            args,
+            "config",
+            EXIT_FILE_ERROR,
+            message,
+            failed_step="write",
+            action="remove",
+            config_path=_display_path(config_path),
+        )
+        safe_log_error(message)
+        abort("", exit_code=EXIT_FILE_ERROR)
+
+    if _namespace_get(args, "json", False):
+        emit_json(
+            ConfigCmd(
+                status="ok",
+                command="config",
+                action="remove",
+                config_path=_display_path(config_path),
+                removed=target,
+                default_printer=new_default if isinstance(new_default, str) else None,
+                remaining_printers=remaining,
+            )
+        )
+        return
+    logger.info(f"✅ Removed printer profile '{target}'.")
+    if new_default:
+        logger.info(f"   Default printer: {new_default}")
+
+
 def _cmd_config(args):
-    """Dispatch `config show` / `config validate`."""
+    """Dispatch `config show` / `validate` / `list` / `use` / `remove`."""
     action = _namespace_get(args, "action")
     if action == "show":
         _cmd_config_show(args)
+    elif action == "list":
+        _cmd_config_list(args)
+    elif action == "use":
+        _cmd_config_use(args)
+    elif action == "remove":
+        _cmd_config_remove(args)
     else:
         _cmd_config_validate(args)

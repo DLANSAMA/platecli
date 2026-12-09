@@ -12,10 +12,11 @@ prepare screen reaches it through ``get_pipeline()`` / ``get_ams_detector()``.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from bambu_cli.tui.services import MonitorService, PipelineService, StatusService
+from bambu_cli.tui.services import DEFAULT_STARTUP_GRACE_POLLS, MonitorService, PipelineService, StatusService
 
 if TYPE_CHECKING:
     from bambu_cli.interactive.core import GoSteps
@@ -46,6 +47,9 @@ class TuiDeps:
     monitor_service: Any = field(default=None)
     # Seconds between monitor polls. Injected so pilot tests never sleep.
     poll_interval: float = 3.0
+    # Stale IDLE/FINISH polls tolerated after starting a print before pausing.
+    startup_grace_polls: int = DEFAULT_STARTUP_GRACE_POLLS
+    _pipeline_lock: Any = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
     def get_status_provider(self) -> Any:
         if self.status_provider is None:
@@ -58,9 +62,11 @@ class TuiDeps:
         return _default_steps()
 
     def get_pipeline(self) -> Any:
-        if self.pipeline is not None:
-            return self.pipeline
-        return PipelineService(steps=self.get_steps())
+        if self.pipeline is None:
+            with self._pipeline_lock:
+                if self.pipeline is None:
+                    self.pipeline = PipelineService(steps=self.get_steps())
+        return self.pipeline
 
     def get_monitor_service(self) -> Any:
         if self.monitor_service is None:
@@ -69,6 +75,9 @@ class TuiDeps:
 
     def get_poll_interval(self) -> float:
         return self.poll_interval
+
+    def get_startup_grace_polls(self) -> int:
+        return self.startup_grace_polls
 
     def get_ams_detector(self) -> Any:
         if self.ams_detector is not None:

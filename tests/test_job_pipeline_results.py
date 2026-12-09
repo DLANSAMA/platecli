@@ -180,8 +180,23 @@ def test_job_and_interactive_read_slice_result_not_mutated_namespace(tmp_path, c
     payload = json.loads(capsys.readouterr().out)
     assert payload["orientation"] == real_orient
 
+    orca = tmp_path / "orca"
+    orca.write_text("#!/bin/sh\n", encoding="utf-8")
+    orca.chmod(0o755)
+    profiles = tmp_path / "profiles"
+    (profiles / "process").mkdir(parents=True)
     saved = _context.get_current()
-    _context.set_current(_ctx())
+    _context.set_current(
+        RuntimeContext(
+            settings=Settings(
+                printer_ip="192.168.1.23",
+                printer_model="P1S",
+                nozzle_size="0.4",
+                orca_slicer=str(orca),
+                profiles_dir=str(profiles),
+            )
+        )
+    )
     try:
         state = core.WizardState(source=str(stl))
         core.slice_fetched_model(core.GoSteps(slice=fake_slice), state, str(tmp_path), str(stl))

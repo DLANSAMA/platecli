@@ -1366,3 +1366,105 @@ def test_unacknowledged_print_start_leaves_printed_unknown(tmp_path, capsys):
     assert payload["print_error"]["sent"] is True
     assert "check `plate status` before printing again" in payload["error"]
     assert payload["next_command"] == ["status", "--json"]
+
+
+@pytest.mark.parametrize("extra", [["--upload-only"], ["--dry-run"]])
+def test_presliced_3mf_job_opens_zip_once_and_skips_hash_without_json(tmp_path, extra, monkeypatch):
+    """A local pre-sliced 3MF job opens zipfile.ZipFile once and skips SHA-256 without --json/--expect-plan."""
+    from bambu_cli.commands.files import cmd_upload
+    from bambu_cli.job import plan as job_plan
+
+    ready = tmp_path / "model.3mf"
+    ready.write_bytes(sliced_3mf_bytes())
+
+    zip_opens = []
+    real_zip = zipfile.ZipFile
+
+    def counting_zip(file, *args, **kwargs):
+        zip_opens.append(str(file))
+        return real_zip(file, *args, **kwargs)
+
+    hash_calls = []
+    real_hash = job_plan._local_file_sha256
+
+    def counting_hash(path):
+        hash_calls.append(path)
+        return real_hash(path)
+
+    monkeypatch.setattr(zipfile, "ZipFile", counting_zip)
+    monkeypatch.setattr(job_plan, "_local_file_sha256", counting_hash)
+
+    class _StubPrinter:
+        simulation_mode = False
+        last_size_verified = True
+
+        def status(self, *a, **kw):
+            return {"gcode_state": "IDLE"}
+
+        def remote_file_path(self, filename, timeout=None):
+            return f"/model/{filename}"
+
+        def upload_file(self, local, remote, **kw):
+            return True
+
+    ctx = _ctx()
+    ctx._printer = _StubPrinter()
+    args = _parse(["job", str(ready), *extra])
+    steps = JobSteps(upload=lambda ns: cmd_upload(ns, ctx=ctx))
+    _run_job(ctx, args, steps)
+
+    assert len(zip_opens) == 1
+    assert hash_calls == []
+
+
+def test_zip_extracting_presliced_3mf_inspects_extracted_file_and_refuses_hot_gcode(tmp_path):
+    """Replacing state.source_path after ZIP extraction must inspect the extracted 3MF, not reuse stale state."""
+    from bambu_cli.commands.files import cmd_upload
+
+    # Clean pre-sliced 3MF inside a ZIP succeeds end-to-end.
+    clean_zip = tmp_path / "clean_bundle.zip"
+    with zipfile.ZipFile(clean_zip, "w") as zf:
+        zf.writestr("nested.3mf", sliced_3mf_bytes())
+
+    class _StubPrinter:
+        simulation_mode = False
+        last_size_verified = True
+
+        def __init__(self):
+            self.uploads = []
+
+        def status(self, *a, **kw):
+            return {"gcode_state": "IDLE"}
+
+        def remote_file_path(self, filename, timeout=None):
+            return f"/model/{filename}"
+
+        def upload_file(self, local, remote, **kw):
+            self.uploads.append(remote)
+            return True
+
+    ctx = _ctx()
+    printer = _StubPrinter()
+    ctx._printer = printer
+    args = _parse(["job", str(clean_zip), "--upload-only"])
+    _run_job(ctx, args, JobSteps(upload=lambda ns: cmd_upload(ns, ctx=ctx)))
+    assert printer.uploads == ["/model/nested.3mf"]
+
+    # Hot pre-sliced 3MF inside a ZIP is still refused before upload.
+    hot_3mf = tmp_path / "hot_inner.3mf"
+    with zipfile.ZipFile(hot_3mf, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("Metadata/plate_1.gcode", "G28\nM104 S400\n")
+    hot_zip = tmp_path / "hot_bundle.zip"
+    with zipfile.ZipFile(hot_zip, "w") as zf:
+        zf.writestr("hot.3mf", hot_3mf.read_bytes())
+
+    ctx_hot = _ctx()
+    hot_printer = _StubPrinter()
+    ctx_hot._printer = hot_printer
+    args_hot = _parse(["job", str(hot_zip), "--upload-only"])
+    with pytest.raises((SystemExit, BambuError)) as excinfo:
+        _run_job(ctx_hot, args_hot, JobSteps(upload=lambda ns: cmd_upload(ns, ctx=ctx_hot)))
+    assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == EXIT_FILE_ERROR
+    assert hot_printer.uploads == []
+

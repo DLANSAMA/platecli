@@ -336,26 +336,53 @@ async def test_supports_checkbox_and_quality_reach_the_slicer(tmp_path):
     assert slicer.calls[0].supports is True
     assert slicer.calls[0].quality == "draft"
 
-async def test_preflight_failure_points_at_plate_setup(tmp_path):
+async def test_missing_slicer_opens_prepare_with_notice_and_allows_presliced(tmp_path):
     settings = _install_ready_settings(tmp_path)
     import shutil
 
     shutil.rmtree(os.path.join(settings.profiles_dir, "process"))
-    app = PlateApp(_args(), _deps())
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    stl = _make_stl(tmp_path)
+    slicer = Recorder()
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=slicer)))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        screen = await _open_prepare(pilot)
+        notice = screen.query_one("#slicer-notice", Static)
+        assert notice.has_class("shown")
+        assert "OrcaSlicer" in _text(notice)
+        assert "pre-sliced" in _text(notice).lower()
+
+        # Pre-sliced .gcode.3mf prepares and enables Start print without OrcaSlicer.
+        await _submit_source(pilot, screen, presliced)
+        assert screen.result is not None and screen.result.ok is True
+        assert screen.query_one("#print-button", Button).disabled is False
+        assert slicer.calls == []
+
+        # Local .stl renders the slicer_preflight_problem error inline instead of slicing.
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+        status = _text(screen.query_one("#prepare-status", Static))
+        assert "profiles" in status.lower()
+        assert slicer.calls == []
+
+
+async def test_missing_orca_binary_shows_install_hint_inline_for_stl(tmp_path):
+    _install_ready_settings(tmp_path, orca_slicer="/no/such/orca")
+    stl = _make_stl(tmp_path)
+    slicer = Recorder()
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=slicer)))
+    async with app.run_test() as pilot:
         await _settle(pilot)
-        screen = app.screen
-        assert isinstance(screen, PreflightErrorScreen)
-        problem = _text(screen.query_one("#preflight-problem", Static))
-        hint = _text(screen.query_one("#preflight-hint", Static))
-        assert "profiles" in problem.lower()
-        assert "plate setup" in hint
-        # Escape returns to the dashboard rather than trapping the user.
-        await pilot.press("escape")
-        await _settle(pilot)
-        assert not isinstance(app.screen, PreflightErrorScreen)
+        screen = await _open_prepare(pilot)
+        assert screen.query_one("#slicer-notice", Static).has_class("shown")
+        await _submit_source(pilot, screen, stl)
+        status = _text(screen.query_one("#prepare-status", Static))
+        assert "OrcaSlicer" in status
+        assert "plate setup" in status
+        assert slicer.calls == []
+
 
 async def test_unconfigured_printer_blocks_prepare(tmp_path):
     _install_ready_settings(tmp_path, printer_ip="0.0.0.0")
@@ -366,6 +393,11 @@ async def test_unconfigured_printer_blocks_prepare(tmp_path):
         await _settle(pilot)
         assert isinstance(app.screen, PreflightErrorScreen)
         assert "plate setup" in _text(app.screen.query_one("#preflight-problem", Static))
+        assert "plate setup" in _text(app.screen.query_one("#preflight-hint", Static))
+        # Escape returns to the dashboard rather than trapping the user.
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert not isinstance(app.screen, PreflightErrorScreen)
 
 async def test_escape_returns_to_dashboard_from_prepare(tmp_path):
     _install_ready_settings(tmp_path)
@@ -833,3 +865,363 @@ async def test_narrow_terminal_scrolls_a_failure_into_view(tmp_path):
 
         assert "disk on fire" in _text(status)
         assert app.screen.region.contains_region(status.region)
+
+
+async def test_prepare_opens_with_focus_on_source_input(tmp_path):
+    _install_ready_settings(tmp_path)
+    app = PlateApp(_args(), _deps())
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert isinstance(screen.focused, Input)
+        assert screen.focused.id == "source-input"
+
+
+@pytest.mark.parametrize("button_id", ["#prepare-button", "#orient-button"])
+async def test_empty_source_marks_invalid_and_focuses_source_input(tmp_path, button_id):
+    _install_ready_settings(tmp_path)
+    app = PlateApp(_args(), _deps())
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        source_input = screen.query_one("#source-input", Input)
+        button = screen.query_one(button_id, Button)
+        button.focus()
+        button.press()
+        await pilot.pause()
+
+        assert source_input.has_class("-invalid")
+        assert _text(screen.query_one("#source-error", Static)) != ""
+        assert screen.focused is source_input
+
+        # Editing the source clears -invalid and the error message.
+        source_input.value = "cube.stl"
+        await pilot.pause()
+        assert not source_input.has_class("-invalid")
+        assert _text(screen.query_one("#source-error", Static)) == ""
+
+
+# ---------------------------------------------------------------------------
+# Unified immediate invalidation + open_confirm safety gate
+# ---------------------------------------------------------------------------
+
+
+def test_state_matches_prepare_inputs_pure():
+    from bambu_cli.interactive.core import SliceOverrides, WizardState, state_matches_prepare_inputs
+    from bambu_cli.mesh import OrientRequest
+
+    state = WizardState(
+        source="cube.stl",
+        material="PLA",
+        quality="standard",
+        supports=False,
+        sliced=True,
+        overrides=SliceOverrides(fields={"walls": 3}),
+        orientation=None,
+    )
+    assert state_matches_prepare_inputs(
+        state,
+        source="cube.stl",
+        material="PLA",
+        quality="standard",
+        supports=False,
+        overrides=SliceOverrides(fields={"walls": 3}),
+        orientation=OrientRequest(mode="auto"),
+    )
+    # Any single changed input fails the check.
+    assert not state_matches_prepare_inputs(
+        state,
+        source="other.stl",
+        material="PLA",
+        quality="standard",
+        supports=False,
+        overrides=SliceOverrides(fields={"walls": 3}),
+    )
+    assert not state_matches_prepare_inputs(
+        state,
+        source="cube.stl",
+        material="PETG",
+        quality="standard",
+        supports=False,
+        overrides=SliceOverrides(fields={"walls": 3}),
+    )
+    assert not state_matches_prepare_inputs(
+        state,
+        source="cube.stl",
+        material="PLA",
+        quality="fine",
+        supports=False,
+        overrides=SliceOverrides(fields={"walls": 3}),
+    )
+    assert not state_matches_prepare_inputs(
+        state,
+        source="cube.stl",
+        material="PLA",
+        quality="standard",
+        supports=True,
+        overrides=SliceOverrides(fields={"walls": 3}),
+    )
+    assert not state_matches_prepare_inputs(
+        state,
+        source="cube.stl",
+        material="PLA",
+        quality="standard",
+        supports=False,
+        overrides=SliceOverrides(fields={"walls": 4}),
+    )
+    assert not state_matches_prepare_inputs(
+        state,
+        source="cube.stl",
+        material="PLA",
+        quality="standard",
+        supports=False,
+        overrides=SliceOverrides(fields={"walls": 3}),
+        orientation=OrientRequest(mode="face", face=2),
+    )
+
+    # Pre-sliced files ignore preset/override/orientation changes, only checking source.
+    presliced = WizardState(source="ready.gcode.3mf", material="PLA", quality="standard", supports=False, sliced=False)
+    assert state_matches_prepare_inputs(
+        presliced,
+        source="ready.gcode.3mf",
+        material="PETG",
+        quality="fine",
+        supports=True,
+        overrides=SliceOverrides(fields={"walls": 5}),
+        orientation=OrientRequest(mode="face", face=1),
+    )
+    assert not state_matches_prepare_inputs(
+        presliced,
+        source="other.gcode.3mf",
+        material="PLA",
+        quality="standard",
+        supports=False,
+    )
+
+    # Scheme-less URLs normalize the same way validate_source normalizes them.
+    url_state = WizardState(source="https://www.printables.com/model/123", sliced=True)
+    assert state_matches_prepare_inputs(
+        url_state,
+        source="  www.printables.com/model/123  ",
+        material="PLA",
+        quality="standard",
+        supports=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "edit_kind",
+    ["material", "quality", "supports"],
+)
+async def test_editing_presets_after_slice_invalidates_preview(tmp_path, edit_kind):
+    from textual.widgets import Checkbox
+
+    from bambu_cli.tui.widgets.model_view import ModelView
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        assert screen.query_one("#print-button", Button).disabled is False
+        assert _text(screen.query_one("#preview", Static)) != ""
+
+        if edit_kind == "material":
+            screen.query_one("#material-petg", RadioButton).value = True
+        elif edit_kind == "quality":
+            screen.query_one("#quality-fine", RadioButton).value = True
+        elif edit_kind == "supports":
+            screen.query_one("#supports-check", Checkbox).value = True
+        await pilot.pause()
+
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert _text(screen.query_one("#preview", Static)) == ""
+        assert not screen.query_one("#pose-view", ModelView).has_class("shown")
+        assert _text(screen.query_one("#pose-view", ModelView)) == ""
+        assert "prepare again" in _text(screen.query_one("#prepare-status", Static)).lower()
+
+
+async def test_editing_source_after_slice_invalidates_and_discards_workdir(tmp_path):
+    from bambu_cli.tui.widgets.model_view import ModelView
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path, name="cube.stl")
+    other = _make_stl(tmp_path, name="benchy.stl")
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        workdir = screen.result.state.workdir
+        assert os.path.isdir(workdir)
+
+        screen.query_one("#source-input", Input).value = other
+        await pilot.pause()
+
+        assert screen.result is None
+        assert not os.path.exists(workdir)
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert screen.query_one("#settings-button", Button).disabled is False
+        assert screen.query_one("#orient-button", Button).disabled is False
+        assert _text(screen.query_one("#preview", Static)) == ""
+        assert not screen.query_one("#pose-view", ModelView).has_class("shown")
+        assert "prepare again" in _text(screen.query_one("#prepare-status", Static)).lower()
+
+
+async def test_editing_presets_after_presliced_3mf_leaves_result_intact(tmp_path):
+    from textual.widgets import Checkbox
+
+    _install_ready_settings(tmp_path)
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    steps = GoSteps(download=Recorder(), slice=Recorder())
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, presliced)
+        assert screen.result is not None
+        assert screen.query_one("#print-button", Button).disabled is False
+
+        screen.query_one("#material-petg", RadioButton).value = True
+        screen.query_one("#quality-draft", RadioButton).value = True
+        screen.query_one("#supports-check", Checkbox).value = True
+        await pilot.pause()
+
+        assert screen.result is not None
+        assert screen.query_one("#print-button", Button).disabled is False
+        assert "pre-sliced" in _text(screen.query_one("#preview", Static)).lower()
+
+
+async def test_reslicing_after_material_change_reuses_fetched_remote_model(tmp_path):
+    _install_ready_settings(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    downloads: list[str] = []
+
+    def fake_download(ns=None, **kwargs):
+        downloads.append(ns.url)
+        dest = os.path.join(ns.output, "remote.stl")
+        with open(dest, "w", encoding="utf-8") as fh:
+            fh.write("solid remote\nendsolid remote\n")
+        return dest
+
+    slicer = Recorder(return_value=sliced)
+    steps = GoSteps(download=fake_download, slice=slicer)
+    url = "https://example.com/remote.stl"
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, url)
+        assert screen.result is not None
+        first_workdir = screen.result.state.workdir
+        assert len(downloads) == 1
+        assert len(slicer.calls) == 1
+        assert screen.result.state.material == "PLA"
+        assert "PLA" in (slicer.calls[0].filament or "")
+
+        # Switching material invalidates the preview but keeps the fetched model.
+        screen.query_one("#material-petg", RadioButton).value = True
+        await pilot.pause()
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert os.path.isdir(first_workdir)
+
+        # Preparing again slices the cached model without downloading again.
+        await _submit_source(pilot, screen, url)
+        assert screen.result is not None
+        assert len(downloads) == 1
+        assert len(slicer.calls) == 2
+        assert screen.result.state.material == "PETG"
+        assert "PETG" in (slicer.calls[1].filament or "")
+        assert screen.query_one("#print-button", Button).disabled is False
+        final_workdir = screen.result.state.workdir
+
+    assert not os.path.exists(first_workdir)
+    assert not os.path.exists(final_workdir)
+
+
+async def test_open_confirm_blocks_when_live_inputs_differ_from_prepared_state(tmp_path):
+    from bambu_cli.tui.screens.confirm import ConfirmModal
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    job = Recorder()
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced), job=job)
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        assert screen.query_one("#print-button", Button).disabled is False
+
+        # Simulate a stale result whose recorded state disagrees with live form inputs
+        # (e.g. an edit made while a slice worker was still running).
+        screen.result.state.material = "PETG"
+        screen.open_confirm()
+        await _settle(pilot)
+
+        assert not isinstance(app.screen, ConfirmModal)
+        assert isinstance(app.screen, PrepareScreen)
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert _text(screen.query_one("#preview", Static)) == ""
+        assert "prepare again" in _text(screen.query_one("#prepare-status", Static)).lower()
+        assert job.calls == []
+
+
+async def test_late_ams_detection_does_not_flip_material_after_prepare(tmp_path):
+    import threading
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    gate = threading.Event()
+
+    def slow_detector(args, on_active_slot=None):
+        gate.wait(10)
+        if on_active_slot is not None:
+            on_active_slot(1)
+        return "PETG"
+
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+    app = PlateApp(_args(), _deps(steps, ams_detector=slow_detector))
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare_nowait(pilot)
+            # Prepare completes with default PLA before AMS detection returns PETG.
+            screen.query_one("#source-input", Input).value = stl
+            screen.query_one("#source-input", Input).focus()
+            await pilot.press("enter")
+            await _wait_for(lambda: screen.result is not None, pilot)
+            assert screen.selected_material() == "PLA"
+            assert screen.query_one("#print-button", Button).disabled is False
+
+            gate.set()
+            await pilot.app.workers.wait_for_complete()
+            await pilot.pause()
+
+            # Label is tagged, but selected material stays PLA and result stays valid.
+            assert "(detected in AMS)" in str(screen.query_one("#material-petg", RadioButton).label)
+            assert screen.selected_material() == "PLA"
+            assert screen.result is not None
+            assert screen.query_one("#print-button", Button).disabled is False
+    finally:
+        gate.set()
+
