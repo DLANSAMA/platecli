@@ -316,31 +316,30 @@ class TestRecoveryPaths:
         assert caught.value.next_command == ["--printer", "office", "status", "--json"]
 
     def test_slice_keep_unstable_preserves_printer(self, tmp_path, monkeypatch, caplog):
+        from tests.fakes.orca_stub import build_profiles_dir, make_orca_launcher
         from tests.test_slice_orientation import inverted_pyramid, write_model
 
-        # Reuse the real slicer error path with a fake OrcaSlicer invocation.
+        # Reuse the real slicer error path with the cross-platform OrcaSlicer stub.
+        monkeypatch.setenv("DISPLAY", ":0")
+        monkeypatch.setenv("ORCA_STUB_SCENARIO", "missing_output")
         model = write_model(tmp_path / "pyr.stl", inverted_pyramid())
-        orca = tmp_path / "orca"
-        orca.write_text("#!/bin/sh\nexit 0\n")
-        orca.chmod(0o755)
-        profiles = tmp_path / "profiles"
-        (profiles / "machine").mkdir(parents=True)
-        (profiles / "process").mkdir(parents=True)
-        (profiles / "filament").mkdir(parents=True)
-        (profiles / "machine" / "Bambu Lab P1P 0.4 nozzle.json").write_text('{"name":"Bambu Lab P1P 0.4 nozzle"}')
-        (profiles / "process" / "0.20mm Standard @BBL P1P.json").write_text('{"name":"0.20mm Standard @BBL P1P"}')
-        (profiles / "filament" / "Bambu PLA Basic @BBL P1P.json").write_text('{"name":"Bambu PLA Basic @BBL P1P"}')
+        launcher = make_orca_launcher(str(tmp_path))
+        profiles = build_profiles_dir(str(tmp_path))
+        outdir = tmp_path / "out"
+        outdir.mkdir()
 
         ctx = RuntimeContext()
-        ctx.settings.orca_slicer = str(orca)
-        ctx.settings.profiles_dir = str(profiles)
+        ctx.settings.orca_slicer = launcher
+        ctx.settings.profiles_dir = profiles
         ctx.settings.printer_model = "P1P"
         ctx.settings.nozzle_size = "0.4"
         set_current(ctx)
 
         from bambu_cli.slicer.cmd import cmd_slice
 
-        args = build_parser().parse_args(["--printer", "office", "slice", model, "--orient", "keep"])
+        args = build_parser().parse_args(
+            ["--printer", "office", "slice", model, "--output", str(outdir), "--orient", "keep"]
+        )
         with caplog.at_level(logging.INFO, logger="bambu"), pytest.raises(BambuError) as caught:
             cmd_slice(args)
         assert caught.value.next_command == ["--printer", "office", "slice", model, "--orient", "auto"]
