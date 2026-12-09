@@ -36,6 +36,7 @@ from typing import Any
 
 from textual import events
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Checkbox, Footer, Input, Label, RadioButton, RadioSet, Static
@@ -85,8 +86,8 @@ class PreflightErrorScreen(Screen):
 
     BINDINGS = [
         ("escape", "back", "Back"),
-        ("question_mark", "app.help", "Help"),
-        ("q", "quit", "Quit"),
+        ("f1", "app.help", "Help"),
+        Binding("ctrl+q", "quit", "Quit", priority=True),
     ]
 
     def __init__(self, problem: str) -> None:
@@ -118,8 +119,8 @@ class PrepareScreen(Screen):
     # time and a text input rightly swallows a printable "?".
     BINDINGS = [
         ("escape", "back", "Back"),
-        ("s", "settings", "Settings"),
-        ("o", "orient", "Orient"),
+        ("ctrl+s", "settings", "Settings"),
+        ("ctrl+o", "orient", "Orient"),
         ("f1", "app.help", "Help"),
     ]
 

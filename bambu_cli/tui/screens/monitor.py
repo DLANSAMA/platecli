@@ -26,6 +26,7 @@ from datetime import datetime
 from typing import Any
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, Static
@@ -41,8 +42,8 @@ class MonitorScreen(Screen):
 
     BINDINGS = [
         ("escape", "detach", "Back (keeps printing)"),
-        ("question_mark", "app.help", "Help"),
-        ("q", "app.quit", "Quit"),
+        ("f1", "app.help", "Help"),
+        Binding("ctrl+q", "app.quit", "Quit", priority=True),
     ]
 
     def __init__(

@@ -496,17 +496,17 @@ async def test_ams_strip_updates_in_place_and_rebuilds_when_the_layout_changes()
         strip = app.screen.query_one("#ams-panel", AmsStrip)
         first = strip.query(TrayCard).first()
 
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await pilot.pause()
         assert strip.query(TrayCard).first() is first  # same layout: updated, not remounted
         assert "PLA Silk" in tree_text(strip)
 
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await pilot.pause()
         assert "AMS B" in tree_text(strip)
         assert "ASA" in tree_text(strip)
 
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await pilot.pause()
         assert "No AMS or external spool reported" in tree_text(strip)
 
@@ -517,10 +517,10 @@ async def test_ams_note_follows_the_printer_coming_back_without_an_ams():
         await pilot.pause()
         strip = app.screen.query_one("#ams-panel", AmsStrip)
         assert "AMS unavailable while offline" in tree_text(strip)
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await pilot.pause()
         assert "No AMS or external spool reported" in tree_text(strip)
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await pilot.pause()
         assert "AMS unavailable while offline" in tree_text(strip)
 

@@ -118,7 +118,7 @@ async def _settle(pilot):
     await pilot.pause()
 
 async def _open_prepare(pilot):
-    await pilot.press("n")
+    await pilot.press("ctrl+n")
     await _settle(pilot)
     screen = pilot.app.screen
     assert isinstance(screen, PrepareScreen)
@@ -141,8 +141,8 @@ async def test_n_opens_prepare_screen(tmp_path):
     async with app.run_test() as pilot:
         await _settle(pilot)
         await _open_prepare(pilot)
-        # Pressing 'n' again does not stack a second prepare screen.
-        await pilot.press("n")
+        # Pressing 'ctrl+n' again does not stack a second prepare screen.
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         assert sum(isinstance(s, PrepareScreen) for s in app.screen_stack) == 1
 
@@ -344,7 +344,7 @@ async def test_preflight_failure_points_at_plate_setup(tmp_path):
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         screen = app.screen
         assert isinstance(screen, PreflightErrorScreen)
@@ -362,7 +362,7 @@ async def test_unconfigured_printer_blocks_prepare(tmp_path):
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         assert isinstance(app.screen, PreflightErrorScreen)
         assert "plate setup" in _text(app.screen.query_one("#preflight-problem", Static))
@@ -416,7 +416,7 @@ async def _open_prepare_nowait(pilot):
     Used by the race tests, where the AMS detector / slicer is deliberately
     still running when we assert.
     """
-    await pilot.press("n")
+    await pilot.press("ctrl+n")
     await pilot.pause()
     await pilot.pause()
     screen = pilot.app.screen

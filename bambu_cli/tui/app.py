@@ -44,11 +44,11 @@ class PlateApp(App):
     # footer promising "r Refresh" on a form the user is typing into is worse
     # than no footer at all). The help overlay lists the full set.
     BINDINGS = [
-        Binding("q", "quit", "Quit", show=False),
-        Binding("r", "refresh", "Refresh", show=False),
-        Binding("n", "new_print", "New print", show=False),
-        Binding("m", "monitor", "Monitor job", show=False),
-        Binding("question_mark,f1", "help", "Help", show=False),
+        Binding("ctrl+q", "quit", "Quit", show=False, priority=True),
+        Binding("ctrl+r", "refresh", "Refresh", show=False),
+        Binding("ctrl+n", "new_print", "New print", show=False),
+        Binding("ctrl+m", "monitor", "Monitor job", show=False),
+        Binding("f1", "help", "Help", show=False),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: TuiDeps | None = None) -> None:

@@ -209,7 +209,7 @@ async def test_monitor_progresses_and_stops_on_terminal_state(tmp_path):
     app = PlateApp(_args(), _deps(provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await pilot.pause()
         screen = app.screen
         assert isinstance(screen, MonitorScreen)
@@ -235,7 +235,7 @@ async def test_escape_detaches_without_stopping_anything(tmp_path):
     app = PlateApp(_args(), _deps(provider, steps=GoSteps(job=stop)))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -256,7 +256,7 @@ async def test_monitor_survives_an_unreadable_status(tmp_path):
     app = PlateApp(_args(), _deps(provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await pilot.pause()
         screen = app.screen
         # It kept polling past the unreadable status instead of calling the job
@@ -270,9 +270,9 @@ async def test_m_does_not_stack_monitor_screens(tmp_path):
     app = PlateApp(_args(), _deps(provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await _settle(pilot)
         assert sum(isinstance(s, MonitorScreen) for s in app.screen_stack) == 1
 
@@ -297,7 +297,7 @@ async def test_full_sim_end_to_end_dashboard_to_finish(tmp_path):
         await _settle(pilot)
         assert isinstance(app.screen, DashboardScreen)
 
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         assert isinstance(prepare, PrepareScreen)

@@ -68,7 +68,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
 
     BINDINGS = [
         ("escape", "back", "Back"),
-        ("question_mark", "app.help", "Help"),
+        ("f1", "app.help", "Help"),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: Any, state: Any, rows: Any = None) -> None:

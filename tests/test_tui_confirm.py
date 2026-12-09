@@ -148,8 +148,8 @@ def _text(widget) -> str:
 
 
 async def _prepare_to_preview(pilot, source):
-    """dashboard → n → source → prepared preview; returns the prepare screen."""
-    await pilot.press("n")
+    """dashboard → ctrl+n → source → prepared preview; returns the prepare screen."""
+    await pilot.press("ctrl+n")
     await _settle(pilot)
     screen = pilot.app.screen
     assert isinstance(screen, PrepareScreen)
@@ -324,7 +324,7 @@ async def test_ams_mapping_absent_when_user_changes_material(tmp_path):
     app = PlateApp(_args(), _deps(steps, ams_detector=detector))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         screen = pilot.app.screen
         # The user overrides the detected PETG with ABS.
