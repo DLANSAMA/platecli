@@ -1047,6 +1047,44 @@ def test_load_pose_model_is_cached_until_the_file_changes(tmp_path):
     assert missing is None and error
 
 
+def test_tuideps_get_pipeline_reuses_pose_cache(tmp_path):
+    deps = TuiDeps()
+    path = _stl(tmp_path)
+    first, err1 = deps.get_pipeline().load_pose_model(path)
+    again, err2 = deps.get_pipeline().load_pose_model(path)
+    assert err1 is None and err2 is None
+    assert first is not None and again is first
+
+
+def test_tuideps_pose_cache_invalidates_on_file_edit_and_is_thread_safe(tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    assert TuiDeps() == TuiDeps()
+    assert "_pipeline_lock" not in repr(TuiDeps())
+
+    deps = TuiDeps()
+    workers = 8
+    barrier = threading.Barrier(workers)
+
+    def _get(_: int) -> PipelineService:
+        barrier.wait()
+        return deps.get_pipeline()
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pipelines = list(pool.map(_get, range(workers)))
+    assert len({id(p) for p in pipelines}) == 1
+    assert isinstance(pipelines[0], PipelineService)
+
+    path = _stl(tmp_path)
+    first, _ = deps.get_pipeline().load_pose_model(path)
+    assert first is not None
+    write_stl(path, box(20, 20, 20))
+    os.utime(path, ns=(1, 1))
+    changed, _ = deps.get_pipeline().load_pose_model(path)
+    assert changed is not None and changed is not first and changed.mesh.triangle_count == 12
+
+
 def test_draw_views_side_by_side_with_captions():
     from bambu_cli.tui.widgets.model_view import draw_views
 

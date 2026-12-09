@@ -439,7 +439,9 @@ def test_tuideps_defaults_build_the_real_collaborators():
     assert isinstance(provider, StatusService)
     assert deps.get_status_provider() is provider
     assert isinstance(deps.get_steps(), CoreGoSteps)
-    assert isinstance(deps.get_pipeline(), PipelineService)
+    pipeline = deps.get_pipeline()
+    assert isinstance(pipeline, PipelineService)
+    assert deps.get_pipeline() is pipeline
     monitor = deps.get_monitor_service()
     assert isinstance(monitor, MonitorService)
     assert deps.get_monitor_service() is monitor
