@@ -308,6 +308,17 @@ TrayCard > .tray--muted { color: $text-muted; }
     height: auto;
 }
 
+#slicer-notice {
+    display: none;
+    color: $warning;
+    height: auto;
+    padding: 0 0 1 0;
+}
+
+#slicer-notice.shown {
+    display: block;
+}
+
 #prepare-status {
     color: $text-muted;
     height: auto;
@@ -474,6 +485,14 @@ HelpScreen {
 
 .settings-input:focus, .settings-input:focus-within {
     background: $primary 40%;
+}
+
+.settings-input > .input--placeholder {
+    color: $text-muted;
+}
+
+.settings-input:focus > .input--placeholder {
+    color: auto 75%;
 }
 
 /* Select wraps its value in SelectCurrent, which brings its own border,

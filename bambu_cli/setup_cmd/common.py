@@ -262,8 +262,6 @@ def _build_setup_config(
     cert_fingerprint=None,
     insecure_tls=False,
 ):
-    from bambu_cli.config import _DEFAULT_ORCA, _DEFAULT_PROFILES
-
     serial_val = serial.strip().upper()
     if not re.match(r"^[A-Za-z0-9_-]+$", serial_val):
         raise ValueError(f"Invalid serial number: {serial_val}. Serial number must be alphanumeric.")
@@ -273,9 +271,11 @@ def _build_setup_config(
         "username": "bblp",
         "model": model,
         "nozzle": nozzle,
-        "orca_slicer": orca_slicer or _DEFAULT_ORCA,
-        "profiles_dir": profiles_dir or _DEFAULT_PROFILES,
     }
+    if orca_slicer:
+        config["orca_slicer"] = orca_slicer
+    if profiles_dir:
+        config["profiles_dir"] = profiles_dir
     if access_code_file:
         config["access_code_file"] = access_code_file
     else:

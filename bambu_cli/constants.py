@@ -89,6 +89,10 @@ DEFAULT_ORIENT_MODE = "auto"
 MAX_DOWNLOAD_FILENAME_LENGTH = 160
 DNS_CACHE_TTL = 300
 SLICE_INFO_MAX_READ_BYTES = 65536  # 64 KB limit for .3mf slice_info.config
+# Decompressed byte ceilings for ZIP/3MF inspection (guards against decompression bombs).
+MAX_GCODE_MEMBER_BYTES = 256 * 1024 * 1024  # 256 MiB per .gcode member
+MAX_GCODE_ARCHIVE_BYTES = 512 * 1024 * 1024  # 512 MiB total .gcode per archive
+MAX_3MF_ARCHIVE_BYTES = 1024 * 1024 * 1024  # 1 GiB cumulative decompressed 3MF budget
 
 # Bambu printer firmware error codes
 BAMBU_ERROR_FILE_NOT_FOUND = 83935248  # 0x0500C010
@@ -110,11 +114,24 @@ MAX_BED_TEMP_C = 150
 # Chamber: the highest any Bambu printer heats its chamber to (H2 series and X2D 65 °C,
 # X1E 60 °C, per Bambuddy's model table). The firmware clamps printers with lower
 # ceilings, as with the global nozzle/bed ceilings above.
+MIN_CHAMBER_TEMP_C = 0
 MAX_CHAMBER_TEMP_C = 65
 MAX_AMS_SLOT_INDEX = 15
 
 # File-type tables
 BED_PLATE_TYPES = ["cool_plate_temp", "hot_plate_temp", "textured_plate_temp", "eng_plate_temp"]
+
+# Printer-side FTPS storage layouts. The X1/P1 family keeps uploaded files in
+# "/model/" (and project_file references file:///sdcard/model/<name>); the A1
+# generation has no "/model/" directory at all — files live in the FTP root and
+# project_file references ftp:///<name> (verified live on an A1, firmware
+# 01.05.00.00). Which layout applies is detected at runtime (see
+# BambuPrinter.storage_layout), not chosen by printer model, so unknown models
+# and future firmware changes keep working.
+FTP_MODEL_DIR = "/model/"
+FTP_ROOT_DIR = "/"
+MODEL_URL_SCHEME = "file:///sdcard/model/"
+ROOT_URL_SCHEME = "ftp:///"
 SLICEABLE_EXTENSIONS = (".stl", ".step", ".stp", ".obj")
 PRINT_READY_EXTENSIONS = (".3mf", ".gcode")
 DOWNLOADABLE_EXTENSIONS = SLICEABLE_EXTENSIONS + PRINT_READY_EXTENSIONS
@@ -173,6 +190,7 @@ PRINTER_CONFIG_COMMANDS = {
     "pause",
     "resume",
     "stop",
+    "ams",
     "upload",
     "files",
     "print",

@@ -331,18 +331,72 @@ def test_decline_setup_exits_config_error(tmp_path):
     assert ei.value.exit_code == 1
 
 # ---------------------------------------------------------------------------
-# Preflight: missing slicer -> exit 1 BEFORE any prompt
+# Deferred slicer check: pre-sliced works; local STL fails right after source
 # ---------------------------------------------------------------------------
 
-def test_missing_slicer_exits_1_before_any_prompt(tmp_path):
+def test_missing_slicer_local_stl_aborts_right_after_source(tmp_path):
     configured = _install_ready_settings(tmp_path)
     _context.set_current(RuntimeContext(settings=replace(configured, orca_slicer="/no/such/orca")))
-    prompts = ScriptedPrompts([])  # any prompt would raise "ran out of answers"
+    stl = _make_stl(tmp_path)
+    prompts = ScriptedPrompts([stl])  # must not ask printer/material/quality/supports
     steps = GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())
     with pytest.raises(BambuError) as ei:
         cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
     assert ei.value.exit_code == 1
-    assert prompts.asked == []  # no prompt was issued
+    assert "OrcaSlicer" in str(ei.value)
+    assert len(prompts.asked) == 1
+    assert prompts.asked[0].startswith("text:")
+
+
+def test_missing_slicer_local_presliced_gcode_and_3mf_complete(tmp_path):
+    configured = _install_ready_settings(tmp_path)
+    _context.set_current(RuntimeContext(settings=replace(configured, orca_slicer="/no/such/orca")))
+
+    gcode = tmp_path / "benchy.gcode"
+    gcode.write_text("; gcode\nG28\n", encoding="utf-8")
+    presliced_3mf = _sliced_3mf(tmp_path, name="benchy.gcode.3mf")
+
+    for path in (str(gcode), presliced_3mf):
+        slicer = Recorder()
+        job = Recorder()
+        steps = GoSteps(download=Recorder(), slice=slicer, job=job)
+        prompts = ScriptedPrompts([path, True, "PLA", "standard", False, True])
+        cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+        assert slicer.calls == []
+        assert len(job.calls) == 1
+        assert job.calls[0].source == path
+        assert job.calls[0].confirm is True
+
+
+def test_missing_slicer_url_resolving_to_stl_aborts_before_slicing(tmp_path):
+    configured = _install_ready_settings(tmp_path)
+    _context.set_current(RuntimeContext(settings=replace(configured, orca_slicer="/no/such/orca")))
+    stl = _make_stl(tmp_path)
+    slicer = Recorder()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=Recorder())
+    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False])
+    with pytest.raises(BambuError) as ei:
+        cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+    assert ei.value.exit_code == 1
+    assert "OrcaSlicer" in str(ei.value)
+    assert slicer.calls == []
+
+
+def test_missing_slicer_zip_with_presliced_3mf_completes(tmp_path):
+    configured = _install_ready_settings(tmp_path)
+    _context.set_current(RuntimeContext(settings=replace(configured, orca_slicer="/no/such/orca")))
+    inner = _sliced_3mf(tmp_path, name="inner.gcode.3mf")
+    bundle = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        zf.write(inner, arcname="inner.gcode.3mf")
+    slicer = Recorder()
+    job = Recorder()
+    steps = GoSteps(download=Recorder(), slice=slicer, job=job)
+    prompts = ScriptedPrompts([str(bundle), True, "PLA", "standard", False, True])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+    assert slicer.calls == []
+    assert len(job.calls) == 1
+    assert job.calls[0].confirm is True
 
 # ---------------------------------------------------------------------------
 # Bad URL re-prompt x3 -> exit 3

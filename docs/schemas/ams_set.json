@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platecli.local/schemas/ams_set.json",
+  "title": "platecli ams set success envelope",
+  "type": "object",
+  "required": [
+    "status",
+    "command",
+    "unit",
+    "slot",
+    "tray_type",
+    "set"
+  ],
+  "properties": {
+    "status": {
+      "const": "ams_filament_set",
+      "type": "string"
+    },
+    "command": {
+      "const": "ams",
+      "type": "string"
+    },
+    "unit": {
+      "type": "integer"
+    },
+    "slot": {
+      "type": "integer"
+    },
+    "tray_type": {
+      "type": "string"
+    },
+    "set": {
+      "type": "boolean"
+    },
+    "applied": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

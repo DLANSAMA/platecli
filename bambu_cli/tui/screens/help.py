@@ -29,8 +29,7 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("?", "Show this help"),
             ("f1", "Help, even while typing"),
-            ("q", "Quit (waits for an upload)"),
-            ("ctrl+q", "Quit (same guard)"),
+            ("ctrl+q", "Quit (waits for an upload)"),
         ],
     ),
     (
@@ -39,6 +38,7 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
             ("r", "Refresh now"),
             ("n", "New print"),
             ("m", "Watch the running job"),
+            ("q", "Quit (also on monitor)"),
         ],
     ),
     (

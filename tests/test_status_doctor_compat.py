@@ -310,10 +310,17 @@ def test_status_json_trays_keep_numeric_ids(capsys):
 
 
 def _doctor(tmp_path, monkeypatch, *, status, modules=None, model="P1S", verbose=False, **settings):
+    orca = tmp_path / "orca"
+    if not orca.exists():
+        orca.write_text("#!/bin/sh\n", encoding="utf-8")
+        orca.chmod(0o755)
+    profiles = tmp_path / "profiles"
+    (profiles / "process").mkdir(parents=True, exist_ok=True)
     printer = SimpleNamespace(
         status=status if callable(status) else (lambda **_kw: status),
         get_version=lambda **_kw: modules,
         get_ftp_client=lambda **_kw: mock.MagicMock(),
+        storage_layout=lambda **_kw: "/model/",
     )
     values = {
         "printer_ip": "192.168.1.9",
@@ -322,6 +329,8 @@ def _doctor(tmp_path, monkeypatch, *, status, modules=None, model="P1S", verbose
         "printer_model": model,
         "camera_direct_only": False,
         "camera_allow_streamer": False,
+        "orca_slicer": str(orca),
+        "profiles_dir": str(profiles),
     }
     values.update(settings)
     ctx = SimpleNamespace(settings=SimpleNamespace(**values), printer=lambda: printer)
