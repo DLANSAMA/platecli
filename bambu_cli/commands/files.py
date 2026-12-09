@@ -10,7 +10,7 @@ from bambu_cli.constants import (
     EXIT_FILE_ERROR,
     EXIT_NETWORK_ERROR,
     EXIT_PRINTER_ERROR,
-    PRINTER_MODEL_DIR,
+    FTP_MODEL_DIR,
 )
 from bambu_cli.context import RuntimeContext
 from bambu_cli.download.naming import (
@@ -136,7 +136,8 @@ def cmd_upload(args, ctx=None):
             failed_step="validate",
             extra={"file": filepath, "remote_name": filename, "bytes": filesize},
         )
-    heater = file_heater_problem(filepath)
+    verified_path = getattr(args, "heater_verified_path", None)
+    heater = None if (isinstance(verified_path, str) and verified_path == filepath) else file_heater_problem(filepath)
     if heater:
         # A pre-sliced 3MF from a download or another slicer carries G-code
         # platecli never generated; hold it to the limits slicing obeys.
@@ -242,7 +243,7 @@ def cmd_upload(args, ctx=None):
             on_resume = lambda n: progress.update(task_id, completed=n)
         success = printer.upload_file(
             filepath,
-            f"{PRINTER_MODEL_DIR}{filename}",
+            printer.remote_file_path(filename),
             timeout=get_upload_timeout(args),
             progress_callback=upload_callback,
             on_resume=on_resume,
@@ -285,9 +286,15 @@ def cmd_files(args, ctx=None):
     json_mode = bool(_namespace_get(args, "json", False))
     try:
         printer = ctx.printer()
-        files = printer.list_files(PRINTER_MODEL_DIR)
+        model_dir = printer.storage_layout()
+        files = printer.list_files(model_dir)
         if files is None:
             raise Exception("Failed to list files via printer API")
+        if model_dir != FTP_MODEL_DIR:
+            # The FTP root also holds system directories (recorder, logger,
+            # cache, ipcam, ...) and OTA bundles that /model/ never had; show
+            # print-ready files only so the listing stays meaningful.
+            files = [f for f in files if _is_print_ready_name(_portable_basename(f))]
         remote_files = [{"name": _portable_basename(path), "path": path} for path in files]
         if json_mode:
             from bambu_cli.contracts import Files, RemoteFile
@@ -351,7 +358,7 @@ def cmd_delete(args, ctx=None):
 
     try:
         printer = ctx.printer()
-        if printer.delete_file(f"{PRINTER_MODEL_DIR}{filename}"):
+        if printer.delete_file(printer.remote_file_path(filename)):
             logger.info(f"🗑️  Deleted {filename} from printer")
             if bool(_namespace_get(args, "json", False)):
                 from bambu_cli.contracts import Delete

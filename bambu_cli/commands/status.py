@@ -2,7 +2,9 @@
 
 import dataclasses
 
+from bambu_cli.ams import is_ams_ht, tray_label, unit_label
 from bambu_cli.argutils import namespace_get as _namespace_get
+from bambu_cli.constants import MAX_AMS_SLOT_INDEX
 from bambu_cli.context import RuntimeContext
 from bambu_cli.contracts import PrinterState, Status
 from bambu_cli.errors import PrinterConnectionError
@@ -18,6 +20,7 @@ DEVELOPER_MODE_OFF_WARNING = (
 )
 
 _PRINTER_STATE_FIELDS = {f.name for f in dataclasses.fields(PrinterState)}
+_ACTIVE_STATUS_STATES = frozenset({"RUNNING", "PAUSE", "PREPARE"})
 
 
 def _status_payload(data, ams, dev_mode=None):
@@ -43,9 +46,28 @@ def _show(line):
     logger.info(display_safe(line))
 
 
+def _format_unit_sensors(unit):
+    """Format AMS unit humidity/temperature suffix, omitting missing or zero-temp sensors."""
+    parts = []
+    humidity = unit.get("humidity")
+    if humidity is not None:
+        parts.append(f"humidity {humidity}")
+    temp = unit.get("temp")
+    if temp is not None and temp > 0:
+        parts.append(f"{temp}°C")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
+def _format_remain(value):
+    """Format filament remaining percentage, suppressing missing or negative sentinels."""
+    if value is None or value < 0:
+        return ""
+    return f" | {value}%"
+
+
 def cmd_status(args, ctx=None):
     """Query and display the printer's current status."""
-    from bambu_cli.ams import parse_ams, tray_label, unit_label
+    from bambu_cli.ams import parse_ams
     from bambu_cli.constants import EXIT_NETWORK_ERROR
     from bambu_cli.protocols.mqtt import monitor_status
 
@@ -74,7 +96,7 @@ def cmd_status(args, ctx=None):
     layer = data.get("layer_num", 0)
     total_layers = data.get("total_layer_num", 0)
     try:
-        remaining = int(data.get("mc_remaining_time", 0))
+        remaining = max(0, int(data.get("mc_remaining_time", 0)))
     except (TypeError, ValueError, OverflowError):
         remaining = 0
     filename = data.get("gcode_file", "")
@@ -87,7 +109,7 @@ def cmd_status(args, ctx=None):
 
     logger.info("🖨️  Bambu Printer Status")
     _show(f"   State: {state}")
-    if state == "RUNNING":
+    if str(state or "").strip().upper() in _ACTIVE_STATUS_STATES:
         hrs, mins = divmod(remaining, 60)
         _show(f"   File: {filename}")
         _show(f"   Progress: {pct}% | Layer {layer}/{total_layers}")
@@ -99,24 +121,43 @@ def cmd_status(args, ctx=None):
     if developer_mode(data) is False:
         logger.warning(DEVELOPER_MODE_OFF_WARNING)
 
-    if ams:
-        if ams.get("units"):
-            logger.info("   AMS:")
-            for unit in ams["units"]:
-                title = f"AMS {unit_label(unit['id'])}"
-                _show(f"     {title} (humidity {unit['humidity']}, {unit['temp']}°C)")
-                for tray in unit["trays"]:
-                    marker = "▶ " if tray["active"] else "  "
-                    label = tray_label(unit["id"], tray["slot"])
-                    if tray["empty"]:
-                        _show(f"       {marker}{label}: empty")
-                    else:
-                        color = f" #{tray['color']}" if tray["color"] else ""
-                        remain = f" | {tray['remain']}%" if tray["remain"] is not None else ""
-                        _show(f"       {marker}{label}: {tray['type']}{color}{remain}")
-        ext_tray = ams.get("external_tray")
-        if ext_tray and not ext_tray.get("empty"):
-            marker = "▶ " if ext_tray.get("active") else "  "
-            color = f" #{ext_tray['color']}" if ext_tray.get("color") else ""
-            remain = f" | {ext_tray['remain']}%" if ext_tray.get("remain") is not None else ""
-            _show(f"   External Spool: {marker}{ext_tray.get('type')}{color}{remain}")
+    print_ams_view(ams, indent="   ")
+
+
+def print_ams_view(ams, indent="   "):
+    """The human AMS view shared by `status` and `ams status`; no-op when ``ams`` is falsy."""
+
+    def _show_ams(line):
+        logger.info(display_safe(f"{indent}{line}"))
+
+    if not ams:
+        return
+    if ams.get("units"):
+        logger.info(f"{indent}AMS:")
+        for unit in ams["units"]:
+            title = f"AMS {unit_label(unit['id'])}"
+            _show_ams(f"  {title}{_format_unit_sensors(unit)}")
+            for tray in unit["trays"]:
+                marker = "▶ " if tray["active"] else "  "
+                label = tray_label(unit["id"], tray["slot"])
+                slot_index = unit["id"] * 4 + tray["slot"]
+                index_suffix = (
+                    f" [index {slot_index}]"
+                    if not is_ams_ht(unit["id"])
+                    and unit["id"] >= 0
+                    and tray["slot"] >= 0
+                    and 0 <= slot_index <= MAX_AMS_SLOT_INDEX
+                    else ""
+                )
+                if tray["empty"]:
+                    _show_ams(f"    {marker}{label}: empty{index_suffix}")
+                else:
+                    color = f" #{tray['color']}" if tray["color"] else ""
+                    remain = _format_remain(tray["remain"])
+                    _show_ams(f"    {marker}{label}: {tray['type']}{color}{remain}{index_suffix}")
+    ext_tray = ams.get("external_tray")
+    if ext_tray and not ext_tray.get("empty"):
+        marker = "▶ " if ext_tray.get("active") else "  "
+        color = f" #{ext_tray['color']}" if ext_tray.get("color") else ""
+        remain = _format_remain(ext_tray.get("remain"))
+        _show_ams(f"External Spool: {marker}{ext_tray.get('type')}{color}{remain}")

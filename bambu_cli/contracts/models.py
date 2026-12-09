@@ -44,6 +44,18 @@ class PreflightCheck:
 
 
 @dataclass(frozen=True)
+class PrinterProfileSummary:
+    """One configured printer profile in `plate config list --json`."""
+
+    name: str
+    default: bool
+    printer_ip: str | None = None
+    model: str | None = None
+    nozzle: str | None = None
+    access_code_storage: Literal["file", "inline", "none"] | None = None
+
+
+@dataclass(frozen=True)
 class ProcessSettings:
     """The `slice --list-settings` process group: key count and an example of each."""
 
@@ -320,6 +332,63 @@ class Gcode(Contract):
 
 
 @dataclass(frozen=True)
+class AmsStatus(Contract):
+    schema_name: ClassVar[str] = "ams_status"
+    schema_title: ClassVar[str] = "platecli ams status success envelope"
+
+    keep_none: ClassVar[frozenset[str]] = frozenset({"ams"})
+
+    status: Literal["ok"]
+    command: Literal["ams"]
+    ams: AmsState | None = None
+
+
+@dataclass(frozen=True)
+class AmsSet(Contract):
+    schema_name: ClassVar[str] = "ams_set"
+    schema_title: ClassVar[str] = "platecli ams set success envelope"
+
+    status: Literal["ams_filament_set"]
+    command: Literal["ams"]
+    unit: int
+    slot: int
+    tray_type: str
+    set: bool
+    applied: bool = False
+
+
+@dataclass(frozen=True)
+class AmsChange(Contract):
+    schema_name: ClassVar[str] = "ams_change"
+    schema_title: ClassVar[str] = "platecli ams change success or confirmation envelope"
+
+    status: Literal["ams_tray_changed", "confirmation_required"]
+    command: Literal["ams"]
+    changed: bool
+    #: True when the printer's report confirmed the effect; AMS commands carry
+    #: no MQTT ack, so read-back is the verification. False means sent but not
+    #: yet observed (feeding can take a while).
+    applied: bool = False
+    next_command: list[str] | None = None
+
+
+@dataclass(frozen=True)
+class AmsRetryLoad(Contract):
+    """Runout recovery: `ams_control` `resume` — the printer auto-matches a backup spool."""
+
+    schema_name: ClassVar[str] = "ams_retry_load"
+    schema_title: ClassVar[str] = "platecli ams retry-load success or confirmation envelope"
+
+    status: Literal["ams_retry_load", "confirmation_required"]
+    command: Literal["ams"]
+    #: True when the printer went back to printing (the auto-match fed a
+    #: backup spool). Read-back verified, as AMS commands carry no MQTT ack.
+    resumed: bool
+    applied: bool = False
+    next_command: list[str] | None = None
+
+
+@dataclass(frozen=True)
 class Files(Contract):
     schema_name: ClassVar[str] = "files"
     schema_title: ClassVar[str] = "platecli files listing envelope"
@@ -554,16 +623,17 @@ class Setup(Contract):
     cert_fingerprint_configured: bool = spec(required=True, default=False)
     insecure_tls: bool = spec(required=True, default=False)
     access_code_file: str | None = None
+    printer: str | None = None
 
 
 @dataclass(frozen=True)
 class ConfigCmd(Contract):
     schema_name: ClassVar[str] = "config_cmd"
-    schema_title: ClassVar[str] = "platecli config show/validate envelope"
+    schema_title: ClassVar[str] = "platecli config show/validate/list/use/remove envelope"
 
     status: str
     command: Literal["config"]
-    action: Literal["show", "validate"]
+    action: Literal["show", "validate", "list", "use", "remove"]
     config_path: str | None = None
     config: dict[str, Any] | None = None
     exit_code: int | None = None
@@ -572,6 +642,11 @@ class ConfigCmd(Contract):
     warnings: int | None = None
     strict: bool | None = None
     checks: list[Any] | None = None
+    printer: str | None = None
+    default_printer: str | None = None
+    printers: list[PrinterProfileSummary] | None = None
+    removed: str | None = None
+    remaining_printers: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -598,6 +673,7 @@ class MigrateAccessCode(Contract):
     config_path: str | None = None
     access_code_file: str | None = None
     reason: str | None = None
+    printer: str | None = None
 
 
 @dataclass(frozen=True)
@@ -626,6 +702,17 @@ class Doctor(Contract):
             "The model key (for example H2DPRO) the printer's get_version reply names, or null when the "
             "firmware reports no recognisable product name."
         ),
+    )
+    slicer_ready: bool | None = spec(
+        default=None,
+        description=(
+            "Whether OrcaSlicer and its BBL profiles are ready for slicing. false does not fail doctor "
+            "because pre-sliced .gcode and .gcode.3mf files still print without OrcaSlicer."
+        ),
+    )
+    slicer_warning: str | None = spec(
+        default=None,
+        description="Diagnostic message (including install steps) when OrcaSlicer or its profiles are missing.",
     )
 
 

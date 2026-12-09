@@ -12,6 +12,7 @@ from bambu_cli.constants import (
     EXIT_CONFIG_ERROR,
     EXIT_FILE_ERROR,
     EXIT_NETWORK_ERROR,
+    FTP_ROOT_DIR,
 )
 from bambu_cli.context import RuntimeContext
 from bambu_cli.errors import BambuError, PrinterStatusIncomplete, abort
@@ -22,11 +23,12 @@ from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printer_models import PRINTER_MODELS, PrinterModel, model_for_product_name, resolve_model
 from bambu_cli.report_compat import developer_mode
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import _ensure_parent_dir, _redacted_serial
 
 
 def _offer_pin_fingerprint(
-    fp, config_path, json_mode, interactive=None
+    fp, config_path, json_mode, interactive=None, printer_name=None
 ):  # pragma: no cover -- interactive TTY pin prompt
     """Offer to pin an unpinned printer cert fingerprint into config.json.
 
@@ -34,8 +36,8 @@ def _offer_pin_fingerprint(
     False) in ``--json`` mode or when the session is not interactive, so agent
     and non-TTY runs are never blocked on a prompt. Writes are atomic and 0600.
     """
-    from bambu_cli.config import read_config_json
-    from bambu_cli.setup_cmd.common import _secure_write_json
+    from bambu_cli.config import config_has_inline_secret, is_multi_printer_config, read_config_json
+    from bambu_cli.setup_cmd.common import _scrub_config_backup, _secure_write_json
 
     if json_mode:
         return False
@@ -55,12 +57,31 @@ def _offer_pin_fingerprint(
         # utf-8-sig via the canonical reader: a BOM'd config the user just loaded
         # successfully must not silently decline the pin they opted into.
         cfg = read_config_json(config_path)
-        cfg["cert_fingerprint"] = fp
-        _secure_write_json(config_path, cfg)
+        has_inline_secret = config_has_inline_secret(cfg)
+        if is_multi_printer_config(cfg):
+            printers = cfg.get("printers")
+            target = printer_name
+            if not target and isinstance(printers, dict):
+                raw_default = cfg.get("default_printer")
+                if isinstance(raw_default, str) and raw_default in printers:
+                    target = raw_default
+                elif len(printers) == 1:
+                    target = next(iter(printers))
+            if not isinstance(printers, dict) or not target or not isinstance(printers.get(target), dict):
+                raise ValueError(f"Printer profile {target!r} not found in config.json")
+            printers[target]["cert_fingerprint"] = fp
+        else:
+            cfg["cert_fingerprint"] = fp
+        _secure_write_json(config_path, cfg, backup=not has_inline_secret)
+        if has_inline_secret:
+            _scrub_config_backup(config_path)
     except (OSError, ValueError) as exc:
         logger.error(f"      Could not pin fingerprint: {_exception_for_message(exc)}")
         return False
-    logger.info(f"      🔐 Pinned cert_fingerprint in {_display_path(config_path)}.")
+    if printer_name:
+        logger.info(f"      🔐 Pinned cert_fingerprint for '{printer_name}' in {_display_path(config_path)}.")
+    else:
+        logger.info(f"      🔐 Pinned cert_fingerprint in {_display_path(config_path)}.")
     return True
 
 
@@ -152,9 +173,15 @@ def cmd_doctor(args, ctx=None):
 
     logger.info("🩺 Running Bambu printer health check...")
 
-    logger.info(f"   [1/3] Checking config at {_display_path(CONFIG_PATH)}...")
+    logger.info(f"   [1/4] Checking config at {_display_path(CONFIG_PATH)}...")
+    from bambu_cli.config import resolve_requested_printer
+
+    requested_printer = resolve_requested_printer(args)
     try:
-        load_config()
+        if requested_printer is not None:
+            load_config(printer_name=requested_printer)
+        else:
+            load_config()
         logger.info("   ✅ Config loaded successfully.")
     except BambuError:
         logger.error("   ❌ Config check failed.")
@@ -184,7 +211,7 @@ def cmd_doctor(args, ctx=None):
         """
         return ctx.settings.printer_ip if verbose else "<redacted>"
 
-    logger.info(f"   [2/3] Verifying MQTT connectivity to {shown_ip()}:{ctx.settings.mqtt_port}...")
+    logger.info(f"   [2/4] Verifying MQTT connectivity to {shown_ip()}:{ctx.settings.mqtt_port}...")
     printer = ctx.printer()
     net_timeout = get_network_timeout(args)
     # Ask for a full snapshot first so Developer Mode and the model fields are read:
@@ -215,10 +242,15 @@ def cmd_doctor(args, ctx=None):
         emit_doctor_failure("mqtt", EXIT_NETWORK_ERROR, message, extra=extra)
         abort("", exit_code=EXIT_NETWORK_ERROR)
 
-    logger.info(f"   [3/3] Verifying FTPS connectivity to {shown_ip()}:990...")
+    logger.info(f"   [3/4] Verifying FTPS connectivity to {shown_ip()}:990...")
     try:
-        with printer.get_ftp_client(timeout=net_timeout):
+        with printer.get_ftp_client(timeout=net_timeout) as ftp:
             logger.info("   ✅ FTPS connection established.")
+            # Reuse the open session to learn the storage layout (no /model/
+            # directory means A1-style root storage) so upload failures on a
+            # reshuffled firmware are diagnosable in one glance.
+            if printer.storage_layout(ftp=ftp) == FTP_ROOT_DIR:
+                logger.info("   ℹ️ Root storage layout detected: uploads go to the FTP root instead of /model/.")
     except Exception as e:
         message = f"FTPS connection failed: {e}"
         logger.error(f"   ❌ {message}")
@@ -226,6 +258,16 @@ def cmd_doctor(args, ctx=None):
         extra = {"certificate_fingerprint": fp} if fp else None
         emit_doctor_failure("ftps", EXIT_NETWORK_ERROR, message, extra=extra)
         abort("", exit_code=EXIT_NETWORK_ERROR)
+
+    from bambu_cli.interactive.core import slicer_preflight_problem
+
+    logger.info("   [4/4] Checking OrcaSlicer availability...")
+    slicer_problem = slicer_preflight_problem(ctx.settings)
+    if slicer_problem is None:
+        logger.info("   ✅ OrcaSlicer and profiles found.")
+    else:
+        logger.warning(f"   ⚠️  {slicer_problem}")
+        logger.warning("      Pre-sliced .gcode and .gcode.3mf files still print without OrcaSlicer.")
 
     if fp:
         pinned = _expected_fingerprint()
@@ -241,7 +283,10 @@ def cmd_doctor(args, ctx=None):
         else:
             # Not pinned yet: the user needs the full value to pin it.
             logger.info(f"   🔐 Printer certificate SHA-256: {fp}")
-            if ctx.settings.insecure_tls or not _offer_pin_fingerprint(fp, CONFIG_PATH, json_mode):
+            active_printer = ctx.printer_name or requested_printer
+            if ctx.settings.insecure_tls or not _offer_pin_fingerprint(
+                fp, CONFIG_PATH, json_mode, printer_name=active_printer
+            ):
                 logger.info('      Add "cert_fingerprint": "<above>" to config.json to pin this connection.')
 
     configured = resolve_model(ctx.settings.printer_model)
@@ -286,9 +331,15 @@ def cmd_doctor(args, ctx=None):
         emit_doctor_failure("output", EXIT_FILE_ERROR, message, extra={"output": cap_path})
         abort("", exit_code=EXIT_FILE_ERROR)
     logger.info(
-        f"\n✨ Printer Details: Model={capabilities['model']}, Firmware={capabilities['firmware']}, Serial={capabilities['serial']}"
+        f"\n✨ Printer Details: Model={display_safe(capabilities['model'])}, "
+        f"Firmware={display_safe(capabilities['firmware'])}, Serial={capabilities['serial']}"
     )
-    logger.info(f"✅ All checks passed! Printer capabilities saved to {_display_path(cap_path)}")
+    if slicer_problem is None:
+        logger.info(f"✅ All checks passed! Printer capabilities saved to {_display_path(cap_path)}")
+    else:
+        logger.warning(
+            f"⚠️  Printer checks passed, but slicing requires OrcaSlicer. Printer capabilities saved to {_display_path(cap_path)}"
+        )
     if json_mode:
         # Mask IP address inside doctor capabilities report unless --verbose is checked (A0530-SEC-16)
         reported_ip = ctx.settings.printer_ip if verbose else "<redacted>"
@@ -302,6 +353,8 @@ def cmd_doctor(args, ctx=None):
                 printer_reachable=True,
                 developer_mode=dev_mode,
                 reported_model=reported.key if reported else None,
+                slicer_ready=slicer_problem is None,
+                slicer_warning=slicer_problem,
             ).to_payload(
                 ok=True,
                 output=cap_path,

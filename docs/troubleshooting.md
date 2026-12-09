@@ -329,8 +329,16 @@ service. Nothing found usually means:
 - **You're on a VPN** that captures multicast or changes the default route.
 - The scan window was too short — `plate setup --scan-timeout 15`.
 
-Discovery is a convenience, never a requirement. Read the IP, serial, and access
-code off the printer's screen and skip it entirely:
+Discovery is a convenience, never a requirement. When `plate setup` finds no
+printers, it offers to fall back to manual configuration automatically. You can
+also skip scanning up front with:
+
+```bash
+plate setup --manual
+```
+
+Or read the IP, serial, and access code off the printer's screen and run setup
+non-interactively:
 
 ```bash
 export PLATE_CODE='12345678'
@@ -435,9 +443,9 @@ while the printer is busy. To follow a running print, prefer
 
 ## The file was not found on the printer
 
-`plate print` only starts a file that already exists in `/model/` on the
-printer's storage; when it isn't there, `plate` says so and tells you to upload
-it first. Check what's there and upload if needed:
+`plate print` only starts a file that already exists on the printer's storage;
+when it isn't there, `plate` says so and tells you to upload it first. Check
+what's there and upload if needed:
 
 ```bash
 plate files
@@ -524,6 +532,14 @@ needs slicing is refused after it.
 (also `job` / `send` of a file that is already sliced, without `--confirm` or with
 `--upload-only`). Slice the model in Bambu Studio or OrcaSlicer, upload it with
 `plate upload <file>`, and start the print on the printer's screen.
+
+Where uploaded files live depends on the printer's firmware generation, which
+`plate` detects at connect time: the X1/P1 family keeps them in `/model/` and
+the print command references `file:///sdcard/model/<name>`, while the A1
+generation has no `/model/` directory at all — files live in the FTP root and
+the print command references `ftp:///<name>`. `plate doctor` reports which
+layout it detected (its stage `[3/3]` probes `/model/` with a read-only
+listing).
 
 ## Timed out waiting for the printer to acknowledge print start
 

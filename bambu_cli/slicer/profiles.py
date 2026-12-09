@@ -466,11 +466,13 @@ def _create_temp_profiles(
 
         # Generic process overrides (--set / --settings-json) win over the named
         # flags above; unknown keys warn but still pass through to OrcaSlicer.
-        profiles_dir = _profiles_dir_from_process(process)
+        profiles_dir: str | None = None
         proc_overrides = _generic_section_overrides(args, "process")
-        _warn_unknown_keys(proc_overrides, _known_setting_keys(profiles_dir, "process"), "process")
-        for key, value in proc_overrides.items():
-            proc_data[key] = _coerce_override_value(proc_data.get(key), value)
+        if proc_overrides:
+            profiles_dir = _profiles_dir_from_process(process)
+            _warn_unknown_keys(proc_overrides, _known_setting_keys(profiles_dir, "process"), "process")
+            for key, value in proc_overrides.items():
+                proc_data[key] = _coerce_override_value(proc_data.get(key), value)
 
         json.dump(proc_data, tmp_process)
         tmp_process.close()
@@ -509,9 +511,12 @@ def _create_temp_profiles(
         # keys were already range-checked in _validate_slice_options, so a value
         # reaching here is within the printer-safety bounds.
         fil_overrides = _generic_section_overrides(args, "filament")
-        _warn_unknown_keys(fil_overrides, _known_setting_keys(profiles_dir, "filament"), "filament")
-        for key, value in fil_overrides.items():
-            fil_data[key] = _coerce_override_value(fil_data.get(key), value)
+        if fil_overrides:
+            if profiles_dir is None:
+                profiles_dir = _profiles_dir_from_process(process)
+            _warn_unknown_keys(fil_overrides, _known_setting_keys(profiles_dir, "filament"), "filament")
+            for key, value in fil_overrides.items():
+                fil_data[key] = _coerce_override_value(fil_data.get(key), value)
 
         json.dump(fil_data, tmp_filament)
         tmp_filament.close()

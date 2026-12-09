@@ -26,9 +26,16 @@ class _Printer:
 
     def __init__(self):
         self.uploads = []
+        self.model_dir = "/model/"
 
     def status(self, timeout=None, retries=2, *, require_complete=True):
         return {"gcode_state": "IDLE"}
+
+    def storage_layout(self, timeout=None, ftp=None):
+        return self.model_dir
+
+    def remote_file_path(self, filename, timeout=None):
+        return f"{self.model_dir}{filename}"
 
     def upload_file(self, local, remote, **kwargs):
         self.uploads.append(remote)
@@ -262,3 +269,219 @@ def test_job_dry_run_of_a_zip_checks_the_member_too(tmp_path, capsys, member):
     payload = json.loads(capsys.readouterr().out)
     assert payload["failed_step"] == "validate"
     assert "above the 150 °C limit" in payload["error"]
+
+
+@pytest.mark.security
+def test_oversized_gcode_member_in_3mf_is_refused_before_end(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 1024)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 256)
+    body = (";" + " " * 126 + "\n") * 20 + "M104 S999\n"
+    path = _three_mf(tmp_path / "big.3mf", {"Metadata/plate_1.gcode": body})
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "size limit" in problem
+    assert "350" not in problem
+    assert gcode_limits.peak_heater_targets(path) is None
+
+
+@pytest.mark.security
+def test_streaming_gcode_member_with_spoofed_small_header_stops_at_limit(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 512)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 128)
+    body = ((";" + " " * 62 + "\n") * 20 + "M104 S999\n").encode()
+    path = _three_mf(tmp_path / "spoof.3mf", {"Metadata/plate_1.gcode": "G28\n"})
+
+    # Simulate a spoofed small ZipInfo.file_size whose stream yields more bytes than declared
+    # (as happens on Python <3.12 or with streaming data descriptors).
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda self, info, *a, **kw: io.BytesIO(body))
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "exceeded the 512 bytes decompressed size limit" in problem
+    assert "350" not in problem
+    assert gcode_limits.peak_heater_targets(path) is None
+
+
+@pytest.mark.security
+def test_multiple_gcode_members_exceeding_cumulative_cap_are_refused(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 2000)
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_ARCHIVE_BYTES", 3000)
+    plate = (";" + " " * 98 + "\n") * 18  # 1800 bytes (< 2000 per-member, 2 plates = 3600 > 3000)
+    path = _three_mf(
+        tmp_path / "multi.3mf",
+        {"Metadata/plate_1.gcode": plate, "Metadata/plate_2.gcode": plate},
+    )
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "total decompressed size limit" in problem
+    assert gcode_limits.peak_heater_targets(path) is None
+
+
+@pytest.mark.security
+def test_cumulative_streaming_cap_with_spoofed_headers_stops_on_second_plate(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 2000)
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_ARCHIVE_BYTES", 2500)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 256)
+    plate = ((";" + " " * 98 + "\n") * 18).encode()  # 1800 bytes each
+    path = _three_mf(
+        tmp_path / "multi_spoof.3mf",
+        {"Metadata/plate_1.gcode": "G28\n", "Metadata/plate_2.gcode": "G28\n"},
+    )
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda self, info, *a, **kw: io.BytesIO(plate))
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "total decompressed size limit" in problem
+    assert "Metadata/plate_2.gcode" in problem
+
+
+@pytest.mark.security
+def test_plain_gcode_file_exceeding_size_limit_is_refused(tmp_path, monkeypatch):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 256)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 64)
+    path = tmp_path / "big.gcode"
+    path.write_text((";" + " " * 30 + "\n") * 20 + "M104 S999\n")
+    problem = file_heater_problem(path)
+    assert problem is not None
+    assert "size limit" in problem
+    assert gcode_limits.peak_heater_targets(path) is None
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("member", ["big.gcode", "big.3mf"])
+def test_zip_member_heater_problem_enforces_size_limit(tmp_path, monkeypatch, member):
+    from bambu_cli import gcode_limits
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 512)
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_ARCHIVE_BYTES", 1024)
+    body = (";" + " " * 62 + "\n") * 30
+    inner = _three_mf(tmp_path / "inner.3mf", {"Metadata/plate_1.gcode": body}).read_bytes()
+    archive = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(member, inner if member.endswith(".3mf") else body)
+    with zipfile.ZipFile(archive) as zf:
+        info = zf.getinfo(member)
+    problem = gcode_limits.zip_member_heater_problem(str(archive), info)
+    assert problem is not None
+    assert "size limit" in problem
+
+
+@pytest.mark.security
+def test_job_dry_run_rejects_oversized_3mf_gcode_stream(tmp_path, capsys, monkeypatch):
+    import json
+
+    from bambu_cli import gcode_limits
+    from bambu_cli.cli import build_parser
+    from bambu_cli.context import RuntimeContext
+    from bambu_cli.job import JobSteps, _run_job
+
+    monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 64 * 1024)
+    monkeypatch.setattr(gcode_limits, "_CHUNK", 8 * 1024)
+    line = ";" + (" " * 4094) + "\n"
+    path = _three_mf(tmp_path / "bomb.3mf", {"Metadata/plate_1.gcode": line * 30 + "M104 S999\n"})
+    args = build_parser().parse_args(["job", str(path), "--dry-run", "--json"])
+    with pytest.raises(BambuError):
+        _run_job(RuntimeContext(), args, JobSteps())
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["failed_step"] == "validate"
+    assert "size limit" in payload["error"]
+    assert "350" not in payload["error"]
+
+
+# --- broadened pre-filter regression tests ------------------------------------
+
+
+_BYPASS_HEATER_LINES = [
+    pytest.param(b"(preheat) M104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="inline_comment"),
+    pytest.param(b"M+104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="plus_mcode"),
+    pytest.param(b"N 10 M104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="spaced_lineno"),
+    pytest.param(b"T0 M104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="tool_prefix"),
+    pytest.param(b"G28 M140 S200\n", {"bed": 200.0}, "above the 150 °C limit", id="preceding_g28"),
+    pytest.param(b"\x0bM104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="vertical_tab"),
+    pytest.param(b"\xef\xbb\xbfM104 S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="utf8_bom"),
+]
+
+
+@pytest.mark.parametrize(("raw_line", "expected_peaks", "expected_error"), _BYPASS_HEATER_LINES)
+def test_broadened_prefilter_catches_heater_lines_in_gcode_and_3mf(tmp_path, raw_line, expected_peaks, expected_error):
+    from bambu_cli.gcode_limits import peak_heater_targets
+
+    gcode_path = tmp_path / "bypass.gcode"
+    gcode_path.write_bytes(raw_line)
+    problem = file_heater_problem(gcode_path)
+    assert problem is not None and expected_error in problem
+    assert peak_heater_targets(gcode_path) == expected_peaks
+
+    three_mf = _three_mf(tmp_path / "bypass.gcode.3mf", {"Metadata/plate_1.gcode": raw_line})
+    problem_3mf = file_heater_problem(three_mf)
+    assert problem_3mf is not None and expected_error in problem_3mf
+    assert peak_heater_targets(three_mf) == expected_peaks
+
+
+@pytest.mark.parametrize(("raw_line", "_expected_peaks", "expected_error"), _BYPASS_HEATER_LINES)
+@pytest.mark.parametrize("member", ["bypass.gcode", "bypass.gcode.3mf"])
+def test_broadened_prefilter_catches_heater_lines_in_zip_member(
+    tmp_path, raw_line, _expected_peaks, expected_error, member
+):
+    from bambu_cli.gcode_limits import zip_member_heater_problem
+
+    inner = _three_mf(tmp_path / "inner.3mf", {"Metadata/plate_1.gcode": raw_line}).read_bytes()
+    archive = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(member, inner if member.endswith(".3mf") else raw_line)
+    with zipfile.ZipFile(archive) as zf:
+        info = zf.getinfo(member)
+    problem = zip_member_heater_problem(archive, info)
+    assert problem is not None and expected_error in problem
+
+
+@pytest.mark.parametrize(("raw_line", "_expected_peaks", "expected_error"), _BYPASS_HEATER_LINES)
+def test_broadened_prefilter_job_dry_run_refuses_bypass_lines(
+    tmp_path, capsys, raw_line, _expected_peaks, expected_error
+):
+    import json
+
+    from bambu_cli.cli import build_parser
+    from bambu_cli.context import RuntimeContext
+    from bambu_cli.job import JobSteps, _run_job
+
+    gcode_path = tmp_path / "bypass.gcode"
+    gcode_path.write_bytes(raw_line)
+    args = build_parser().parse_args(["job", str(gcode_path), "--dry-run", "--json"])
+    with pytest.raises(BambuError):
+        _run_job(RuntimeContext(), args, JobSteps())
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["failed_step"] == "validate"
+    assert expected_error in payload["error"]
+
+
+def test_inline_comment_and_bom_valid_and_unreadable_edge_cases(tmp_path):
+    from bambu_cli.gcode_limits import peak_heater_targets
+
+    valid_comment = tmp_path / "valid_comment.gcode"
+    valid_comment.write_bytes(b"(init) M104 S220\n")
+    assert file_heater_problem(valid_comment) is None
+    assert peak_heater_targets(valid_comment) == {"nozzle": 220.0}
+
+    unreadable_comment = tmp_path / "unreadable_comment.gcode"
+    unreadable_comment.write_bytes(b"(init) M104 S2e3\n")
+    problem = file_heater_problem(unreadable_comment)
+    assert problem is not None and "Unreadable nozzle temperature" in problem
+
+    valid_bom = tmp_path / "valid_bom.gcode"
+    valid_bom.write_bytes(b"\xef\xbb\xbfM104 S220\n")
+    assert file_heater_problem(valid_bom) is None
+    assert peak_heater_targets(valid_bom) == {"nozzle": 220.0}
+
+    semicolon_comment = tmp_path / "semicolon_comment.gcode"
+    semicolon_comment.write_bytes(b"; M104 S999\nG28 ; M140 S999\nM104 S220 ; Set nozzle B9999\n")
+    assert file_heater_problem(semicolon_comment) is None
+    assert peak_heater_targets(semicolon_comment) == {"nozzle": 220.0}
