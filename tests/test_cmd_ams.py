@@ -166,6 +166,60 @@ def test_ams_set_rejects_one_sided_temps():
     assert sent == []
 
 
+@pytest.mark.parametrize(
+    ("temp_min", "temp_max"),
+    [
+        (-1, 220),
+        (190, -10),
+        (-20, -10),
+        (351, 400),
+        (500, 9999),
+        (190, 351),
+        (250, 200),
+        (250, -10),
+    ],
+)
+def test_ams_set_rejects_invalid_or_inverted_nozzle_temps(temp_min, temp_max):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "set"
+    args.unit = 0
+    args.slot = 0
+    args.tray_type = "PLA"
+    args.color = None
+    args.nozzle_temp_min = temp_min
+    args.nozzle_temp_max = temp_max
+    args.json = False
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert caught.value.failed_step == "config"
+    assert sent == []
+
+
+@pytest.mark.parametrize(("temp_min", "temp_max"), [(0, 350), (0, 0), (350, 350), (220, 220)])
+def test_ams_set_accepts_boundary_and_equal_nozzle_temps(temp_min, temp_max):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "set"
+    args.unit = 0
+    args.slot = 0
+    args.tray_type = "PLA"
+    args.color = None
+    args.nozzle_temp_min = temp_min
+    args.nozzle_temp_max = temp_max
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert len(sent) == 1
+    cmd = sent[0]["print"]
+    assert cmd["nozzle_temp_min"] == temp_min
+    assert cmd["nozzle_temp_max"] == temp_max
+
+
 @pytest.mark.parametrize("unit", [16, 200])
 def test_ams_set_rejects_unknown_units(unit):
     from bambu_cli import commands as commands_mod
@@ -279,6 +333,45 @@ def test_ams_change_without_temp_omits_target_temp():
     cmd = sent[0]["print"]
     assert cmd["command"] == "ams_change_filament"
     assert cmd["tar_temp"] == cmd["curr_temp"]  # no --temp: feed at current temp
+
+
+@pytest.mark.parametrize("temp", [-1, -10, 351, 9999])
+@pytest.mark.parametrize("confirm", [True, False])
+def test_ams_change_rejects_out_of_range_temp(temp, confirm):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "change"
+    args.unit = 0
+    args.slot = 0
+    args.temp = temp
+    args.confirm = confirm
+    args.json = False
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert caught.value.failed_step == "config"
+    assert sent == []
+
+
+@pytest.mark.parametrize("temp", [0, 350])
+def test_ams_change_accepts_boundary_temps(temp):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE", "nozzle_temper": 215})
+    args = MagicMock()
+    args.ams_action = "change"
+    args.unit = 0
+    args.slot = 0
+    args.temp = temp
+    args.confirm = True
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert len(sent) == 1
+    cmd = sent[0]["print"]
+    assert cmd["command"] == "ams_change_filament"
+    assert cmd["tar_temp"] == temp
 
 
 def test_ams_change_json_envelope(capsys):
