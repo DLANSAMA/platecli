@@ -454,6 +454,53 @@ def build_parser():
     p_stop = sub.add_parser("stop", parents=[get_global_parser()], help="Stop current print")
     p_stop.add_argument("--confirm", action="store_true", help="Confirm stop")
 
+    p_ams = sub.add_parser(
+        "ams", parents=[get_global_parser()], help="AMS control: status, filament settings, slot switch"
+    )
+    ams_sub = p_ams.add_subparsers(dest="ams_action", required=True)
+
+    p_ams_status = ams_sub.add_parser("status", help="Show AMS trays: filament, colour, remaining, active")
+    p_ams_status.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
+    )
+
+    p_ams_set = ams_sub.add_parser("set", help="Edit a slot's filament type, colour and nozzle temps")
+    p_ams_set.add_argument("--unit", type=int, default=0, help="AMS unit index (default 0)")
+    p_ams_set.add_argument("--slot", type=int, required=True, help="AMS slot index, 0-15")
+    p_ams_set.add_argument("--type", dest="tray_type", required=True, help="Filament type, e.g. PLA or PETG")
+    p_ams_set.add_argument("--color", help="Filament colour, 6 or 8 hex digits (RRGGBB or RRGGBBAA)")
+    p_ams_set.add_argument(
+        "--tray-info-idx",
+        help=(
+            "Filament profile code the firmware needs with the identity, e.g. GFA01 for Bambu PLA Matte. "
+            "Without it the A1 (01.05.00.00) silently ignores the setting; find the code in Bambu Studio's "
+            "filament profile (filament_id) for the spool you loaded."
+        ),
+    )
+    p_ams_set.add_argument("--nozzle-temp-min", type=int, help="Minimum nozzle temperature for this filament")
+    p_ams_set.add_argument("--nozzle-temp-max", type=int, help="Maximum nozzle temperature for this filament")
+    p_ams_set.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
+    )
+
+    p_ams_change = ams_sub.add_parser("change", help="Switch to another AMS slot (feeds filament)")
+    p_ams_change.add_argument("--unit", type=int, default=0, help="AMS unit index (default 0)")
+    p_ams_change.add_argument("--slot", type=int, required=True, help="AMS slot index, 0-15")
+    p_ams_change.add_argument("--temp", type=int, help="Nozzle target temperature to heat before feeding")
+    p_ams_change.add_argument("--confirm", action="store_true", help="Confirm switching slots")
+    p_ams_change.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
+    )
+
+    p_ams_retry = ams_sub.add_parser(
+        "retry-load",
+        help="After a runout pause: retry the load; the printer auto-matches a backup spool",
+    )
+    p_ams_retry.add_argument("--confirm", action="store_true", help="Confirm feeding filament")
+    p_ams_retry.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
+    )
+
     p_upload = sub.add_parser("upload", parents=[get_global_parser()], help="Upload file to printer")
     p_upload.add_argument("file", help="Path to .3mf or .gcode file")
     p_upload.add_argument("--dry-run", action="store_true", help="Validate connectivity without uploading")
@@ -666,6 +713,11 @@ def build_parser():
     p_setup.add_argument("--insecure-tls", action="store_true", help="Disable TLS verification entirely (last resort)")
     p_setup.add_argument(
         "--scan-timeout", type=positive_seconds, help="Custom duration for local printer network scanning"
+    )
+    p_setup.add_argument(
+        "--manual",
+        action="store_true",
+        help="Skip mDNS printer discovery and enter connection details manually in interactive setup",
     )
     p_setup.add_argument(
         "--migrate-access-code",

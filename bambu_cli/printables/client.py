@@ -29,6 +29,7 @@ from bambu_cli.printables.errors import (
     PrintablesModelUnavailable,
     PrintablesUnavailable,
 )
+from bambu_cli.textsafe import display_safe
 
 _API_URL = "https://api.printables.com/graphql/"
 
@@ -113,7 +114,7 @@ def _raise_for_graphql_errors(result, model_id):
     first = errors[0] if isinstance(errors, list) and errors else None
     detail = ""
     if isinstance(first, dict) and first.get("message"):
-        detail = f": {first['message']}"
+        detail = f": {display_safe(first['message'])}"
     raise PrintablesModelUnavailable(f"Printables API returned an error for model #{model_id}{detail}")
 
 
@@ -237,7 +238,7 @@ def get_file_info(model_id, headers, opener, *, file_selector=None, source_url=N
         headers,
         opener,
     )
-    logger.info(f"   Model: {catalog.title or '?'}")
+    logger.info(f"   Model: {display_safe(catalog.title or '?')}")
 
     chosen: CatalogEntry | None
     if file_selector is not None:
@@ -245,7 +246,9 @@ def get_file_info(model_id, headers, opener, *, file_selector=None, source_url=N
             chosen = catalog.select(file_selector)
         except ValueError as exc:
             raise PrintablesFileNotFound(str(exc)) from exc
-        logger.info(f"   → Using selected {chosen.format.upper()}: {chosen.name} ({chosen.size_bytes // 1024}KB)")
+        logger.info(
+            f"   → Using selected {chosen.format.upper()}: {display_safe(chosen.name)} ({chosen.size_bytes // 1024}KB)"
+        )
     else:
         chosen = catalog.default_entry
         if chosen is None:  # pragma: no cover -- get_file_catalog raises on empty
@@ -258,13 +261,13 @@ def get_file_info(model_id, headers, opener, *, file_selector=None, source_url=N
         if len(same_bucket) > 1 and chosen.format != "3mf":
             logger.info(f"   Found {len(same_bucket)} {chosen.format.upper()} files:")
             for item in same_bucket:
-                logger.info(f"      • {item.name} ({item.size_bytes // 1024}KB)")
+                logger.info(f"      • {display_safe(item.name)} ({item.size_bytes // 1024}KB)")
         if chosen.format == "3mf":
             logger.warning(
                 "   ⚠️  No STL/STEP/OBJ files — falling back to 3MF "
                 "(unsliced 3MF projects can be sliced with custom settings; pre-sliced 3MFs print as-is)"
             )
-        logger.info(f"   → Using {chosen.format.upper()}: {chosen.name} ({chosen.size_bytes // 1024}KB)")
+        logger.info(f"   → Using {chosen.format.upper()}: {display_safe(chosen.name)} ({chosen.size_bytes // 1024}KB)")
 
     if not chosen.file_id or not chosen.file_type or not chosen.name:
         raise PrintablesContractChanged(
@@ -314,7 +317,7 @@ def get_download_link(file_id, model_id, file_type, file_name, headers, opener):
         messages = errs[0].get("messages") or []
         if isinstance(messages, list) and messages:
             message = str(messages[0])
-    raise PrintablesModelUnavailable(f"Printables refused the download link: {message}")
+    raise PrintablesModelUnavailable(f"Printables refused the download link: {display_safe(message)}")
 
 
 def default_opener():

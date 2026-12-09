@@ -43,7 +43,7 @@ from bambu_cli.download import (
 )
 from bambu_cli.errors import BambuError
 from bambu_cli.gcode_limits import file_heater_problem, zip_member_heater_problem
-from bambu_cli.job.payload import _parse_print_options, _print_next_command
+from bambu_cli.job.payload import _format_plate_command, _parse_print_options, _print_next_command
 from bambu_cli.job.plan import plan_fingerprint
 from bambu_cli.job.predict import (
     _ext_would_slice,
@@ -700,7 +700,10 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
     args = state.args
     summary = state.summary
     if getattr(args, "upload_only", False):
-        logger.info(f"✅ Job uploaded {remote_name}; print not started because --upload-only was set.")
+        next_cmd = _format_plate_command(
+            _print_next_command(args, remote_name, plate=summary.get("plate"), include_json=False)
+        )
+        logger.info(f"✅ Job uploaded {remote_name}; print not started because --upload-only was set. Run: {next_cmd}")
         if getattr(args, "json", False):
             summary["status"] = "uploaded"
             summary["next_command"] = _print_next_command(args, remote_name, plate=summary.get("plate"))
@@ -708,7 +711,10 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
         return state.printable_path
 
     if not getattr(args, "confirm", False):
-        logger.warning(f"⚠️  Job uploaded {remote_name}, but print was not started. Re-run with --confirm to print.")
+        next_cmd = _format_plate_command(
+            _print_next_command(args, remote_name, plate=summary.get("plate"), include_json=False)
+        )
+        logger.warning(f"⚠️  Job uploaded {remote_name}, but print was not started. To print it now, run: {next_cmd}")
         if getattr(args, "json", False):
             summary["status"] = "uploaded_not_printed"
             summary["next_command"] = _print_next_command(args, remote_name, plate=summary.get("plate"))

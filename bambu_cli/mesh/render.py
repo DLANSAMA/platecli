@@ -98,9 +98,144 @@ def _view_matrix(view: str) -> Matrix:
     return matmul(rotation_about("x", pitch), rotation_about("z", yaw))
 
 
-def _shade(color: RGB, light: float) -> RGB:
-    k = 0.32 + 0.68 * max(0.0, light)
-    return (min(255, int(color[0] * k)), min(255, int(color[1] * k)), min(255, int(color[2] * k)))
+def _rasterize_tri(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    d0: float,
+    d1: float,
+    d2: float,
+    cr: int,
+    cg: int,
+    cb: int,
+    width: int,
+    height: int,
+    zbuf: list[float],
+    pixels: bytearray,
+) -> None:
+    """Rasterize a single screen-space triangle into ``zbuf`` and ``pixels``."""
+    min_tx = x0 if x0 < x1 else x1
+    if x2 < min_tx:
+        min_tx = x2
+    max_tx = x0 if x0 > x1 else x1
+    if x2 > max_tx:
+        max_tx = x2
+    min_ty = y0 if y0 < y1 else y1
+    if y2 < min_ty:
+        min_ty = y2
+    max_ty = y0 if y0 > y1 else y1
+    if y2 > max_ty:
+        max_ty = y2
+
+    bx0 = int(min_tx)
+    if bx0 < 0:
+        bx0 = 0
+    bx1 = int(max_tx)
+    if bx1 >= width:
+        bx1 = width - 1
+    by0 = int(min_ty)
+    if by0 < 0:
+        by0 = 0
+    by1 = int(max_ty)
+    if by1 >= height:
+        by1 = height - 1
+    if bx1 < bx0 or by1 < by0:
+        return
+
+    area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    span_x = max_tx - min_tx
+    span_y = max_ty - min_ty
+    if -1.0 < area < 1.0 or (bx0 == bx1 and by0 == by1) or span_x < 1.0 or span_y < 1.0:
+        depth = (d0 + d1 + d2) / 3.0
+        if span_y < 1.0 <= span_x:
+            row_y = int((min_ty + max_ty) * 0.5)
+            if 0 <= row_y < height:
+                row_off = row_y * width
+                for px_ in range(bx0, bx1 + 1):
+                    idx = row_off + px_
+                    if depth > zbuf[idx]:
+                        zbuf[idx] = depth
+                        o = idx * 3
+                        pixels[o] = cr
+                        pixels[o + 1] = cg
+                        pixels[o + 2] = cb
+        elif span_x < 1.0 <= span_y:
+            col_x = int((min_tx + max_tx) * 0.5)
+            if 0 <= col_x < width:
+                for py_ in range(by0, by1 + 1):
+                    idx = py_ * width + col_x
+                    if depth > zbuf[idx]:
+                        zbuf[idx] = depth
+                        o = idx * 3
+                        pixels[o] = cr
+                        pixels[o + 1] = cg
+                        pixels[o + 2] = cb
+        else:
+            px_ = int((x0 + x1 + x2) / 3.0)
+            py_ = int((y0 + y1 + y2) / 3.0)
+            if 0 <= px_ < width and 0 <= py_ < height:
+                idx = py_ * width + px_
+                if depth > zbuf[idx]:
+                    zbuf[idx] = depth
+                    o = idx * 3
+                    pixels[o] = cr
+                    pixels[o + 1] = cg
+                    pixels[o + 2] = cb
+        return
+
+    inv = 1.0 / area
+    if area > 0.0:
+        de0_dx = y1 - y2
+        de0_dy = x2 - x1
+        de1_dx = y2 - y0
+        de1_dy = x0 - x2
+        de2_dx = y0 - y1
+        de2_dy = x1 - x0
+        fx0 = bx0 + 0.5
+        fy0 = by0 + 0.5
+        e0_row = (x1 - fx0) * (y2 - fy0) - (x2 - fx0) * (y1 - fy0)
+        e1_row = (x2 - fx0) * (y0 - fy0) - (x0 - fx0) * (y2 - fy0)
+        e2_row = (x0 - fx0) * (y1 - fy0) - (x1 - fx0) * (y0 - fy0)
+        d0_2_inv = (d0 - d2) * inv
+        d1_2_inv = (d1 - d2) * inv
+    else:
+        de0_dx = y2 - y1
+        de0_dy = x1 - x2
+        de1_dx = y0 - y2
+        de1_dy = x2 - x0
+        de2_dx = y1 - y0
+        de2_dy = x0 - x1
+        fx0 = bx0 + 0.5
+        fy0 = by0 + 0.5
+        e0_row = (x2 - fx0) * (y1 - fy0) - (x1 - fx0) * (y2 - fy0)
+        e1_row = (x0 - fx0) * (y2 - fy0) - (x2 - fx0) * (y0 - fy0)
+        e2_row = (x1 - fx0) * (y0 - fy0) - (x0 - fx0) * (y1 - fy0)
+        d0_2_inv = (d2 - d0) * inv
+        d1_2_inv = (d2 - d1) * inv
+    row = by0 * width
+    for _py in range(by0, by1 + 1):
+        e0 = e0_row
+        e1 = e1_row
+        e2 = e2_row
+        for idx in range(row + bx0, row + bx1 + 1):
+            if e0 >= 0.0 and e1 >= 0.0 and e2 >= 0.0:
+                depth = d2 + e0 * d0_2_inv + e1 * d1_2_inv
+                if depth > zbuf[idx]:
+                    zbuf[idx] = depth
+                    o = idx * 3
+                    pixels[o] = cr
+                    pixels[o + 1] = cg
+                    pixels[o + 2] = cb
+            e0 += de0_dx
+            e1 += de1_dx
+            e2 += de2_dx
+        e0_row += de0_dy
+        e1_row += de1_dy
+        e2_row += de2_dy
+        row += width
 
 
 def render(
@@ -126,162 +261,327 @@ def render(
     full = matmul(view_m, pose)
     xs, ys, zs = mesh.xs, mesh.ys, mesh.zs
 
-    # Pose frame first, to drop the model on the bed and size the bed square.
-    pz = mesh.projection(pose[2])
-    zmin = min(pz)
-    px = mesh.projection(pose[0])
-    py = mesh.projection(pose[1])
-    cx = (min(px) + max(px)) / 2.0
-    cy = (min(py) + max(py)) / 2.0
-    half = max(max(px) - min(px), max(py) - min(py)) * 0.62 + 1.0
-    del px, py
-
-    r0, r1, r2 = full
+    p00, p01, p02 = pose[0]
+    p10, p11, p12 = pose[1]
+    p20, p21, p22 = pose[2]
+    r00, r01, r02 = full[0]
+    r10, r11, r12 = full[1]
+    r20, r21, r22 = full[2]
     v0, v1, v2 = view_m
-    # Screen coordinates (view x right, view y up, view z toward the camera) of
-    # view @ (pose @ v - off): the pose-frame offset centres the model over the
-    # origin with its lowest point on the bed.
-    off = (cx, cy, zmin)
-    ox = v0[0] * off[0] + v0[1] * off[1] + v0[2] * off[2]
-    oy = v1[0] * off[0] + v1[1] * off[1] + v1[2] * off[2]
-    oz = v2[0] * off[0] + v2[1] * off[1] + v2[2] * off[2]
-    sx = [r0[0] * x + r0[1] * y + r0[2] * z - ox for x, y, z in zip(xs, ys, zs, strict=True)]
-    sy = [r1[0] * x + r1[1] * y + r1[2] * z - oy for x, y, z in zip(xs, ys, zs, strict=True)]
-    sz = [r2[0] * x + r2[1] * y + r2[2] * z - oz for x, y, z in zip(xs, ys, zs, strict=True)]
 
-    bed = [(-half, -half, 0.0), (half, -half, 0.0), (half, half, 0.0), (-half, half, 0.0)]
+    # Single vertex pass: compute pose-frame z and bounds, plus view-frame coordinates and bounds.
+    pz: list[float] = []
+    sx: list[float] = []
+    sy: list[float] = []
+    sz: list[float] = []
+    pz_append = pz.append
+    sx_append = sx.append
+    sy_append = sy.append
+    sz_append = sz.append
+    px_min = py_min = zmin = sx_min = sy_min = math.inf
+    px_max = py_max = sx_max = sy_max = -math.inf
+    for x, y, z in zip(xs, ys, zs, strict=True):
+        px_v = p00 * x + p01 * y + p02 * z
+        py_v = p10 * x + p11 * y + p12 * z
+        pz_v = p20 * x + p21 * y + p22 * z
+        pz_append(pz_v)
+        if px_v < px_min:
+            px_min = px_v
+        if px_v > px_max:
+            px_max = px_v
+        if py_v < py_min:
+            py_min = py_v
+        if py_v > py_max:
+            py_max = py_v
+        if pz_v < zmin:
+            zmin = pz_v
+        vx_v = r00 * x + r01 * y + r02 * z
+        vy_v = r10 * x + r11 * y + r12 * z
+        vz_v = r20 * x + r21 * y + r22 * z
+        sx_append(vx_v)
+        sy_append(vy_v)
+        sz_append(vz_v)
+        if vx_v < sx_min:
+            sx_min = vx_v
+        if vx_v > sx_max:
+            sx_max = vx_v
+        if vy_v < sy_min:
+            sy_min = vy_v
+        if vy_v > sy_max:
+            sy_max = vy_v
+
+    cx = (px_min + px_max) * 0.5
+    cy = (py_min + py_max) * 0.5
+    half = max(px_max - px_min, py_max - py_min) * 0.62 + 1.0
+
+    # Pose-frame offset centres the model over the origin with its lowest point on the bed.
+    # Fold (ox, oy, oz) into screen transform constants and bed depth to avoid extra vertex passes.
+    ox = v0[0] * cx + v0[1] * cy + v0[2] * zmin
+    oy = v1[0] * cx + v1[1] * cy + v1[2] * zmin
+    oz = v2[0] * cx + v2[1] * cy + v2[2] * zmin
+
+    bed = ((-half, -half, 0.0), (half, -half, 0.0), (half, half, 0.0), (-half, half, 0.0))
     bed_s = [(v0[0] * a + v0[1] * b + v0[2] * c, v1[0] * a + v1[1] * b + v1[2] * c) for a, b, c in bed]
-    min_x = min(min(sx), *(p[0] for p in bed_s))
-    max_x = max(max(sx), *(p[0] for p in bed_s))
-    min_y = min(min(sy), *(p[1] for p in bed_s))
-    max_y = max(max(sy), *(p[1] for p in bed_s))
+    min_x = min(sx_min - ox, *(p[0] for p in bed_s))
+    max_x = max(sx_max - ox, *(p[0] for p in bed_s))
+    min_y = min(sy_min - oy, *(p[1] for p in bed_s))
+    max_y = max(sy_max - oy, *(p[1] for p in bed_s))
     span_x = max(max_x - min_x, 1e-6)
     span_y = max(max_y - min_y, 1e-6)
     usable_w = width * (1.0 - 2 * margin)
     usable_h = height * (1.0 - 2 * margin)
     scale = min(usable_w / span_x, usable_h / span_y)
-    mid_x = (min_x + max_x) / 2.0
-    mid_y = (min_y + max_y) / 2.0
-    hw, hh = width / 2.0, height / 2.0
+    mid_x = (min_x + max_x) * 0.5
+    mid_y = (min_y + max_y) * 0.5
+    hw, hh = width * 0.5, height * 0.5
 
-    def to_screen(x: float, y: float) -> tuple[float, float]:
-        return hw + (x - mid_x) * scale, hh - (y - mid_y) * scale
+    x_off = hw - (ox + mid_x) * scale
+    y_off = hh + (oy + mid_y) * scale
 
     zbuf = [-math.inf] * (width * height)
     pixels = img.pixels
 
-    def tri(p0, p1, p2, d0, d1, d2, color: RGB) -> None:  # noqa: ANN001 -- hot path, plain tuples
-        x0, y0 = p0
-        x1, y1 = p1
-        x2, y2 = p2
-        area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
-        bx0 = max(0, int(min(x0, x1, x2)))
-        bx1 = min(width - 1, int(max(x0, x1, x2)))
-        by0 = max(0, int(min(y0, y1, y2)))
-        by1 = min(height - 1, int(max(y0, y1, y2)))
+    # Bed: a square under the model with a 10 mm grid, drawn as far-back quads.
+    bed_depth = [v2[0] * a + v2[1] * b + v2[2] * c + oz - 1e6 for a, b, c in bed]
+    bed_px = [(hw + (p[0] - mid_x) * scale, hh - (p[1] - mid_y) * scale) for p in bed_s]
+    bed_r, bed_g, bed_b = BED
+    for i0, i1, i2 in ((0, 1, 2), (0, 2, 3)):
+        _rasterize_tri(
+            bed_px[i0][0],
+            bed_px[i0][1],
+            bed_px[i1][0],
+            bed_px[i1][1],
+            bed_px[i2][0],
+            bed_px[i2][1],
+            bed_depth[i0],
+            bed_depth[i1],
+            bed_depth[i2],
+            bed_r,
+            bed_g,
+            bed_b,
+            width,
+            height,
+            zbuf,
+            pixels,
+        )
+    if grid:
+        step = 10.0 if half < 150 else 50.0
+        g = -math.floor(half / step) * step
+        bed_grid_thresh = oz - 1e5
+        gr, gg, gb = BED_GRID
+        v00, v01 = v0[0], v0[1]
+        v10, v11 = v1[0], v1[1]
+        while g <= half:
+            for start, end in (((g, -half), (g, half)), ((-half, g), (half, g))):
+                ax_ = hw + (v00 * start[0] + v01 * start[1] - mid_x) * scale
+                ay_ = hh - (v10 * start[0] + v11 * start[1] - mid_y) * scale
+                bx_ = hw + (v00 * end[0] + v01 * end[1] - mid_x) * scale
+                by_ = hh - (v10 * end[0] + v11 * end[1] - mid_y) * scale
+                dx_ = bx_ - ax_
+                dy_ = by_ - ay_
+                n = int(max(abs(dx_), abs(dy_))) + 1
+                inv_n = 1.0 / n
+                for k in range(n + 1):
+                    t = k * inv_n
+                    gx = int(ax_ + dx_ * t)
+                    gy = int(ay_ + dy_ * t)
+                    if 0 <= gx < width and 0 <= gy < height:
+                        idx = gy * width + gx
+                        if zbuf[idx] < bed_grid_thresh:
+                            o = idx * 3
+                            pixels[o] = gr
+                            pixels[o + 1] = gg
+                            pixels[o + 2] = gb
+            g += step
+
+    facets = mesh.facets()
+    nxs, nys, nzs = facets.nx, facets.ny, facets.nz
+    lx, ly, lz = _LIGHT
+    ll = math.sqrt(lx * lx + ly * ly + lz * lz)
+    lx, ly, lz = lx / ll, ly / ll, lz / ll
+    tris = mesh.tris
+    cull = facets.closed
+    mr, mg, mb = MODEL
+    ohr, ohg, ohb = OVERHANG
+    overhang_thresh = -OVERHANG_COS
+    contact_thresh = zmin + CONTACT_EPS_MM
+    max_x_px = width - 1
+    max_y_px = height - 1
+    t3 = 0
+    for t in range(mesh.triangle_count):
+        nx = nxs[t]
+        ny = nys[t]
+        nz = nzs[t]
+        vz = r20 * nx + r21 * ny + r22 * nz
+        if cull and vz <= 0.0:
+            t3 += 3
+            continue
+
+        i = tris[t3]
+        j = tris[t3 + 1]
+        k = tris[t3 + 2]
+        t3 += 3
+
+        x0 = x_off + sx[i] * scale
+        y0 = y_off - sy[i] * scale
+        x1 = x_off + sx[j] * scale
+        y1 = y_off - sy[j] * scale
+        x2 = x_off + sx[k] * scale
+        y2 = y_off - sy[k] * scale
+
+        min_tx = x0 if x0 < x1 else x1
+        if x2 < min_tx:
+            min_tx = x2
+        max_tx = x0 if x0 > x1 else x1
+        if x2 > max_tx:
+            max_tx = x2
+        min_ty = y0 if y0 < y1 else y1
+        if y2 < min_ty:
+            min_ty = y2
+        max_ty = y0 if y0 > y1 else y1
+        if y2 > max_ty:
+            max_ty = y2
+
+        bx0 = int(min_tx)
+        if bx0 < 0:
+            bx0 = 0
+        bx1 = int(max_tx)
+        if bx1 > max_x_px:
+            bx1 = max_x_px
+        by0 = int(min_ty)
+        if by0 < 0:
+            by0 = 0
+        by1 = int(max_ty)
+        if by1 > max_y_px:
+            by1 = max_y_px
         if bx1 < bx0 or by1 < by0:
-            return
-        cbytes = bytes(color)
-        span_x = max(x0, x1, x2) - min(x0, x1, x2)
-        span_y = max(y0, y1, y2) - min(y0, y1, y2)
-        if abs(area) < 1.0 or (bx0 == bx1 and by0 == by1) or span_x < 1.0 or span_y < 1.0:
+            continue
+
+        vx = r00 * nx + r01 * ny + r02 * nz
+        vy = r10 * nx + r11 * ny + r12 * nz
+        if vz < 0.0:
+            vx = -vx
+            vy = -vy
+            vz = -vz
+
+        light = vx * lx + vy * ly + vz * lz
+        lk = 0.32 + 0.68 * light if light > 0.0 else 0.32
+        # The analyzer's rule: steep and down-facing, unless it lies on the bed.
+        if p20 * nx + p21 * ny + p22 * nz < overhang_thresh and (
+            pz[i] > contact_thresh or pz[j] > contact_thresh or pz[k] > contact_thresh
+        ):
+            cr = int(ohr * lk)
+            cg = int(ohg * lk)
+            cb = int(ohb * lk)
+        else:
+            cr = int(mr * lk)
+            cg = int(mg * lk)
+            cb = int(mb * lk)
+        if cr > 255:
+            cr = 255
+        if cg > 255:
+            cg = 255
+        if cb > 255:
+            cb = 255
+
+        d0 = sz[i]
+        d1 = sz[j]
+        d2 = sz[k]
+        area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+        tri_span_x = max_tx - min_tx
+        tri_span_y = max_ty - min_ty
+        if -1.0 < area < 1.0 or (bx0 == bx1 and by0 == by1) or tri_span_x < 1.0 or tri_span_y < 1.0:
             # Thinner than a pixel one way (a 3 mm slab seen edge-on in a small
             # picture): sampling at pixel centres can miss it altogether, so draw
             # it as a one-pixel line through its middle (a dot when it is small
             # both ways) and the slab still shows.
             depth = (d0 + d1 + d2) / 3.0
-            if span_y < 1.0 <= span_x:
-                row_y = int((min(y0, y1, y2) + max(y0, y1, y2)) / 2.0)
-                cells = [(px_, row_y) for px_ in range(bx0, bx1 + 1)]
-            elif span_x < 1.0 <= span_y:
-                col_x = int((min(x0, x1, x2) + max(x0, x1, x2)) / 2.0)
-                cells = [(col_x, py_) for py_ in range(by0, by1 + 1)]
+            if tri_span_y < 1.0 <= tri_span_x:
+                row_y = int((min_ty + max_ty) * 0.5)
+                if 0 <= row_y < height:
+                    row_off = row_y * width
+                    for px_ in range(bx0, bx1 + 1):
+                        idx = row_off + px_
+                        if depth > zbuf[idx]:
+                            zbuf[idx] = depth
+                            o = idx * 3
+                            pixels[o] = cr
+                            pixels[o + 1] = cg
+                            pixels[o + 2] = cb
+            elif tri_span_x < 1.0 <= tri_span_y:
+                col_x = int((min_tx + max_tx) * 0.5)
+                if 0 <= col_x < width:
+                    for py_ in range(by0, by1 + 1):
+                        idx = py_ * width + col_x
+                        if depth > zbuf[idx]:
+                            zbuf[idx] = depth
+                            o = idx * 3
+                            pixels[o] = cr
+                            pixels[o + 1] = cg
+                            pixels[o + 2] = cb
             else:
-                cells = [(int((x0 + x1 + x2) / 3.0), int((y0 + y1 + y2) / 3.0))]
-            for px_, py_ in cells:
+                px_ = int((x0 + x1 + x2) / 3.0)
+                py_ = int((y0 + y1 + y2) / 3.0)
                 if 0 <= px_ < width and 0 <= py_ < height:
                     idx = py_ * width + px_
                     if depth > zbuf[idx]:
                         zbuf[idx] = depth
-                        pixels[3 * idx : 3 * idx + 3] = cbytes
-            return
-        inv = 1.0 / area
-        for py_ in range(by0, by1 + 1):
-            fy = py_ + 0.5
-            row = py_ * width
-            for px_ in range(bx0, bx1 + 1):
-                fx = px_ + 0.5
-                w0 = ((x1 - fx) * (y2 - fy) - (x2 - fx) * (y1 - fy)) * inv
-                if w0 < 0:
-                    continue
-                w1 = ((x2 - fx) * (y0 - fy) - (x0 - fx) * (y2 - fy)) * inv
-                if w1 < 0:
-                    continue
-                w2 = 1.0 - w0 - w1
-                if w2 < 0:
-                    continue
-                depth = w0 * d0 + w1 * d1 + w2 * d2
-                idx = row + px_
-                if depth > zbuf[idx]:
-                    zbuf[idx] = depth
-                    pixels[3 * idx : 3 * idx + 3] = cbytes
-
-    # Bed: a square under the model with a 10 mm grid, drawn as far-back quads.
-    bed_depth = [v2[0] * a + v2[1] * b + v2[2] * c for a, b, c in bed]
-    bed_px = [to_screen(*p) for p in bed_s]
-    for i0, i1, i2 in ((0, 1, 2), (0, 2, 3)):
-        tri(bed_px[i0], bed_px[i1], bed_px[i2], bed_depth[i0] - 1e6, bed_depth[i1] - 1e6, bed_depth[i2] - 1e6, BED)
-    step = 10.0 if half < 150 else 50.0
-    g = -math.floor(half / step) * step
-    while grid and g <= half:
-        for start, end in (((g, -half), (g, half)), ((-half, g), (half, g))):
-            ax_, ay_ = to_screen(v0[0] * start[0] + v0[1] * start[1], v1[0] * start[0] + v1[1] * start[1])
-            bx_, by_ = to_screen(v0[0] * end[0] + v0[1] * end[1], v1[0] * end[0] + v1[1] * end[1])
-            n = int(max(abs(bx_ - ax_), abs(by_ - ay_))) + 1
-            for k in range(n + 1):
-                t = k / n
-                gx = int(ax_ + (bx_ - ax_) * t)
-                gy = int(ay_ + (by_ - ay_) * t)
-                if 0 <= gx < width and 0 <= gy < height and zbuf[gy * width + gx] < -1e5:
-                    o = 3 * (gy * width + gx)
-                    pixels[o : o + 3] = bytes(BED_GRID)
-        g += step
-
-    facets = mesh.facets()
-    nxs, nys, nzs = facets.nx, facets.ny, facets.nz
-    pr = pose[2]
-    lx, ly, lz = _LIGHT
-    ll = math.sqrt(lx * lx + ly * ly + lz * lz)
-    lx, ly, lz = lx / ll, ly / ll, lz / ll
-    screen_x = [hw + (v - mid_x) * scale for v in sx]
-    screen_y = [hh - (v - mid_y) * scale for v in sy]
-    tris = mesh.tris
-    cull = facets.closed
-    for t in range(mesh.triangle_count):
-        nx, ny, nz = nxs[t], nys[t], nzs[t]
-        vz = r2[0] * nx + r2[1] * ny + r2[2] * nz
-        if cull and vz <= 0.0:
+                        o = idx * 3
+                        pixels[o] = cr
+                        pixels[o + 1] = cg
+                        pixels[o + 2] = cb
             continue
-        vx = r0[0] * nx + r0[1] * ny + r0[2] * nz
-        vy = r1[0] * nx + r1[1] * ny + r1[2] * nz
-        if vz < 0.0:
-            vx, vy, vz = -vx, -vy, -vz
-        up = pr[0] * nx + pr[1] * ny + pr[2] * nz
-        i, j, k = tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]
-        base = MODEL
-        # The analyzer's rule: steep and down-facing, unless it lies on the bed.
-        if up < -OVERHANG_COS and max(pz[i], pz[j], pz[k]) - zmin > CONTACT_EPS_MM:
-            base = OVERHANG
-        color = _shade(base, vx * lx + vy * ly + vz * lz)
-        tri(
-            (screen_x[i], screen_y[i]),
-            (screen_x[j], screen_y[j]),
-            (screen_x[k], screen_y[k]),
-            sz[i],
-            sz[j],
-            sz[k],
-            color,
-        )
+
+        inv = 1.0 / area
+        if area > 0.0:
+            de0_dx = y1 - y2
+            de0_dy = x2 - x1
+            de1_dx = y2 - y0
+            de1_dy = x0 - x2
+            de2_dx = y0 - y1
+            de2_dy = x1 - x0
+            fx0 = bx0 + 0.5
+            fy0 = by0 + 0.5
+            e0_row = (x1 - fx0) * (y2 - fy0) - (x2 - fx0) * (y1 - fy0)
+            e1_row = (x2 - fx0) * (y0 - fy0) - (x0 - fx0) * (y2 - fy0)
+            e2_row = (x0 - fx0) * (y1 - fy0) - (x1 - fx0) * (y0 - fy0)
+            d0_2_inv = (d0 - d2) * inv
+            d1_2_inv = (d1 - d2) * inv
+        else:
+            de0_dx = y2 - y1
+            de0_dy = x1 - x2
+            de1_dx = y0 - y2
+            de1_dy = x2 - x0
+            de2_dx = y1 - y0
+            de2_dy = x0 - x1
+            fx0 = bx0 + 0.5
+            fy0 = by0 + 0.5
+            e0_row = (x2 - fx0) * (y1 - fy0) - (x1 - fx0) * (y2 - fy0)
+            e1_row = (x0 - fx0) * (y2 - fy0) - (x2 - fx0) * (y0 - fy0)
+            e2_row = (x1 - fx0) * (y0 - fy0) - (x0 - fx0) * (y1 - fy0)
+            d0_2_inv = (d2 - d0) * inv
+            d1_2_inv = (d2 - d1) * inv
+        row = by0 * width
+        for _py in range(by0, by1 + 1):
+            e0 = e0_row
+            e1 = e1_row
+            e2 = e2_row
+            for idx in range(row + bx0, row + bx1 + 1):
+                if e0 >= 0.0 and e1 >= 0.0 and e2 >= 0.0:
+                    depth = d2 + e0 * d0_2_inv + e1 * d1_2_inv
+                    if depth > zbuf[idx]:
+                        zbuf[idx] = depth
+                        o = idx * 3
+                        pixels[o] = cr
+                        pixels[o + 1] = cg
+                        pixels[o + 2] = cb
+                e0 += de0_dx
+                e1 += de1_dx
+                e2 += de2_dx
+            e0_row += de0_dy
+            e1_row += de1_dy
+            e2_row += de2_dy
+            row += width
     return img
 
 
@@ -345,19 +645,38 @@ def ansi_half_blocks(image: Image) -> list[str]:
     The foreground is the upper pixel and the background the lower one; each
     line ends with a reset, so nothing bleeds into the text after it.
     """
-    lines = []
-    for y in range(0, image.height, 2):
-        lower_y = y + 1 if y + 1 < image.height else y
+    lines: list[str] = []
+    pixels = image.pixels
+    width, height = image.width, image.height
+    stride = width * 3
+    for y in range(0, height, 2):
+        top_off = y * stride
+        bot_off = (y + 1) * stride if y + 1 < height else top_off
         parts: list[str] = []
-        last: tuple[RGB, RGB] | None = None
-        for x in range(image.width):
-            pair = (image.get(x, y), image.get(x, lower_y))
-            if pair != last:
-                (tr, tg, tb), (br, bg, bb) = pair
-                parts.append(f"\x1b[38;2;{tr};{tg};{tb};48;2;{br};{bg};{bb}m")
-                last = pair
-            parts.append("\u2580")
-        parts.append("\x1b[0m")
+        append = parts.append
+        last_tr = last_tg = last_tb = last_br = last_bg = last_bb = -1
+        run = 0
+        for o in range(0, stride, 3):
+            ti = top_off + o
+            bi = bot_off + o
+            tr = pixels[ti]
+            tg = pixels[ti + 1]
+            tb = pixels[ti + 2]
+            br = pixels[bi]
+            bg = pixels[bi + 1]
+            bb = pixels[bi + 2]
+            if tr == last_tr and tg == last_tg and tb == last_tb and br == last_br and bg == last_bg and bb == last_bb:
+                run += 1
+                continue
+            if run:
+                append("\u2580" * run)
+            append(f"\x1b[38;2;{tr};{tg};{tb};48;2;{br};{bg};{bb}m")
+            last_tr, last_tg, last_tb = tr, tg, tb
+            last_br, last_bg, last_bb = br, bg, bb
+            run = 1
+        if run:
+            append("\u2580" * run)
+        append("\x1b[0m")
         lines.append("".join(parts))
     return lines
 

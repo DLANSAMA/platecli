@@ -7,7 +7,7 @@ import bambu_cli.utils as utils
 from bambu_cli.errors import BambuError
 
 # Logging
-from bambu_cli.logging_utils import logger, safe_log_error
+from bambu_cli.logging_utils import TerminalSafeLogFilter, logger, safe_log_error
 
 # Path / JSON / argparse helpers extracted from this module (roadmap B.4).
 # Aliased to their historical underscore names for internal use here.
@@ -64,6 +64,8 @@ def setup_logging(verbose=False, json_mode=False):
         handler = logging_module.StreamHandler(stream)
         formatter = logging_module.Formatter("%(levelname)s: %(message)s")
         handler.setFormatter(formatter)
+
+    handler.addFilter(TerminalSafeLogFilter())
 
     level = logging_module.DEBUG if verbose else logging_module.INFO
     root = logging_module.getLogger()

@@ -13,7 +13,11 @@ than pydantic models.
 
 from bambu_cli.contracts.base import Contract, all_contracts
 from bambu_cli.contracts.models import (
+    AmsChange,
+    AmsRetryLoad,
+    AmsSet,
     AmsState,
+    AmsStatus,
     AmsTray,
     AmsUnit,
     CatalogFile,
@@ -57,7 +61,11 @@ from bambu_cli.contracts.models import (
 )
 
 __all__ = [
+    "AmsChange",
+    "AmsRetryLoad",
+    "AmsSet",
     "AmsState",
+    "AmsStatus",
     "AmsTray",
     "AmsUnit",
     "CatalogFile",

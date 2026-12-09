@@ -56,6 +56,7 @@ from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printables import PrintablesResolution, is_printables_url
 from bambu_cli.printables import list_printables_files as _default_list_printables_files
 from bambu_cli.printables import resolve_printables as _default_resolve_printables
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import _ensure_output_dir, _record_download_success, emit_json, emit_json_error
 
 # Appended to the two "this HTML page is not a model" errors so the next step is
@@ -553,7 +554,9 @@ def _cmd_download(
                     page_bytes = resp.read(HTML_LINK_SCAN_LIMIT + 1)
                     resolved_html_url, resolved_html_name = _resolve_html_model_link(page_bytes, url)
                     if resolved_html_url and resolved_html_url != url:
-                        logger.info(f"🔗 Found model file link on page: {resolved_html_name or resolved_html_url}")
+                        logger.info(
+                            f"🔗 Found model file link on page: {display_safe(resolved_html_name or resolved_html_url)}"
+                        )
                         url = resolved_html_url
                         stl_name = resolved_html_name or stl_name
                         _validate_download_url_or_exit(
@@ -895,7 +898,7 @@ def _cmd_download(
     except urllib.error.HTTPError as e:
         _remove_partial_file(partial_path)
         _cleanup_reserved()
-        message = f"Download failed: HTTP Error {e.code} ({e.reason})"
+        message = f"Download failed: HTTP Error {e.code} ({display_safe(e.reason)})"
         if e.code == 404:
             logger.info("   The requested file or model does not exist. Check that the URL is correct.")
         elif e.code == 403:

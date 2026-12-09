@@ -79,6 +79,7 @@ def _reset():
 # hand-maintained inventory drifts (this test previously listed 19 names and had
 # already lost status.json).
 _COMMAND_SCHEMAS = {
+    "ams": ["ams_status.json", "ams_set.json", "ams_change.json", "ams_retry_load.json"],
     "config": ["config_cmd.json"],
     "delete": ["delete.json"],
     "doctor": ["doctor.json"],
