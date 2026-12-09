@@ -10,10 +10,11 @@ import shutil
 import subprocess
 import tempfile
 
+from bambu_cli.argutils import build_next_command, format_plate_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.config import MODEL_MAPPING, get_slicer_timeout, supported_models_text
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR, EXIT_TIMEOUT
-from bambu_cli.context import current_settings
+from bambu_cli.context import current_settings, get_current
 from bambu_cli.errors import BambuError, FileError
 from bambu_cli.logging_utils import logger
 from bambu_cli.mesh import is_3mf_sliced
@@ -687,6 +688,12 @@ def cmd_slice(
             and orientation_summary.get("stable") is False
         )
         if kept_unstable and not exc.next_command:
-            exc.next_command = ["slice", source_filepath, "--orient", "auto"]
-            logger.info(f"   Try: plate slice {os.path.basename(source_filepath)} --orient auto")
+            ctx = get_current()
+            exc.next_command = build_next_command(["slice", source_filepath, "--orient", "auto"], args=args, ctx=ctx)
+            hint_tokens = build_next_command(
+                ["slice", os.path.basename(source_filepath), "--orient", "auto"],
+                args=args,
+                ctx=ctx,
+            )
+            logger.info(f"   Try: {format_plate_command(hint_tokens, include_json=False)}")
         raise

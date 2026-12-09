@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 from collections.abc import Sequence
 from urllib.parse import quote
 
+from bambu_cli.argutils import build_next_command, format_plate_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import PRINTER_MODEL_DIR
 from bambu_cli.printer_models import PrinterModel
 
 
-def _print_next_command(args, basename, plate=None, *, include_json=True):
+def _print_next_command(args, basename, plate=None, *, include_json=True, ctx=None):
     """The ``print`` command that finishes a job; ``plate`` overrides ``args.plate``."""
     command = ["print", basename, "--confirm"]
     if include_json:
@@ -32,13 +32,12 @@ def _print_next_command(args, basename, plate=None, *, include_json=True):
     plate = plate or _namespace_get(args, "plate")
     if plate and plate != 1:  # plate 1 is print's default; do not add noise
         command.extend(["--plate", str(plate)])
-    return command
+    return build_next_command(command, args=args, ctx=ctx)
 
 
 def _format_plate_command(tokens: Sequence[str], *, include_json: bool = True) -> str:
     """Format subcommand tokens as a shell-quoted ``plate`` command string."""
-    filtered = [str(token) for token in tokens if include_json or token != "--json"]
-    return shlex.join(["plate", *filtered])
+    return format_plate_command(tokens, include_json=include_json)
 
 
 def generate_print_payload(

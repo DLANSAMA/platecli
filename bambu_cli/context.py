@@ -241,6 +241,7 @@ class RuntimeContext:
     config: dict[str, Any] = field(default_factory=dict)
     raw_config: dict[str, Any] = field(default_factory=dict)
     printer_name: str | None = None
+    printer_explicit: bool = False
     simulation: bool = False
     json_mode: bool = False
     config_path: Path | None = None
@@ -271,9 +272,14 @@ class RuntimeContext:
         """
         ctx = get_current()
         if args is not None:
+            from bambu_cli.argutils import explicit_printer_from_args as _explicit_printer_from_args
             from bambu_cli.jsonio import json_mode_requested as _json_mode_requested
 
             ctx.json_mode = _json_mode_requested(args)
+            cli_printer = _explicit_printer_from_args(args)
+            if cli_printer is not None:
+                ctx.printer_name = cli_printer
+                ctx.printer_explicit = True
         return ctx
 
 

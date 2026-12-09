@@ -7,6 +7,8 @@ import ssl
 import threading
 from collections.abc import Iterable
 
+from bambu_cli.argutils import build_next_command, format_plate_command
+from bambu_cli.context import get_current
 from bambu_cli.errors import PrinterStatusIncomplete
 from bambu_cli.logging_utils import logger
 from bambu_cli.report_compat import normalize_report
@@ -191,11 +193,13 @@ def _unconfirmed(timeout):
     """The error for a command that went out without an acknowledgement."""
     from bambu_cli.errors import CommandUnconfirmed
 
+    next_command = build_next_command(["status", "--json"], ctx=get_current())
+    status_cmd = format_plate_command(next_command, include_json=False)
     return CommandUnconfirmed(
         f"The command was sent, but the printer did not acknowledge it within {timeout:g}s. "
-        "It may already have run; check `plate status` before sending it again.",
+        f"It may already have run; check `{status_cmd}` before sending it again.",
         extra={"sent": True, "acknowledged": False},
-        next_command=["status", "--json"],
+        next_command=next_command,
     )
 
 

@@ -3,6 +3,7 @@
 import os
 import sys
 
+from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.config import get_upload_timeout
 from bambu_cli.constants import (
@@ -351,7 +352,7 @@ def cmd_delete(args, ctx=None):
                     command="delete",
                     file=filename,
                     deleted=False,
-                    next_command=["delete", filename, "--confirm", "--json"],
+                    next_command=build_next_command(["delete", filename, "--confirm", "--json"], args=args, ctx=ctx),
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)

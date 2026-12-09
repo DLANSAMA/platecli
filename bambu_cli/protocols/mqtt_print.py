@@ -7,7 +7,9 @@ import threading
 import time
 from typing import Any, NoReturn
 
+from bambu_cli.argutils import build_next_command, format_plate_command
 from bambu_cli.config import get_command_timeout
+from bambu_cli.context import get_current
 from bambu_cli.errors import BambuError, abort
 from bambu_cli.logging_utils import logger
 from bambu_cli.protocols.mqtt_cmd import (
@@ -87,15 +89,16 @@ def _abort_unconfirmed(basename, detail, exit_code, *, developer_mode_hint=False
     """
     from bambu_cli.utils import record_error_detail
 
+    next_command = build_next_command(["status", "--json"], ctx=get_current())
+    status_cmd = format_plate_command(next_command, include_json=False)
     message = (
         f"The print command for {basename} was sent, but the printer did not acknowledge it {detail}. "
-        "It may already be printing; check `plate status` before printing again."
+        f"It may already be printing; check `{status_cmd}` before printing again."
     )
     if developer_mode_hint:
         message += _DEVELOPER_MODE_TIMEOUT_HINT
     logger.error(message)
     fields = {"file": basename, "printed": None, "sent": True, "acknowledged": False}
-    next_command = ["status", "--json"]
     record_error_detail("print", exit_code, message, failed_step="print", next_command=next_command, **fields)
     # The exception carries the fields too: the CLI builds the --json envelope
     # and the job summary from the raised error, not from the recorded detail.

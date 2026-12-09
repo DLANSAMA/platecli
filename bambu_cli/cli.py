@@ -11,6 +11,7 @@ from bambu_cli.logging_utils import TerminalSafeLogFilter, logger, safe_log_erro
 # Path / JSON / argparse helpers extracted from this module (roadmap B.4).
 # Aliased to their historical underscore names for internal use here.
 from .argutils import exit_code_from_system_exit as _exit_code_from_system_exit
+from .argutils import explicit_printer_from_args as _explicit_printer_from_args
 from .argutils import namespace_get as _namespace_get
 from .argutils import setup_args_provided as _setup_args_provided
 from .cliparse import (  # noqa: F401
@@ -264,6 +265,12 @@ def main():
     _ctx = _context.get_current()
     _ctx.simulation = simulation
     _ctx.json_mode = _json_mode_requested(args)
+    cli_printer = _explicit_printer_from_args(args)
+    _ctx.printer_explicit = cli_printer is not None
+    if cli_printer is not None:
+        _ctx.printer_name = cli_printer
+    elif simulation:
+        _ctx.printer_name = None
     # CLI-only safety override: never read from config.json (avoid a sticky SSRF hole).
     if _namespace_get(args, "allow_private_ips", False):
         _ctx.settings = replace(_ctx.settings, allow_private_ips=True)

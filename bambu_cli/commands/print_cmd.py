@@ -1,5 +1,6 @@
 """Start a print of a file already on the printer."""
 
+from bambu_cli.argutils import build_next_command, format_plate_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR
 from bambu_cli.context import RuntimeContext
@@ -22,22 +23,23 @@ def _looks_like_local_path(value: str) -> bool:
     return "/" in value or "\\" in value
 
 
-def _local_path_error(path: str) -> tuple[str, list[str]]:
+def _local_path_error(path: str, *, args=None, ctx=None) -> tuple[str, list[str]]:
     """Message + next_command tokens for a local path handed to `print`.
 
     A model file (STL/STEP/OBJ) needs slicing, so `job` is the one-step fix.
     An already-sliced 3MF/G-code only needs `upload` before `print <name>`.
     """
     shown = _name_for_message(path)
+    plate_prefix = format_plate_command(build_next_command([], args=args, ctx=ctx), include_json=False)
     if _is_print_ready_name(path):
-        next_command = ["upload", shown]
-        fix = f"upload it first with `plate upload {shown}`, then `plate print <name> --confirm`"
+        next_command = build_next_command(["upload", shown], args=args, ctx=ctx)
+        fix = f"upload it first with `{plate_prefix} upload {shown}`, then `{plate_prefix} print <name> --confirm`"
     else:
-        next_command = ["job", shown, "--confirm"]
-        fix = f"slice, upload and print it in one step with `plate job {shown} --confirm`"
+        next_command = build_next_command(["job", shown, "--confirm"], args=args, ctx=ctx)
+        fix = f"slice, upload and print it in one step with `{plate_prefix} job {shown} --confirm`"
     message = (
         f"`print` starts a file that is already on the printer, by name "
-        f"(for example `plate print model.gcode.3mf --confirm`). "
+        f"(for example `{plate_prefix} print model.gcode.3mf --confirm`). "
         f"{shown!r} looks like a local path: {fix}."
     )
     return message, next_command
@@ -56,7 +58,7 @@ def cmd_print(args, ctx=None):
             # user for an "unsafe name" hides the real mistake: `print` takes
             # the name of a file already on the printer, and the local file
             # needs `job` (model) or `upload` (sliced) first.
-            message, next_command = _local_path_error(basename)
+            message, next_command = _local_path_error(basename, args=args, ctx=ctx)
             abort(
                 message,
                 exit_code=EXIT_FILE_ERROR,
@@ -104,7 +106,7 @@ def cmd_print(args, ctx=None):
                     command="print",
                     file=basename,
                     printed=False,
-                    next_command=_print_next_command(args, basename),
+                    next_command=_print_next_command(args, basename, ctx=ctx),
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
