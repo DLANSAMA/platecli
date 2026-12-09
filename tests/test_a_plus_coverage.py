@@ -196,7 +196,7 @@ def test_session_get_version_timeout_and_connect_fail():
 def test_session_get_version_oserror_retries_then_none():
     class Boom(FakeBrokerClient):
         def connect(self, host, port, keepalive=10):
-            raise ssl.SSLError("handshake")
+            raise OSError("connection reset")
 
     printer = _printer()
     _held(printer, lambda _p: Boom(), sleep=lambda _s: None)
