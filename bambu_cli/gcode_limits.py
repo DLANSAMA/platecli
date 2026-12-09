@@ -55,9 +55,9 @@ _HEATERS = {
     141: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
     191: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
 }
-# A file line whose command is a heater command (after an optional line number).
-# Firmware runs the first word of a line, so only those lines can set a heater.
-_HEATER_LINE = re.compile(rb"[ \t]*(?:[Nn][0-9]+[ \t]*)?[Mm][ \t]*0*1(?:04|09|40|41|90|91)(?![0-9])")
+# Any heater M-code before a ';' comment (including signed M+104, leading comments,
+# spaced line numbers, or preceding words like T0 / G28).
+_HEATER_CODE = re.compile(rb"[Mm][ \t]*\+?0*1(?:04|09|40|41|90|91)(?![0-9])")
 # The number a comment word starts with ("S999", "S999x"); signs and exponents do not count.
 _LEADING_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
 
@@ -168,14 +168,17 @@ def _lines(fh, *, max_bytes=None, member=""):
 
 
 def _heater_codes(fh, *, max_bytes=None, member=""):
-    """``(line number, code)`` for every heater-command line: the part before ``;``.
+    """``(line number, code)`` for every line containing a heater M-code before ``;``.
 
     Comments in a sliced file are prose ("; set nozzle temperature"), not
     parameters; only the code before ";" reaches the firmware.
     """
     for number, raw in enumerate(_lines(fh, max_bytes=max_bytes, member=member), 1):
-        if _HEATER_LINE.match(raw):
-            yield number, raw.split(b";", 1)[0].decode("utf-8", errors="replace").strip()
+        code_bytes = raw.split(b";", 1)[0]
+        if number == 1 and code_bytes.startswith(b"\xef\xbb\xbf"):
+            code_bytes = code_bytes[3:]
+        if _HEATER_CODE.search(code_bytes):
+            yield number, code_bytes.decode("utf-8", errors="replace").strip()
 
 
 def _lines_problem(fh, member, *, max_bytes=None):
