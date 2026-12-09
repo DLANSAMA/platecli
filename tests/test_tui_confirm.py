@@ -613,3 +613,88 @@ async def test_upload_only_does_not_read_the_ams_again(tmp_path):
 
     assert detector.calls["n"] == 1
     assert [ns.confirm for ns in job.calls] == [False]
+
+
+async def test_confirm_modal_idle_ignores_navigation_and_quit_keys(tmp_path):
+    """n/m/r/q on idle ConfirmModal must not push screens, quit, or delete the workdir."""
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=Recorder())
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+        workdir = modal._state.workdir
+        printable = modal._state.printable_path
+        stack_len = len(app.screen_stack)
+        modal.query_one("#confirm-print").focus()
+
+        for key in ("n", "m", "r", "q"):
+            await pilot.press(key)
+            await pilot.pause()
+            assert app.is_running is True, f"{key!r} quit the app from ConfirmModal"
+            assert app.screen is modal, f"{key!r} covered or left ConfirmModal"
+            assert len(app.screen_stack) == stack_len
+            assert os.path.isdir(workdir), f"{key!r} deleted the sliced workdir"
+            assert os.path.exists(printable), f"{key!r} deleted the sliced file"
+
+        # Defensive app-level guards also refuse programmatic pushes over a modal.
+        app.action_new_print()
+        app.open_monitor()
+        await pilot.pause()
+        assert app.screen is modal
+        assert len(app.screen_stack) == stack_len
+
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+
+
+async def test_confirm_modal_mid_upload_ignores_navigation_and_quit_keys(tmp_path):
+    """During an active upload, n/m/r/q/ctrl+q and programmatic pushes leave ConfirmModal intact."""
+    import threading
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    gate = threading.Event()
+    started = threading.Event()
+
+    def slow_job(ns=None, **kwargs):
+        started.set()
+        gate.wait(10)
+
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=slow_job)
+    app = PlateApp(_args(), _deps(steps))
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            screen = await _prepare_to_preview(pilot, stl)
+            modal = await _open_modal(pilot, screen)
+            modal.query_one("#confirm-upload").press()
+            while not started.is_set():
+                await pilot.pause()
+            printable = modal._state.printable_path
+            stack_len = len(app.screen_stack)
+
+            for key in ("n", "m", "r", "q", "ctrl+q"):
+                await pilot.press(key)
+                await pilot.pause()
+                assert app.is_running is True, f"{key!r} quit during upload"
+                assert app.screen is modal, f"{key!r} covered ConfirmModal during upload"
+                assert len(app.screen_stack) == stack_len
+                assert os.path.exists(printable)
+
+            app.action_new_print()
+            app.open_monitor()
+            await pilot.pause()
+            assert app.screen is modal
+            assert len(app.screen_stack) == stack_len
+
+            gate.set()
+            await _settle(pilot)
+            assert isinstance(app.screen, PrepareScreen)
+    finally:
+        gate.set()
+

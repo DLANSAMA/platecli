@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import threading
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from rich.text import Text
@@ -75,9 +76,8 @@ class MonitorScreen(Screen):
             startup_grace_polls=int(deps.get_startup_grace_polls()),
         )
         self._cond = threading.Condition()
-        self._stopped = False
+        self._stop: threading.Event | None = None
         self._wake_requested = False
-        self._polling = False
         self._left_screen = False
         self._history = TempHistory()
         self.clock = datetime.now
@@ -99,28 +99,41 @@ class MonitorScreen(Screen):
     def on_mount(self) -> None:
         self._start_polling()
 
+    def on_screen_suspend(self) -> None:
+        self._stop_polling()
+
+    def on_screen_resume(self) -> None:
+        self._start_polling()
+
     def on_unmount(self) -> None:
         # Stop watching; never stop the print.
         self._left_screen = True
-        with self._cond:
-            self._stopped = True
-            self._cond.notify_all()
+        self._stop_polling()
 
     # --- polling ------------------------------------------------------------
 
     def _start_polling(self) -> None:
         with self._cond:
-            if self._stopped or self._polling:
+            if self._left_screen or self.finished or self._stop is not None:
                 return
-            self._polling = True
+            stop = threading.Event()
+            self._stop = stop
             self._wake_requested = False
         self.run_worker(
-            self._poll_worker,
+            partial(self._poll_worker, stop),
             thread=True,
             exclusive=True,
             group="job-monitor",
             exit_on_error=False,
         )
+
+    def _stop_polling(self) -> None:
+        with self._cond:
+            stop = self._stop
+            self._stop = None
+            if stop is not None:
+                stop.set()
+            self._cond.notify_all()
 
     def refresh_status(self) -> None:
         """Wake an active poll wait immediately, or restart polling if stopped."""
@@ -129,9 +142,7 @@ class MonitorScreen(Screen):
         if self.is_mounted:
             self.query_one("#job-progress", JobHero).border_subtitle = "refreshing…"
         with self._cond:
-            if self._stopped:
-                return
-            if self._polling:
+            if self._stop is not None and not self._stop.is_set():
                 self._wake_requested = True
                 if self.finished:
                     self.finished = False
@@ -142,32 +153,37 @@ class MonitorScreen(Screen):
         self.watch_phase = self._watch.phase
         self._start_polling()
 
-    def _poll_worker(self) -> None:
+    def _poll_worker(self, stop: threading.Event) -> None:
         try:
             while True:
                 with self._cond:
-                    if self._stopped:
+                    if stop.is_set():
                         return
                     self._wake_requested = False
                 snapshot = self._service.poll(self._args)
+                if stop.is_set():
+                    return
                 phase = self._watch.observe(snapshot)
                 self.app.call_from_thread(self._apply, snapshot, phase)
                 with self._cond:
-                    if self._stopped:
+                    if stop.is_set():
                         return
                     if self._watch.stopped:
                         if self._wake_requested:
                             self._wake_requested = False
                             self._watch.reset_for_refresh()
                             continue
+                        if self._stop is stop:
+                            self._stop = None
                         return
                     if not self._wake_requested:
                         self._cond.wait(timeout=self._interval)
-                    if self._stopped:
+                    if stop.is_set():
                         return
         finally:
             with self._cond:
-                self._polling = False
+                if self._stop is stop:
+                    self._stop = None
 
     def _apply(self, snapshot: StatusSnapshot, phase: WatchPhase) -> None:
         self.polls += 1

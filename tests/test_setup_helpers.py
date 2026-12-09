@@ -385,9 +385,72 @@ def test_interactive_manual_setup_missing_ip_or_serial():
 def test_interactive_discovery_no_printers_found():
     args = Namespace(json=False, scan_timeout=0.01)
     with patch("zeroconf.Zeroconf"), patch("zeroconf.ServiceBrowser"):
-        with pytest.raises(BambuError) as cm:
-            wizard_mod._cmd_setup_interactive(args)
-        assert cm.value.exit_code == 2
+        with patch("bambu_cli.setup_cmd.wizard._prompt_text", return_value="n") as mock_prompt:
+            with pytest.raises(BambuError) as cm:
+                wizard_mod._cmd_setup_interactive(args)
+            assert cm.value.exit_code == 2
+            mock_prompt.assert_called_once_with(
+                "Would you like to perform a manual configuration instead? [Y/n]: ", args
+            )
+
+
+def test_interactive_discovery_no_printers_found_accept_manual(tmp_path):
+    cfg = tmp_path / "config.json"
+    args = Namespace(json=False, scan_timeout=0.01)
+    # "" accepts default [Y/n], then IP, serial, model, nozzle
+    prompts = ["", "192.168.1.50", "01P00A000000123", "P1S", "0.4"]
+    with (
+        patch("zeroconf.Zeroconf"),
+        patch("zeroconf.ServiceBrowser"),
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch("bambu_cli.setup_cmd.wizard._prompt_text", side_effect=prompts),
+        patch("bambu_cli.setup_cmd.wizard._prompt_secret", return_value="12345678"),
+        patch("bambu_cli.setup_cmd.wizard._prompt_access_code_file_path", return_value=None),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="aa:bb:cc"),
+    ):
+        wizard_mod._cmd_setup_interactive(args)
+    saved = json.loads(cfg.read_text(encoding="utf-8"))
+    assert saved["printer_ip"] == "192.168.1.50"
+    assert saved["serial"] == "01P00A000000123"
+    assert saved["model"] == "P1S"
+
+
+def test_interactive_manual_flag_skips_zeroconf(tmp_path):
+    cfg = tmp_path / "config.json"
+    args = Namespace(json=False, manual=True)
+    # Goes straight to IP, serial, model, nozzle without asking the fallback prompt
+    prompts = ["192.168.1.60", "01P00A000000456", "P1P", "0.4"]
+    with (
+        patch.dict("sys.modules", {"zeroconf": None}),
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch("bambu_cli.setup_cmd.wizard._prompt_text", side_effect=prompts) as mock_prompt,
+        patch("bambu_cli.setup_cmd.wizard._prompt_secret", return_value="87654321"),
+        patch("bambu_cli.setup_cmd.wizard._prompt_access_code_file_path", return_value=None),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="dd:ee:ff"),
+    ):
+        wizard_mod._cmd_setup_interactive(args)
+    assert mock_prompt.call_args_list[0].args[0].startswith("Enter Printer IP Address")
+    saved = json.loads(cfg.read_text(encoding="utf-8"))
+    assert saved["printer_ip"] == "192.168.1.60"
+    assert saved["serial"] == "01P00A000000456"
+    assert saved["model"] == "P1P"
+
+
+def test_setup_manual_flag_parsing_and_routing():
+    from bambu_cli.argutils import setup_args_provided
+    from bambu_cli.cliparse import build_parser
+
+    parser = build_parser()
+    assert parser.parse_args(["setup"]).manual is False
+    parsed_manual = parser.parse_args(["setup", "--manual"])
+    assert parsed_manual.manual is True
+    assert setup_args_provided(parsed_manual) is False
+
+    parsed_combo = parser.parse_args(["setup", "--manual", "--printer-ip", "192.168.1.50"])
+    assert parsed_combo.manual is True
+    assert setup_args_provided(parsed_combo) is True
 
 
 def test_interactive_discovery_multiple_printers_invalid_choices():

@@ -125,6 +125,10 @@ form when looking a code up; the human-readable log line shows both.
 | [`pause.json`](schemas/pause.json) | `pause` |
 | [`resume.json`](schemas/resume.json) | `resume` |
 | [`stop.json`](schemas/stop.json) | `stop` (incl. confirmation_required) |
+| [`ams_status.json`](schemas/ams_status.json) | `ams status` |
+| [`ams_set.json`](schemas/ams_set.json) | `ams set` |
+| [`ams_change.json`](schemas/ams_change.json) | `ams change` (incl. confirmation_required) |
+| [`ams_retry_load.json`](schemas/ams_retry_load.json) | `ams retry-load` (incl. confirmation_required) |
 | [`snapshot.json`](schemas/snapshot.json) | `snapshot` |
 | [`upload.json`](schemas/upload.json) | `upload` success / `--dry-run` (`size_verified` is `false` when the printer did not answer FTPS `SIZE`) |
 | [`files.json`](schemas/files.json) | `files` listing |
@@ -570,6 +574,34 @@ With `--confirm`: `"status": "stopped"`, `"stopped": true`.
 `"status": "confirmation_required"` with `"paused": false` / `"resumed": false`
 plus `next_command`, and exit `5`. `light` does **not** require `--confirm`:
 it changes no motion, thermal, or material state. See [SECURITY.md](../SECURITY.md).
+
+### `ams`
+
+Three subcommands. `ams set` does not require `--confirm` (metadata only);
+`ams change` requires it (filament moves) and exits `5` with
+`"status": "confirmation_required"` without it.
+
+- [`ams_status.json`](schemas/ams_status.json): `"status": "ok"`, `"ams"`
+  carries the same normalised view `status --json` puts under `ams` (null on
+  printers without an AMS)
+- [`ams_set.json`](schemas/ams_set.json): `"status": "ams_filament_set"`,
+  `"unit"`, `"slot"`, `"tray_type"`, `"set": true`, and `"applied"` — true when
+  the read-back saw the change in the printer's report. AMS commands get no
+  MQTT acknowledgement, so `applied: false` means sent but not yet observed;
+  pass `--tray-info-idx` (the filament profile code, e.g. `GFA01` for Bambu
+  PLA Matte) or the tested A1 firmware ignores the setting
+- [`ams_change.json`](schemas/ams_change.json): dual envelope —
+  `"status": "ams_tray_changed"` with `"changed": true` plus `"applied"` on
+  success, or `"status": "confirmation_required"` with `"changed": false` plus
+  `next_command` when `--confirm` is absent. During a runout pause the tested
+  A1 ignores the switch; use `ams retry-load` there
+- [`ams_retry_load.json`](schemas/ams_retry_load.json): dual envelope —
+  `"status": "ams_retry_load"` with `"resumed": true` plus `"applied"` (true
+  when the printer went back to printing: it auto-matched a backup spool —
+  same filament type, nearest colour — and resumed), or
+  `"status": "confirmation_required"` with `"resumed": false` plus
+  `next_command` when `--confirm` is absent. The spool choice is the
+  firmware's; verified live on the A1 with a BMCU reporting as AMS Lite
 
 ### `snapshot`
 
