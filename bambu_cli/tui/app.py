@@ -122,10 +122,10 @@ class PlateApp(App):
         """Watch the running job. Leaving the monitor never stops the print."""
         self.open_monitor()
 
-    def open_monitor(self) -> None:
+    def open_monitor(self, *, expect_start: bool = False) -> None:
         if not self._can_push_screen(MonitorScreen):
             return
-        self.push_screen(MonitorScreen(self._args, self._deps))
+        self.push_screen(MonitorScreen(self._args, self._deps, expect_start=expect_start))
 
     def action_refresh(self) -> None:
         # Delegate to the active screen when it can refresh (the dashboard).

@@ -706,7 +706,7 @@ class PrepareScreen(Screen):
         self._unlock_slice_controls()
         self.query_one("#prepare-status", Static).update(outcome.message)
         if outcome.kind == PRINTED:
-            self.app.open_monitor()
+            self.app.open_monitor(expect_start=True)
 
     # --- prepare ------------------------------------------------------------
 

@@ -26,12 +26,22 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
-from bambu_cli.tui.services import HEATERS, StatusSnapshot, TempHistory, job_view, temp_view
+from bambu_cli.tui.services import (
+    HEATERS,
+    MonitorWatchState,
+    StatusSnapshot,
+    TempHistory,
+    WatchPhase,
+    job_view,
+    temp_view,
+    wifi_text,
+)
 from bambu_cli.tui.widgets.job_hero import JobHero
 from bambu_cli.tui.widgets.temps import TempCard
 from bambu_cli.tui.widgets.topbar import TopBar
@@ -41,6 +51,7 @@ class MonitorScreen(Screen):
     """Follows a running print until FINISH/FAILED/STOP/IDLE."""
 
     BINDINGS = [
+        ("r", "refresh", "Refresh"),
         ("escape", "detach", "Back (keeps printing)"),
         ("question_mark", "app.help", "Help"),
         ("q", "app.quit", "Quit"),
@@ -52,6 +63,7 @@ class MonitorScreen(Screen):
         deps: Any,
         *,
         title: str | None = None,
+        expect_start: bool = False,
     ) -> None:
         super().__init__()
         self._args = args
@@ -59,12 +71,19 @@ class MonitorScreen(Screen):
         self._title = title or "Watching the current job live."
         self._service = deps.get_monitor_service()
         self._interval = float(deps.get_poll_interval())
+        self._watch = MonitorWatchState(
+            expect_start=expect_start,
+            startup_grace_polls=int(deps.get_startup_grace_polls()),
+        )
+        self._cond = threading.Condition()
         self._stop: threading.Event | None = None
+        self._wake_requested = False
         self._left_screen = False
         self._history = TempHistory()
         self.clock = datetime.now
         self.polls = 0
         self.finished = False
+        self.watch_phase: WatchPhase = self._watch.phase
 
     def compose(self) -> ComposeResult:
         yield TopBar("Monitor", id="topbar")
@@ -94,10 +113,12 @@ class MonitorScreen(Screen):
     # --- polling ------------------------------------------------------------
 
     def _start_polling(self) -> None:
-        if self._left_screen or self.finished or self._stop is not None:
-            return
-        stop = threading.Event()
-        self._stop = stop
+        with self._cond:
+            if self._left_screen or self.finished or self._stop is not None:
+                return
+            stop = threading.Event()
+            self._stop = stop
+            self._wake_requested = False
         self.run_worker(
             partial(self._poll_worker, stop),
             thread=True,
@@ -107,47 +128,105 @@ class MonitorScreen(Screen):
         )
 
     def _stop_polling(self) -> None:
-        stop = self._stop
-        self._stop = None
-        if stop is not None:
-            stop.set()
+        with self._cond:
+            stop = self._stop
+            self._stop = None
+            if stop is not None:
+                stop.set()
+            self._cond.notify_all()
+
+    def refresh_status(self) -> None:
+        """Wake an active poll wait immediately, or restart polling if stopped."""
+        if self._left_screen:
+            return
+        if self.is_mounted:
+            self.query_one("#job-progress", JobHero).border_subtitle = "refreshing…"
+        with self._cond:
+            if self._stop is not None and not self._stop.is_set():
+                self._wake_requested = True
+                if self.finished:
+                    self.finished = False
+                self._cond.notify_all()
+                return
+        self._watch.reset_for_refresh()
+        self.finished = False
+        self.watch_phase = self._watch.phase
+        self._start_polling()
 
     def _poll_worker(self, stop: threading.Event) -> None:
-        while not stop.is_set():
-            snapshot = self._service.poll(self._args)
-            if stop.is_set():
-                return
-            terminal = self._service.is_terminal(snapshot)
-            self.app.call_from_thread(self._apply, snapshot, terminal)
-            if terminal:
-                return
-            # Interruptible wait: suspend or unmount sets the event and the loop
-            # ends now rather than after the full interval.
-            if stop.wait(self._interval):
-                return
+        try:
+            while True:
+                with self._cond:
+                    if stop.is_set():
+                        return
+                    self._wake_requested = False
+                snapshot = self._service.poll(self._args)
+                if stop.is_set():
+                    return
+                phase = self._watch.observe(snapshot)
+                self.app.call_from_thread(self._apply, snapshot, phase)
+                with self._cond:
+                    if stop.is_set():
+                        return
+                    if self._watch.stopped:
+                        if self._wake_requested:
+                            self._wake_requested = False
+                            self._watch.reset_for_refresh()
+                            continue
+                        if self._stop is stop:
+                            self._stop = None
+                        return
+                    if not self._wake_requested:
+                        self._cond.wait(timeout=self._interval)
+                    if stop.is_set():
+                        return
+        finally:
+            with self._cond:
+                if self._stop is stop:
+                    self._stop = None
 
-    def _apply(self, snapshot: StatusSnapshot, terminal: bool) -> None:
+    def _apply(self, snapshot: StatusSnapshot, phase: WatchPhase) -> None:
         self.polls += 1
         if self._left_screen:
             return
+        now = self.clock()
         self._history.add(snapshot)
-        view = job_view(snapshot, self.clock())
-        self.query_one("#topbar", TopBar).show_status(view.badge)
-        self.query_one("#job-progress", JobHero).show(view)
+        view = job_view(snapshot, now)
+        self.query_one("#topbar", TopBar).show_status(view.badge, wifi_text(snapshot))
+        hero = self.query_one("#job-progress", JobHero)
+        hero.show(view)
+        hero.border_subtitle = Text(f"updated {now:%H:%M:%S}" if snapshot.ok else "press r to retry")
         for key, _title, current_key, target_key, scale in HEATERS:
             card = self.query_one(f"#monitor-temp-{key}", TempCard)
             card.show(temp_view(snapshot, current_key, target_key), self._history.series(key), scale)
         hint = self.query_one("#monitor-hint", Static)
-        if terminal:
+        self.watch_phase = phase
+        if phase == "finished":
             self.finished = True
-            self._stop = None
-            hint.update(f"{view.badge.label}: this job is over, so there is nothing left to watch · Esc goes back")
-        elif snapshot.ok:
-            hint.update("Esc goes back — the print keeps going; nothing here can stop it")
+            hint.update(
+                f"{view.badge.label}: this job is over, so there is nothing left to watch · r refreshes · Esc goes back"
+            )
+        elif phase == "start_timed_out":
+            self.finished = True
+            hint.update("No active job reported yet — press r to check again · Esc goes back")
+        elif phase == "waiting_for_start":
+            self.finished = False
+            if snapshot.ok:
+                hint.update("Waiting for the printer to start the job… · r refreshes · Esc goes back")
+            else:
+                hint.update("Status unavailable — still waiting for the job to start · r refreshes · Esc goes back")
         else:
-            hint.update("Status unavailable — still watching · Esc goes back")
+            self.finished = False
+            if snapshot.ok:
+                hint.update("Esc goes back — the print keeps going; nothing here can stop it")
+            else:
+                hint.update("Status unavailable — still watching · Esc goes back")
 
     # --- events -------------------------------------------------------------
+
+    def action_refresh(self) -> None:
+        """Poll immediately, or restart polling after the monitor has stopped."""
+        self.refresh_status()
 
     def action_detach(self) -> None:
         """Leave the monitor. Detaching never cancels the print or the job."""
