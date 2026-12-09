@@ -377,3 +377,102 @@ def test_obj_errors(tmp_path, body, msg):
     p.write_text(body)
     with pytest.raises(MeshError, match=msg):
         load_obj(str(p))
+
+
+def test_binary_stl_deduplicates_signed_zero_vertices(tmp_path):
+    path = tmp_path / "signed_zero.stl"
+    rec1 = struct.pack("<12fH", 0.0, 0.0, 1.0, -0.0, 0.0, -0.0, 1.0, -0.0, 0.0, 0.0, 1.0, -0.0, 0)
+    rec2 = struct.pack("<12fH", 0.0, 0.0, 1.0, 0.0, -0.0, 0.0, 1.0, 0.0, -0.0, 1.0, 1.0, 0.0, 0)
+    path.write_bytes(b"\0" * 80 + struct.pack("<I", 2) + rec1 + rec2)
+
+    mesh = load_stl(str(path))
+    assert mesh.triangle_count == 2
+    assert mesh.vertex_count == 4
+    assert mesh.tris[0] == mesh.tris[3]
+    assert mesh.tris[1] == mesh.tris[4]
+
+
+def test_binary_stl_multi_chunk_round_trip(tmp_path):
+    n_tris = formats._STL_WRITE_CHUNK_TRIS + 37
+    verts = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+    tris = []
+    for k in range(1, n_tris + 1):
+        verts.append((float(k), 1.0, float(k % 7)))
+        tris.append((0, 1, k + 1))
+    src = make_mesh(verts, tris)
+
+    path = str(tmp_path / "multi_chunk.stl")
+    write_stl(path, src)
+    assert os.path.getsize(path) == 84 + 50 * n_tris
+
+    back = load_stl(path)
+    assert back.triangle_count == n_tris
+    assert back.vertex_count == src.vertex_count
+    assert list(back.xs) == pytest.approx(list(src.xs))
+    assert list(back.ys) == pytest.approx(list(src.ys))
+    assert list(back.zs) == pytest.approx(list(src.zs))
+    assert list(back.tris) == list(src.tris)
+
+
+def test_cached_facets_propagated_on_rotate_and_translate():
+    rot = rotation_about("x", 37)
+    shift = (4.5, -2.0, 7.25)
+
+    # Uncached meshes stay uncached across transforms.
+    cold = box(10, 20, 30, origin=(1, 2, 3))
+    assert cold._facets is None
+    assert cold.rotated(rot)._facets is None
+    assert cold.translated(shift)._facets is None
+
+    # Identity rotation reuses the cached Facets object directly.
+    warm = box(10, 20, 30, origin=(1, 2, 3))
+    warm_facets = warm.facets()
+    assert warm.rotated(IDENTITY)._facets is warm_facets
+
+    # Cached facets propagate through rotated() and translated() and match fresh recomputation.
+    for src in (
+        box(10, 20, 30, origin=(1, 2, 3)),
+        box(10, 20, 30, origin=(1, 2, 3), reverse=True),
+        make_mesh([(0, 0, 0), (4, 0, 0), (0, 4, 0)], [(0, 1, 2)]),
+    ):
+        src.facets()
+        transformed = src.rotated(rot).translated(shift)
+        assert transformed._facets is not None
+        got = transformed.facets()
+        fresh = Mesh(transformed.xs, transformed.ys, transformed.zs, transformed.tris).facets()
+        assert got.closed == fresh.closed
+        assert got.total_area == pytest.approx(fresh.total_area)
+        assert got.centroid == pytest.approx(fresh.centroid)
+        assert list(got.area) == pytest.approx(list(fresh.area))
+        assert list(got.nx) == pytest.approx(list(fresh.nx))
+        assert list(got.ny) == pytest.approx(list(fresh.ny))
+        assert list(got.nz) == pytest.approx(list(fresh.nz))
+
+
+def test_obj_plain_vs_slashed_faces_and_error_lines(tmp_path, monkeypatch):
+    plain = tmp_path / "plain.obj"
+    slashed = tmp_path / "slashed.obj"
+    verts = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n"
+    plain.write_text(verts + "f 1 2 3\nf 1 3 4\nf -4 -3 -2\n")
+    slashed.write_text(verts + "vt 0 0\nvn 0 0 1\nf 1/1/1 2/1/1 3//1\nf 1/1 3/1 4/1\nf -4//1 -3/1/1 -2/1\n")
+
+    m_plain = load_obj(str(plain))
+    m_slashed = load_obj(str(slashed))
+    assert list(m_plain.xs) == list(m_slashed.xs)
+    assert list(m_plain.ys) == list(m_slashed.ys)
+    assert list(m_plain.zs) == list(m_slashed.zs)
+    assert list(m_plain.tris) == list(m_slashed.tris)
+
+    bad_order = tmp_path / "bad_order.obj"
+    bad_order.write_text(verts + "f 0 1 x\n")
+    with pytest.raises(MeshError, match="bad_order\\.obj:5: face refers to vertex 0, which does not exist\\."):
+        load_obj(str(bad_order))
+
+    bad_plain = tmp_path / "bad_plain.obj"
+    bad_plain.write_text(verts + "f 1 2 x\n")
+    with pytest.raises(MeshError, match="bad_plain\\.obj:5: malformed face\\."):
+        load_obj(str(bad_plain))
+
+    monkeypatch.setattr(formats, "MAX_TRIANGLES", 1)
+    with pytest.raises(MeshError, match="more than 1 triangles"):
+        load_obj(str(slashed))
