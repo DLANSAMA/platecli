@@ -164,7 +164,7 @@ def test_cmd_download_reports_progress_and_cancels_cleanly(tmp_path):
     assert list(cancel_dir.iterdir()) == []
 
 
-def test_run_orcaslicer_forwards_progress_and_kills_process_group_on_cancel(tmp_path):
+def test_run_orcaslicer_forwards_progress_and_cancels_subprocess(tmp_path):
     # 1. Verify stdout percentage lines are forwarded to OperationControl.
     events: list[tuple[str, int | None, str | None]] = []
     ctrl = OperationControl(on_progress=lambda s, p, d: events.append((s, p, d)))
@@ -180,7 +180,37 @@ def test_run_orcaslicer_forwards_progress_and_kills_process_group_on_cancel(tmp_
     assert ("Slicing", 25, "cube.stl") in events
     assert ("Slicing", 80, "cube.stl") in events
 
-    # 2. Verify cooperative cancellation kills the whole process group (parent + child).
+    # 2. Verify cooperative cancellation terminates the slicer subprocess promptly on all platforms.
+    ready_file = tmp_path / "ready.flag"
+    sleeper = f"import time; open({str(ready_file)!r}, 'w').write('ready'); time.sleep(30)"
+    ctrl_cancel = OperationControl()
+
+    def _trigger_cancel() -> None:
+        deadline = time.monotonic() + 5.0
+        while not ready_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        ctrl_cancel.cancel()
+
+    t = threading.Thread(target=_trigger_cancel, daemon=True)
+    t.start()
+    started = time.monotonic()
+    with pytest.raises(OperationCancelled):
+        _run_orcaslicer(
+            [sys.executable, "-c", sleeper],
+            slicer_timeout=15,
+            show_progress=False,
+            filepath=str(tmp_path / "cube.stl"),
+            control=ctrl_cancel,
+        )
+    elapsed = time.monotonic() - started
+    t.join(timeout=5)
+    assert ready_file.exists()
+    assert elapsed < 10.0, f"cancellation took {elapsed:.1f}s instead of killing the subprocess promptly"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process-group kill is POSIX-only")
+def test_run_orcaslicer_kills_process_group_on_cancel(tmp_path):
+    # Verify cooperative cancellation kills the whole POSIX process group (parent + child).
     child_pid_file = tmp_path / "child.pid"
     sleeper = (
         "import subprocess, sys, time\n"
@@ -198,6 +228,7 @@ def test_run_orcaslicer_forwards_progress_and_kills_process_group_on_cancel(tmp_
 
     t = threading.Thread(target=_trigger_cancel, daemon=True)
     t.start()
+    started = time.monotonic()
     with pytest.raises(OperationCancelled):
         _run_orcaslicer(
             [sys.executable, "-c", sleeper],
@@ -206,6 +237,7 @@ def test_run_orcaslicer_forwards_progress_and_kills_process_group_on_cancel(tmp_
             filepath=str(tmp_path / "cube.stl"),
             control=ctrl_cancel,
         )
+    elapsed = time.monotonic() - started
     t.join(timeout=5)
     assert child_pid_file.exists()
     child_pid = int(child_pid_file.read_text().strip())
@@ -220,6 +252,7 @@ def test_run_orcaslicer_forwards_progress_and_kills_process_group_on_cancel(tmp_
             break
         time.sleep(0.05)
     assert not alive, f"child process {child_pid} survived process-group kill"
+    assert elapsed < 10.0, f"process-group cancel blocked {elapsed:.1f}s"
 
 
 def test_interactive_pipeline_reports_stages_and_handles_legacy_steps(tmp_path):
