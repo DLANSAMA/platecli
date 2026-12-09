@@ -228,6 +228,7 @@ def cmd_slice(
     orientation_summary: dict | None = None
 
     step_converted = False
+    owns_step_temp = False
     tmp_process = None
     tmp_filament = None
     tmp_machine = None
@@ -265,18 +266,29 @@ def cmd_slice(
 
         # Auto-convert STEP → STL (OrcaSlicer CLI doesn't support STEP)
         if filepath.lower().endswith((".step", ".stp")):
-            new_filepath, success = _convert_step_to_stl(filepath)
-            if not success:
-                emit_json_error(
-                    args,
-                    "slice",
-                    EXIT_COMMAND_ERROR,
-                    "STEP/STP conversion failed.",
-                    failed_step="convert",
-                    file=filepath,
-                )
-            filepath = new_filepath
-            step_converted = True
+            provided_stl = getattr(args, "_converted_step_stl", None)
+            if (
+                isinstance(provided_stl, str)
+                and provided_stl
+                and os.path.isfile(provided_stl)
+                and os.access(provided_stl, os.R_OK)
+            ):
+                filepath = provided_stl
+                step_converted = True
+            else:
+                new_filepath, success = _convert_step_to_stl(filepath)
+                if not success:
+                    emit_json_error(
+                        args,
+                        "slice",
+                        EXIT_COMMAND_ERROR,
+                        "STEP/STP conversion failed.",
+                        failed_step="convert",
+                        file=filepath,
+                    )
+                filepath = new_filepath
+                step_converted = True
+                owns_step_temp = True
 
         model_code = model_info["token"]
         full_model_name = model_info["full_name"]
@@ -658,7 +670,7 @@ def cmd_slice(
                     os.unlink(tmp_file.name)
                 except OSError:
                     pass
-        if step_converted and filepath and os.path.exists(filepath):
+        if owns_step_temp and filepath and os.path.exists(filepath):
             # filepath here is always the bambu_step_* tmpdir's converted STL (see
             # _convert_step_to_stl); rmtree the whole tmpdir so leftover gmsh artifacts
             # don't cause a leak the way a bare os.rmdir(empty-dir-only) would.

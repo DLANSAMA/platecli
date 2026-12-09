@@ -345,6 +345,93 @@ def test_slice_step_error_reports_original_step_filepath(tmp_path, monkeypatch):
     assert not temp_dir.exists()
 
 
+def test_slice_reuses_provided_converted_step_stl_without_deleting_it(tmp_path, monkeypatch):
+    step_file = tmp_path / "bracket.step"
+    step_file.write_text("ISO-10303-21;\n", encoding="utf-8")
+    cache_dir = tmp_path / "bambu_step_cached"
+    cache_dir.mkdir()
+    converted_stl = write_stl(str(cache_dir / "bracket.stl"))
+
+    fake_orca = tmp_path / "orca-slicer"
+    fake_orca.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_orca.chmod(0o755)
+    profiles = build_profiles_dir(str(tmp_path))
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+
+    def forbidden_convert(_path):
+        raise AssertionError("_convert_step_to_stl must not be called when _converted_step_stl is provided")
+
+    monkeypatch.setattr("bambu_cli.slicer.cmd._convert_step_to_stl", forbidden_convert)
+
+    captured_cmd: list[str] = []
+
+    def fake_run(cmd, *_args, **_kwargs):
+        captured_cmd.extend(cmd)
+        # Write a valid minimal sliced .3mf to the output path requested by --export-3mf
+        export_idx = cmd.index("--export-3mf")
+        out_3mf = cmd[export_idx + 1]
+        if not os.path.isabs(out_3mf):
+            out_dir = cmd[cmd.index("--outputdir") + 1]
+            out_3mf = os.path.join(out_dir, out_3mf)
+        with zipfile.ZipFile(out_3mf, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr("Metadata/plate_1.gcode", "; gcode\n")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("bambu_cli.slicer.cmd._run_orcaslicer", fake_run)
+
+    ns = _make_slice_args(str(step_file), str(outdir))
+    ns._converted_step_stl = converted_stl
+
+    with settings_ctx(orca_slicer=str(fake_orca), profiles_dir=profiles):
+        result = cmd_slice(ns)
+
+    assert os.path.basename(str(result)) == "bracket_sliced.3mf"
+    assert converted_stl in captured_cmd or os.path.dirname(converted_stl) != str(outdir)
+    # Caller-owned cached STEP directory must still exist after cmd_slice returns.
+    assert cache_dir.exists()
+    assert os.path.isfile(converted_stl)
+
+
+def test_slice_falls_back_when_provided_step_stl_is_missing(tmp_path, monkeypatch):
+    step_file = tmp_path / "bracket.step"
+    step_file.write_text("ISO-10303-21;\n", encoding="utf-8")
+    temp_dir = tmp_path / "bambu_step_fallback"
+    temp_dir.mkdir()
+    converted_stl = write_stl(str(temp_dir / "bracket.stl"))
+
+    fake_orca = tmp_path / "orca-slicer"
+    fake_orca.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_orca.chmod(0o755)
+    profiles = build_profiles_dir(str(tmp_path))
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+
+    convert_calls: list[str] = []
+
+    def fake_convert(path):
+        convert_calls.append(path)
+        return converted_stl, True
+
+    monkeypatch.setattr("bambu_cli.slicer.cmd._convert_step_to_stl", fake_convert)
+    monkeypatch.setattr(
+        "bambu_cli.slicer.cmd._run_orcaslicer",
+        lambda *a, **k: subprocess.CompletedProcess(["orca"], 1, stdout="[error] bad mesh", stderr=""),
+    )
+
+    ns = _make_slice_args(str(step_file), str(outdir))
+    ns._converted_step_stl = str(tmp_path / "does-not-exist.stl")
+
+    with settings_ctx(orca_slicer=str(fake_orca), profiles_dir=profiles):
+        with pytest.raises(BambuError):
+            cmd_slice(ns)
+
+    assert convert_calls == [str(step_file)]
+    # Fallback conversion is owned by cmd_slice, so its temp dir is cleaned up.
+    assert not temp_dir.exists()
+
+
 def test_slice_filament_matching_skips_dirs_and_non_json_deterministically(tmp_path, monkeypatch):
     profiles = build_profiles_dir(str(tmp_path))
     fil_dir = os.path.join(profiles, "filament")

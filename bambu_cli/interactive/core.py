@@ -535,7 +535,14 @@ def make_workdir(prefix: str = "bambu-go-") -> str:
     return tempfile.mkdtemp(prefix=prefix)
 
 
-def run_prepare_pipeline(steps: Any, state: WizardState, workdir: str, *, model_path: str | None = None) -> str:
+def run_prepare_pipeline(
+    steps: Any,
+    state: WizardState,
+    workdir: str,
+    *,
+    model_path: str | None = None,
+    converted_step_stl: str | None = None,
+) -> str:
     """Download (if needed), extract a zip member (if needed), then slice.
 
     Mutates ``state.printable_path`` / ``state.sliced`` and returns the path of
@@ -548,7 +555,7 @@ def run_prepare_pipeline(steps: Any, state: WizardState, workdir: str, *, model_
     """
     if model_path is None:
         model_path = fetch_model(steps, state, workdir)
-    return slice_fetched_model(steps, state, workdir, model_path)
+    return slice_fetched_model(steps, state, workdir, model_path, converted_step_stl=converted_step_stl)
 
 
 def fetch_model(steps: Any, state: WizardState, workdir: str) -> str:
@@ -608,7 +615,14 @@ def fetch_model(steps: Any, state: WizardState, workdir: str) -> str:
     return model_path
 
 
-def slice_fetched_model(steps: Any, state: WizardState, workdir: str, model_path: str) -> str:
+def slice_fetched_model(
+    steps: Any,
+    state: WizardState,
+    workdir: str,
+    model_path: str,
+    *,
+    converted_step_stl: str | None = None,
+) -> str:
     """Slice a fetched model with the state's presets, overrides and pose (or pass a printable through)."""
     from bambu_cli.download.naming import _file_extension
     from bambu_cli.job.predict import _path_would_slice, _slice_args_for_job
@@ -632,6 +646,8 @@ def slice_fetched_model(steps: Any, state: WizardState, workdir: str, model_path
         try:
             slice_ns = _slice_args_for_job(model_path, preset_ns, workdir)
             slice_ns.orient_preview = state.orient_preview
+            if converted_step_stl is not None:
+                slice_ns._converted_step_stl = converted_step_stl
             if orientation is not None:
                 slice_ns.orient = orientation.mode if orientation.face is None else None
                 slice_ns.face = orientation.face
