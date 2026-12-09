@@ -119,6 +119,11 @@ class NoreplyEmailPatternTests(unittest.TestCase):
         account = patterns["local account name"]
         self.assertTrue(account.search(f"contact {self.NOREPLY} today"))
 
+    def test_windows_runneradmin_is_ignored_as_generic_ci_account(self):
+        patterns = _patterns_for(self.module, email="", username="runneradmin")
+        self.assertNotIn("local account name", patterns)
+        self.assertNotIn("absolute local home path", patterns)
+
 
 if __name__ == "__main__":  # pragma: no cover
     if str(ROOT) not in sys.path:
