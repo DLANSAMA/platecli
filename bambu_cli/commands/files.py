@@ -157,6 +157,10 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
             with printer.get_ftp_client(timeout=5):
                 pass
             logger.info("   ✅ Printer reachable.")
+        except BambuError as exc:
+            exc.extra = {"file": filepath, "remote_name": filename, **exc.extra}
+            exc.failed_step = "dry_run"
+            raise
         except Exception as exc:
             import ssl
 
@@ -267,6 +271,9 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
             progress_callback=upload_callback,
             on_resume=on_resume,
         )
+    except BambuError as exc:
+        exc.extra = {"file": filepath, "remote_name": filename, **exc.extra}
+        raise
     finally:
         if progress:
             progress.stop()
@@ -289,8 +296,22 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
             )
         return filename
     else:
-        # 4 attempts mirrors upload_file.max_retries (3 retries + initial try)
-        message = "Upload failed after 4 attempts."
+        reason = getattr(printer, "last_upload_error", None)
+        attempts = getattr(printer, "last_upload_attempts", 0)
+        if not isinstance(attempts, int) or isinstance(attempts, bool):
+            attempts = 0
+        if not isinstance(reason, str) or not reason.strip():
+            reason = None
+        if reason and attempts:
+            unit = "attempt" if attempts == 1 else "attempts"
+            message = f"Upload failed after {attempts} {unit}: {reason}"
+        elif reason:
+            message = f"Upload failed: {reason}"
+        elif attempts:
+            unit = "attempt" if attempts == 1 else "attempts"
+            message = f"Upload failed after {attempts} {unit}."
+        else:
+            message = "Upload failed."
         abort(
             message,
             exit_code=EXIT_NETWORK_ERROR,
@@ -335,7 +356,8 @@ def cmd_files(args, ctx=None):
             # Names come from the printer's FTP listing; never let one write
             # terminal control sequences (OSC 52 clipboard, screen clears).
             logger.info(f"   {display_safe(f)}")
-    except BambuError:
+    except BambuError as exc:
+        exc.extra = {"files": [], **exc.extra}
         raise
     except Exception as e:
         message = f"Error listing files: {e}"
@@ -385,7 +407,8 @@ def cmd_delete(args, ctx=None):
                 emit_json(Delete(status="deleted", command="delete", file=filename, deleted=True))
         else:
             raise Exception("Delete operation failed in printer client.")
-    except BambuError:
+    except BambuError as exc:
+        exc.extra = {"file": filename, "deleted": False, **exc.extra}
         raise
     except Exception as e:
         message = f"Delete failed: {e}"

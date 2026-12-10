@@ -719,6 +719,9 @@ class PipelineService:
         workdir: str | None = None,
         detected_material: str | None = None,
         detected_slot: int | None = None,
+        selected_ams_slot: int | None = None,
+        selected_ams_material: str | None = None,
+        selected_external_spool: bool = False,
         orientation: Any = None,
         model_path: str | None = None,
         control: Any = None,
@@ -750,6 +753,9 @@ class PipelineService:
             supports=supports,
             detected_ams_material=detected_material,
             detected_ams_slot=detected_slot,
+            selected_ams_slot=selected_ams_slot,
+            selected_ams_material=selected_ams_material,
+            selected_external_spool=selected_external_spool,
         )
         if overrides is not None:
             state.overrides = overrides

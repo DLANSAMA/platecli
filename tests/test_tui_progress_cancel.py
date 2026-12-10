@@ -142,7 +142,7 @@ async def test_prepare_streams_stage_progress_and_locks_form_controls(tmp_path):
     try:
         async with app.run_test(size=(120, 32)) as pilot:
             await pilot.pause()
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await pilot.pause()
             screen = app.screen
             assert isinstance(screen, PrepareScreen)
@@ -162,6 +162,7 @@ async def test_prepare_streams_stage_progress_and_locks_form_controls(tmp_path):
             # All form inputs are disabled while preparing, Cancel is shown.
             for selector in (
                 "#source-input",
+                "#feed-set",
                 "#material-set",
                 "#quality-set",
                 "#supports-check",
@@ -189,6 +190,7 @@ async def test_prepare_streams_stage_progress_and_locks_form_controls(tmp_path):
             assert not cancel_btn.has_class("shown")
             for selector in (
                 "#source-input",
+                "#feed-set",
                 "#material-set",
                 "#quality-set",
                 "#supports-check",
@@ -220,7 +222,7 @@ async def test_narrow_terminal_scrolls_busy_status_into_view_on_prepare_and_orie
     try:
         async with app.run_test(size=(80, 18)) as pilot:
             await pilot.pause()
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await pilot.pause()
             screen = app.screen
             assert isinstance(screen, PrepareScreen)
@@ -282,7 +284,7 @@ async def test_cancel_prepare_stops_worker_cleans_workdir_and_preserves_form(tmp
     try:
         async with app.run_test(size=(120, 32)) as pilot:
             await pilot.pause()
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await pilot.pause()
             screen = app.screen
             assert isinstance(screen, PrepareScreen)
@@ -351,7 +353,7 @@ async def test_confirm_modal_streams_upload_progress_and_start_transition(tmp_pa
     try:
         async with app.run_test(size=(120, 32)) as pilot:
             await pilot.pause()
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await pilot.pause()
             prepare = app.screen
             assert isinstance(prepare, PrepareScreen)
