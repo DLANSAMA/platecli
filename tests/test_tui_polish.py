@@ -148,8 +148,8 @@ def _text(widget) -> str:
     return widget_text(widget)
 
 async def _prepared_modal(pilot, app, source):
-    """dashboard -> n -> prepare(source) -> confirm modal (returns the modal)."""
-    await pilot.press("n")
+    """dashboard -> ctrl+n -> prepare(source) -> confirm modal (returns the modal)."""
+    await pilot.press("ctrl+n")
     await _settle(pilot)
     prepare = app.screen
     prepare.query_one("#source-input", Input).value = str(source)
@@ -190,6 +190,7 @@ def test_help_rows_only_document_keys_that_are_really_bound():
     from textual.binding import Binding
 
     from bambu_cli.tui.screens.orient import OrientScreen
+    from bambu_cli.tui.widgets.model_view import InteractiveModelView
 
     bound: set[str] = set()
     for node in (
@@ -201,6 +202,7 @@ def test_help_rows_only_document_keys_that_are_really_bound():
         MonitorScreen,
         HelpScreen,
         OrientScreen,
+        InteractiveModelView,
     ):
         for entry in node.BINDINGS:
             key = entry.key if isinstance(entry, Binding) else entry[0]
@@ -215,23 +217,23 @@ def test_help_rows_only_document_keys_that_are_really_bound():
     for key in documented:
         assert normalized.get(key, key) in bound, f"help documents unbound key {key!r}"
 
-async def test_question_mark_opens_and_closes_the_help_overlay(tmp_path):
+async def test_f1_opens_and_closes_the_help_overlay(tmp_path):
     _install_ready_settings(tmp_path)
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         assert "New print" in _text(app.screen.query_one("#help-keys", Static))
-        # A second ? does not stack a second overlay.
-        await pilot.press("question_mark")
+        # A second f1 closes the overlay without stacking a second copy.
+        await pilot.press("f1")
         await _settle(pilot)
         assert sum(isinstance(s, HelpScreen) for s in app.screen_stack) == 0
         # ... and the dashboard is back underneath.
         assert isinstance(app.screen, DashboardScreen)
 
-async def test_help_closes_with_escape_and_with_q_without_quitting(tmp_path):
+async def test_help_closes_with_escape_and_ignores_plain_q(tmp_path):
     _install_ready_settings(tmp_path)
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
@@ -246,8 +248,11 @@ async def test_help_closes_with_escape_and_with_q_without_quitting(tmp_path):
         await _settle(pilot)
         await pilot.press("q")
         await _settle(pilot)
-        # q closed the overlay; it did NOT quit the app out from under the user.
+        # Plain q does not quit the app or dismiss the overlay.
         assert app.is_running is True
+        assert isinstance(app.screen, HelpScreen)
+        await pilot.press("f1")
+        await _settle(pilot)
         assert isinstance(app.screen, DashboardScreen)
 
 async def test_help_is_reachable_from_every_screen(tmp_path):
@@ -259,7 +264,7 @@ async def test_help_is_reachable_from_every_screen(tmp_path):
     async with app.run_test() as pilot:
         await _settle(pilot)
         # Prepare
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await pilot.press("f1")
@@ -275,7 +280,7 @@ async def test_help_is_reachable_from_every_screen(tmp_path):
         prepare.open_confirm()
         await _settle(pilot)
         assert isinstance(app.screen, ConfirmModal)
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         await pilot.press("escape")
@@ -283,14 +288,13 @@ async def test_help_is_reachable_from_every_screen(tmp_path):
         assert isinstance(app.screen, ConfirmModal)
         app.screen.query_one("#confirm-cancel").press()
         await _settle(pilot)
-        # Monitor (from the dashboard: on the prepare screen the focused source
-        # box eats plain letter keys, which is exactly why its footer omits them)
+        # Monitor
         await pilot.press("escape")
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await _settle(pilot)
         assert isinstance(app.screen, MonitorScreen)
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
 
@@ -304,17 +308,18 @@ async def test_footer_advertises_only_keys_that_work_on_that_screen(tmp_path):
     async with app.run_test() as pilot:
         await _settle(pilot)
         dashboard_keys = _footer_keys(app)
-        assert {"r", "n", "m", "q", "question_mark"} <= dashboard_keys
+        assert {"ctrl+r", "ctrl+n", "ctrl+m", "ctrl+q", "f1"} <= dashboard_keys
 
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare_keys = _footer_keys(app)
-        assert "escape" in prepare_keys
-        assert "f1" in prepare_keys  # "?" would be typed into the source box
-        # The prepare screen must NOT promise q/r/n: the source box eats them.
+        assert {"escape", "ctrl+s", "ctrl+o", "f1"} <= prepare_keys
+        # Single-character shortcuts are never advertised in the footer.
         assert "q" not in prepare_keys
         assert "r" not in prepare_keys
         assert "n" not in prepare_keys
+        assert "s" not in prepare_keys
+        assert "o" not in prepare_keys
 
 async def test_monitor_and_preflight_footers(tmp_path):
     _install_ready_settings(tmp_path)
@@ -322,20 +327,20 @@ async def test_monitor_and_preflight_footers(tmp_path):
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await _settle(pilot)
         monitor_keys = _footer_keys(app)
-        assert {"r", "escape", "q", "question_mark"} <= monitor_keys
+        assert {"ctrl+r", "escape", "ctrl+q", "f1"} <= monitor_keys
         await pilot.press("escape")
         await _settle(pilot)
         # Preflight error screen (unconfigured printer)
         unconfigured = tmp_path / "unconfigured"
         unconfigured.mkdir()
         _install_ready_settings(unconfigured, printer_ip="0.0.0.0")
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         assert isinstance(app.screen, PreflightErrorScreen)
-        assert {"escape", "q", "question_mark"} <= _footer_keys(app)
+        assert {"escape", "ctrl+q", "f1"} <= _footer_keys(app)
 
 # ---------------------------------------------------------------------------
 # 80x24
@@ -365,14 +370,14 @@ async def test_main_flow_at_80x24(tmp_path):
         for part in ("#job-hero", "#temps", "#ams-panel"):
             assert app.screen.query_one(part).region.bottom <= footer_top, part
 
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         assert app.screen.query_one("#help-body").outer_size.width <= 80
         await pilot.press("escape")
         await _settle(pilot)
 
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#source-input", Input).value = str(model)
@@ -414,7 +419,7 @@ async def test_long_error_text_fits_at_80x24(tmp_path):
     app = PlateApp(_args(), _deps(steps=steps))
     async with app.run_test(size=_SMALL) as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         screen = app.screen
         screen.query_one("#source-input", Input).value = str(stl)
@@ -493,11 +498,11 @@ async def test_refresh_key_is_a_no_op_on_screens_without_status(tmp_path):
     app = PlateApp(_args(), _deps(status_provider=provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _settle(pilot)
         assert provider.calls >= 2  # dashboard refreshed
         after = provider.calls
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         app.action_refresh()  # prepare screen has no refresh_status
         await _settle(pilot)
@@ -526,7 +531,7 @@ async def test_second_start_press_cannot_double_submit(tmp_path):
     try:
         async with app.run_test() as pilot:
             await _settle(pilot)
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await _settle(pilot)
             prepare = app.screen
             prepare.query_one("#source-input", Input).value = str(stl)
@@ -565,7 +570,7 @@ async def test_unexpected_job_error_is_reported_with_captured_output(tmp_path):
     app = PlateApp(_args(), _deps(steps=steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#source-input", Input).value = str(stl)
@@ -606,7 +611,7 @@ async def test_app_exit_with_the_modal_open_cleans_the_workdir(tmp_path):
     app = PlateApp(_args(), _deps(steps=steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#source-input", Input).value = str(stl)
@@ -821,7 +826,7 @@ async def test_print_button_opens_the_confirm_modal(tmp_path):
     app = PlateApp(_args(), _deps(steps=steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#source-input", Input).value = str(stl)
@@ -846,7 +851,7 @@ async def test_confirm_dismissed_without_an_outcome_returns_ownership(tmp_path):
     app = PlateApp(_args(), _deps(steps=steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#source-input", Input).value = str(stl)
@@ -865,7 +870,7 @@ async def test_open_confirm_is_refused_without_a_prepared_file(tmp_path):
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.open_confirm()  # nothing prepared yet
@@ -894,15 +899,15 @@ async def test_preflight_screen_quit_goes_through_the_app_guard(tmp_path):
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         assert isinstance(app.screen, PreflightErrorScreen)
         app.set_job_in_flight(True)
-        await pilot.press("q")
+        await pilot.press("ctrl+q")
         await pilot.pause()
         assert app.is_running is True  # the guard applies here too
         app.set_job_in_flight(False)
-        await pilot.press("q")
+        await pilot.press("ctrl+q")
         await pilot.pause()
     assert app.is_running is False
 
@@ -913,7 +918,7 @@ async def test_monitor_worker_stops_when_the_screen_goes_away_mid_interval(tmp_p
     app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=30.0))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         while provider.calls == 0:
             await pilot.pause()
         await pilot.pause()
@@ -941,7 +946,7 @@ async def test_prepare_ignores_a_second_start_while_one_is_running(tmp_path):
     try:
         async with app.run_test() as pilot:
             await _settle(pilot)
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await _settle(pilot)
             prepare = app.screen
             prepare.query_one("#source-input", Input).value = str(stl)
@@ -983,7 +988,7 @@ async def test_help_is_refused_while_a_job_is_in_flight(tmp_path):
             while not started.is_set():
                 await pilot.pause()
             assert modal.busy_with_job is True
-            await pilot.press("question_mark")
+            await pilot.press("f1")
             await pilot.pause()
             assert isinstance(app.screen, ConfirmModal), "help covered a modal mid-job"
             gate.set()
@@ -1076,16 +1081,16 @@ async def test_dashboard_shows_the_progress_bar_only_when_there_is_a_job(tmp_pat
         bar = app.screen.query_one("#job-hero .hero-bar", WideBar)
         assert bar.display is False  # IDLE
 
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _settle(pilot)
         assert bar.display is True  # RUNNING
         assert bar.percent == 42
 
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _settle(pilot)
         assert bar.display is False  # PREPARE: heating, no progress yet
 
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _settle(pilot)
         assert bar.display is True  # FINISH shows the full bar
         assert bar.percent == 100
@@ -1099,7 +1104,7 @@ async def test_confirm_modal_says_what_it_is_about_to_print(tmp_path):
     app = PlateApp(_args(), _deps(steps=steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#source-input", Input).value = str(model)
@@ -1118,8 +1123,104 @@ async def test_confirm_modal_says_what_it_is_about_to_print(tmp_path):
         assert any("Model" in x for x in labels), labels
 
 
+# ---------------------------------------------------------------------------
+# WCAG 2.2 SC 2.1.4: no accidental exits or screen switches on single letters
+# ---------------------------------------------------------------------------
+
+
+def test_app_and_screens_have_no_single_character_bindings():
+    """No app or screen-level BINDINGS may register a bare printable character."""
+    from textual.binding import Binding
+
+    from bambu_cli.tui.screens.orient import OrientScreen
+    from bambu_cli.tui.screens.settings import SettingsScreen
+
+    single_char_names = {"question_mark", "left_square_bracket", "right_square_bracket"}
+    for node in (
+        PlateApp,
+        DashboardScreen,
+        PrepareScreen,
+        PreflightErrorScreen,
+        ConfirmModal,
+        MonitorScreen,
+        HelpScreen,
+        SettingsScreen,
+        OrientScreen,
+    ):
+        for entry in node.BINDINGS:
+            key_spec = entry.key if isinstance(entry, Binding) else entry[0]
+            for key in (k.strip() for k in key_spec.split(",")):
+                assert len(key) > 1 and key not in single_char_names, (
+                    f"{node.__name__} binds bare character key {key!r}"
+                )
+
+
+async def test_single_letter_keys_on_non_text_controls_do_not_exit_or_switch_screens(tmp_path):
+    """Pressing q, r, n, m, s, o, or ? on non-text controls keeps screen open and app running."""
+    from bambu_cli.tui.screens.settings import SettingsScreen
+
+    _install_ready_settings(tmp_path)
+    stl = tmp_path / "cube.stl"
+    stl.write_text("solid cube\nendsolid cube\n", encoding="utf-8")
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir, job=Recorder())
+    app = PlateApp(_args(), _deps(steps=steps))
+    single_keys = ("q", "r", "n", "m", "s", "o", "question_mark")
+
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("ctrl+n")
+        await _settle(pilot)
+        prepare = app.screen
+        assert isinstance(prepare, PrepareScreen)
+
+        for selector in ("#material-set", "#supports-check"):
+            prepare.query_one(selector).focus()
+            await pilot.pause()
+            for key in single_keys:
+                await pilot.press(key)
+            await _settle(pilot)
+            assert app.is_running is True
+            assert app.screen is prepare
+
+        # SettingsScreen: focus on #settings-apply
+        prepare.action_settings()
+        await _settle(pilot)
+        settings = app.screen
+        assert isinstance(settings, SettingsScreen)
+        settings.query_one("#settings-apply").focus()
+        await pilot.pause()
+        for key in single_keys:
+            await pilot.press(key)
+        await _settle(pilot)
+        assert app.is_running is True
+        assert app.screen is settings
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert app.screen is prepare
+
+        # ConfirmModal: focus on #confirm-print
+        prepare.query_one("#source-input", Input).value = str(stl)
+        prepare.query_one("#source-input", Input).focus()
+        await pilot.press("enter")
+        await _settle(pilot)
+        prepare.open_confirm()
+        await _settle(pilot)
+        modal = app.screen
+        assert isinstance(modal, ConfirmModal)
+        modal.query_one("#confirm-print").focus()
+        await pilot.pause()
+        for key in single_keys:
+            await pilot.press(key)
+        await _settle(pilot)
+        assert app.is_running is True
+        assert app.screen is modal
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert app.screen is prepare
+
+
 async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_path):
-    """n/m/r/q on PrepareScreen, SettingsScreen, and OrientScreen do not push screens or quit."""
+    """Navigation and bare quit keys on PrepareScreen, SettingsScreen, and OrientScreen do not push screens or quit."""
     from pathlib import Path
 
     from bambu_cli.tui.screens.orient import OrientScreen
@@ -1130,7 +1231,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         assert isinstance(prepare, PrepareScreen)
@@ -1138,7 +1239,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
         # PrepareScreen with focus on a non-input widget.
         prepare.query_one("#prepare-button").focus()
         stack_len = len(app.screen_stack)
-        for key in ("n", "m", "r", "q"):
+        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True, f"{key!r} quit from PrepareScreen"
@@ -1152,7 +1253,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
         assert isinstance(settings, SettingsScreen)
         settings.query_one("#settings-apply").focus()
         stack_len = len(app.screen_stack)
-        for key in ("n", "m", "r", "q"):
+        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True, f"{key!r} quit from SettingsScreen"
@@ -1173,7 +1274,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
         orient = app.screen
         assert isinstance(orient, OrientScreen)
         stack_len = len(app.screen_stack)
-        for key in ("n", "m", "r", "q"):
+        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True, f"{key!r} quit from OrientScreen"
@@ -1185,17 +1286,17 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
 
 
 async def test_help_screen_ignores_n_and_m_and_blocks_programmatic_pushes(tmp_path):
-    """Pressing n/m/r or calling navigation actions over HelpScreen pushes nothing."""
+    """Pressing navigation keys or calling navigation actions over HelpScreen pushes nothing."""
     _install_ready_settings(tmp_path)
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         stack_len = len(app.screen_stack)
 
-        for key in ("n", "m", "r"):
+        for key in ("n", "m", "r", "ctrl+n", "ctrl+m", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True
@@ -1222,7 +1323,7 @@ async def test_monitor_suspends_polling_under_help_and_resumes_cleanly(tmp_path)
     app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=0.01))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -1232,7 +1333,7 @@ async def test_monitor_suspends_polling_under_help_and_resumes_cleanly(tmp_path)
         assert first_stop is not None
 
         # Push HelpScreen over MonitorScreen: polling must stop promptly.
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await pilot.pause()
         assert isinstance(app.screen, HelpScreen)
         await pilot.app.workers.wait_for_complete()
@@ -1270,7 +1371,7 @@ async def test_monitor_does_not_restart_polling_after_help_when_finished(tmp_pat
     app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=0.01))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -1279,7 +1380,7 @@ async def test_monitor_does_not_restart_polling_after_help_when_finished(tmp_pat
         await pilot.app.workers.wait_for_complete()
         settled = provider.calls
 
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         await pilot.press("escape")
@@ -1292,18 +1393,17 @@ async def test_monitor_does_not_restart_polling_after_help_when_finished(tmp_pat
 
 
 async def test_help_screen_fits_80x24_and_scopes_q_accurately(tmp_path):
-    """Help overlay fits 80x24 without scrolling and documents q outside Anywhere."""
+    """Help overlay fits 80x24 without scrolling and documents modifier/function keys accurately."""
     _install_ready_settings(tmp_path)
     sections = {name: [key for key, _desc in rows] for name, rows in HELP_ROWS}
     assert "q" not in sections["Anywhere"]
-    assert {"?", "f1", "ctrl+q"} <= set(sections["Anywhere"])
-    assert {"r", "n", "m", "q"} <= set(sections["Dashboard"])
+    assert {"f1", "ctrl+q"} <= set(sections["Anywhere"])
+    assert {"ctrl+r", "ctrl+n", "ctrl+m"} <= set(sections["Dashboard"])
 
     app = PlateApp(_args(), _deps())
     async with app.run_test(size=_SMALL) as pilot:
         await _settle(pilot)
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         assert app.screen.query_one("#help-body").max_scroll_y == 0
-

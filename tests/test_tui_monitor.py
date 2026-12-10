@@ -213,7 +213,7 @@ async def test_monitor_progresses_and_stops_on_terminal_state(tmp_path):
     app = PlateApp(_args(), _deps(provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await pilot.pause()
         screen = app.screen
         assert isinstance(screen, MonitorScreen)
@@ -239,7 +239,7 @@ async def test_escape_detaches_without_stopping_anything(tmp_path):
     app = PlateApp(_args(), _deps(provider, steps=GoSteps(job=stop)))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -260,7 +260,7 @@ async def test_monitor_survives_an_unreadable_status(tmp_path):
     app = PlateApp(_args(), _deps(provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await pilot.pause()
         screen = app.screen
         # It kept polling past the unreadable status instead of calling the job
@@ -274,9 +274,9 @@ async def test_m_does_not_stack_monitor_screens(tmp_path):
     app = PlateApp(_args(), _deps(provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await _settle(pilot)
         assert sum(isinstance(s, MonitorScreen) for s in app.screen_stack) == 1
 
@@ -301,7 +301,7 @@ async def test_full_sim_end_to_end_dashboard_to_finish(tmp_path):
         await _settle(pilot)
         assert isinstance(app.screen, DashboardScreen)
 
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         assert isinstance(prepare, PrepareScreen)
@@ -422,7 +422,7 @@ async def test_post_print_monitor_stays_active_through_stale_idle_until_final_fi
     )
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         assert isinstance(prepare, PrepareScreen)
@@ -465,7 +465,7 @@ async def test_post_print_monitor_grace_expiry_shows_non_misleading_hint(tmp_pat
         hint = _text(screen.query_one("#monitor-hint", Static))
         assert "this job is over" not in hint
         assert "No active job reported yet" in hint
-        assert "press r to check again" in hint
+        assert "press ctrl+r to check again" in hint
 
         settled = provider.calls
         await _pump(pilot)
@@ -491,32 +491,32 @@ async def test_monitor_refresh_wakes_active_wait_and_restarts_after_stop(tmp_pat
     app = PlateApp(_args(), _deps(provider, poll_interval=30.0))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await _wait_until(lambda: provider.calls == 1, pilot)
         screen = app.screen
         assert isinstance(screen, MonitorScreen)
         assert screen.finished is False
 
         # Wake active wait immediately -> poll #2 (RUNNING 55%).
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _wait_until(lambda: provider.calls == 2, pilot)
         assert "55%" in tree_text(screen.query_one("#job-progress", JobHero))
 
         # Wake active wait again -> poll #3 (FINISH 100%), polling stops.
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _wait_until(lambda: screen.finished, pilot)
         await pilot.app.workers.wait_for_complete()
         assert provider.calls == 3
         assert screen.watch_phase == "finished"
 
-        # Now press r AFTER polling stopped: restarts polling and picks up new snapshots.
+        # Now press ctrl+r AFTER polling stopped: restarts polling and picks up new snapshots.
         snapshots.extend([_snap("RUNNING", 20), _snap("FINISH", 100)])
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _wait_until(lambda: provider.calls == 4, pilot)
         assert screen.finished is False
         assert "20%" in tree_text(screen.query_one("#job-progress", JobHero))
 
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _wait_until(lambda: screen.finished, pilot)
         assert provider.calls == 5
 
@@ -548,7 +548,7 @@ async def test_monitor_refresh_after_startup_timeout_picks_up_active_job(tmp_pat
         assert provider.calls == 2
 
         snapshots.extend([_snap("RUNNING", 30), _snap("FINISH", 100)])
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _settle(pilot)
         assert screen.watch_phase == "finished"
         assert screen.finished is True
@@ -570,16 +570,16 @@ async def test_monitor_displays_wifi_signal_and_updated_timestamp(tmp_path):
     app = PlateApp(_args(), _deps(provider, poll_interval=30.0))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await _wait_until(lambda: provider.calls == 1, pilot)
         screen = app.screen
         assert isinstance(screen, MonitorScreen)
         screen.clock = lambda: datetime(2026, 11, 6, 14, 32, 5)
 
         hero = screen.query_one("#job-progress", JobHero)
-        assert str(hero.border_subtitle) == "press r to retry"
+        assert str(hero.border_subtitle) == "press ctrl+r to retry"
 
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await _wait_until(lambda: screen.finished, pilot)
         assert "Wi-Fi -48 dBm" in tree_text(screen.query_one("#topbar", TopBar))
         assert str(hero.border_subtitle) == "updated 14:32:05"

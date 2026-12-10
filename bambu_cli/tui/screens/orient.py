@@ -22,9 +22,9 @@ from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Footer, Static
+from textual.widgets import Button, Footer, Static
 
 from bambu_cli.mesh import OrientPlan, OrientRequest, plan_orientation
 from bambu_cli.mesh.render import RGB
@@ -35,12 +35,17 @@ from bambu_cli.tui.orient_model import (
     VIEW_NAMES,
     PoseEditor,
 )
-from bambu_cli.tui.widgets.model_view import ModelView, draw_model
+from bambu_cli.tui.widgets.model_view import InteractiveModelView, ModelView, draw_model
 from bambu_cli.tui.widgets.summary import summary_grid
 from bambu_cli.tui.widgets.topbar import TopBar
 
 # Each line fits the 38-cell side panel; Enter and Esc are in the footer.
-KEYS_HELP = "f F face · x y z turn 90°\nX Y Z turn back · [ ] spin 15°\na auto · 0 as exported · v view"
+KEYS_HELP = (
+    "When model view is focused:\n"
+    "f F face · x y z turn 90°\n"
+    "X Y Z turn back · [ ] spin 15°\n"
+    "a auto · 0 as exported · v view"
+)
 
 
 class OrientScreen(Screen[Any]):
@@ -49,20 +54,7 @@ class OrientScreen(Screen[Any]):
     BINDINGS = [
         Binding("enter", "use", "Use this pose"),
         Binding("escape", "cancel", "Cancel"),
-        Binding("f", "face(1)", "Next face"),
-        Binding("F", "face(-1)", "Prev face", show=False),
-        Binding("x", "turn('x', 1)", "Turn x", show=False),
-        Binding("X", "turn('x', -1)", show=False),
-        Binding("y", "turn('y', 1)", "Turn y", show=False),
-        Binding("Y", "turn('y', -1)", show=False),
-        Binding("z", "turn('z', 1)", "Turn z", show=False),
-        Binding("Z", "turn('z', -1)", show=False),
-        Binding("left_square_bracket", "spin(-1)", "Spin", show=False),
-        Binding("right_square_bracket", "spin(1)", show=False),
-        Binding("a", "auto", "Auto"),
-        Binding("0", "reset", "As exported", show=False),
-        Binding("v", "view", "View", show=False),
-        Binding("f1", "app.help", "Help", show=False),
+        Binding("f1", "app.help", "Help"),
     ]
 
     def __init__(self, deps: Any, model_path: str, request: OrientRequest | None = None) -> None:
@@ -77,10 +69,28 @@ class OrientScreen(Screen[Any]):
     def compose(self) -> ComposeResult:
         yield TopBar("Orientation", id="topbar")
         with Horizontal(id="orient-body"):
-            yield ModelView("Loading the model…", id="orient-view")
+            yield InteractiveModelView("Loading the model…", id="orient-view")
             with VerticalScroll(id="orient-side"):
                 yield Static("", id="orient-facts")
                 yield Static("", id="orient-faces", markup=False)
+                with Vertical(id="orient-controls"):
+                    with Horizontal(classes="orient-btn-row"):
+                        yield Button("Next face", id="orient-next-face", compact=True)
+                        yield Button("Prev face", id="orient-prev-face", compact=True)
+                    with Horizontal(classes="orient-btn-row"):
+                        yield Button("Turn X", id="orient-turn-x", compact=True)
+                        yield Button("Turn Y", id="orient-turn-y", compact=True)
+                        yield Button("Turn Z", id="orient-turn-z", compact=True)
+                    with Horizontal(classes="orient-btn-row"):
+                        yield Button("Spin -15°", id="orient-spin-left", compact=True)
+                        yield Button("Spin +15°", id="orient-spin-right", compact=True)
+                    with Horizontal(classes="orient-btn-row"):
+                        yield Button("Auto", id="orient-auto", compact=True)
+                        yield Button("Reset", id="orient-reset", compact=True)
+                        yield Button("View", id="orient-view-btn", compact=True)
+                    with Horizontal(classes="orient-btn-row"):
+                        yield Button("Use pose", id="orient-use", variant="primary", compact=True)
+                        yield Button("Cancel", id="orient-cancel", compact=True)
                 yield Static(KEYS_HELP, id="orient-keys", markup=False)
         yield Footer()
 
@@ -145,6 +155,33 @@ class OrientScreen(Screen[Any]):
 
     def action_cancel(self) -> None:
         self.dismiss(CANCELLED)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        button_id = event.button.id
+        if button_id == "orient-next-face":
+            self.action_face(1)
+        elif button_id == "orient-prev-face":
+            self.action_face(-1)
+        elif button_id == "orient-turn-x":
+            self.action_turn("x", 1)
+        elif button_id == "orient-turn-y":
+            self.action_turn("y", 1)
+        elif button_id == "orient-turn-z":
+            self.action_turn("z", 1)
+        elif button_id == "orient-spin-left":
+            self.action_spin(-1)
+        elif button_id == "orient-spin-right":
+            self.action_spin(1)
+        elif button_id == "orient-auto":
+            self.action_auto()
+        elif button_id == "orient-reset":
+            self.action_reset()
+        elif button_id == "orient-view-btn":
+            self.action_view()
+        elif button_id == "orient-use":
+            self.action_use()
+        elif button_id == "orient-cancel":
+            self.action_cancel()
 
     def on_resize(self, event: events.Resize) -> None:
         if self.editor is not None:

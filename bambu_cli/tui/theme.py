@@ -27,6 +27,12 @@ PLATE_DARK = Theme(
     warning="#FBBF24",
     error="#F87171",
     dark=True,
+    variables={
+        "footer-key-foreground": "#F59E0B",
+        "field-prompt-fg": "#9E9FA2",
+        "field-focus-prompt-fg": "#C5D7D5",
+        "field-invalid-focus-prompt-fg": "#E8E1E1",
+    },
 )
 
 PLATE_LIGHT = Theme(
@@ -42,6 +48,12 @@ PLATE_LIGHT = Theme(
     warning="#854D0E",
     error="#B91C1C",
     dark=False,
+    variables={
+        "footer-key-foreground": "#92400E",
+        "field-prompt-fg": "#626364",
+        "field-focus-prompt-fg": "#262F2F",
+        "field-invalid-focus-prompt-fg": "#221C1D",
+    },
 )
 
 THEMES = (PLATE_DARK, PLATE_LIGHT)
