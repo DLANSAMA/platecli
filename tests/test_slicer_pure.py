@@ -270,6 +270,108 @@ def test_create_temp_profiles_applies_set_override(tmp_path):
         _os.unlink(tmp_fil.name)
 
 
+@pytest.mark.parametrize(
+    "settings_json",
+    [None, "{}", '{"process": {}, "filament": {}}'],
+)
+def test_create_temp_profiles_skips_known_setting_keys_when_overrides_empty(tmp_path, settings_json):
+    import os as _os
+
+    process = tmp_path / "process" / "p.json"
+    filament = tmp_path / "filament" / "f.json"
+    process.parent.mkdir()
+    filament.parent.mkdir()
+    process.write_text(json.dumps({"wall_loops": "2", "name": "p"}), encoding="utf-8")
+    filament.write_text(json.dumps({"nozzle_temperature": ["220"], "name": "f"}), encoding="utf-8")
+    args = Namespace(
+        infill=15,
+        pattern="3dhoneycomb",
+        supports=False,
+        nozzle_temp=None,
+        bed_temp=None,
+        set_process=None,
+        set_filament=None,
+        settings_json=settings_json,
+    )
+    with patch("bambu_cli.slicer.profiles._known_setting_keys") as mock_known:
+        tmp_proc, tmp_fil = S._create_temp_profiles(str(process), str(filament), args)
+    try:
+        mock_known.assert_not_called()
+    finally:
+        _os.unlink(tmp_proc.name)
+        _os.unlink(tmp_fil.name)
+
+
+@pytest.mark.parametrize(
+    ("set_process", "set_filament", "expected_kind"),
+    [
+        (["wall_loops=4"], None, "process"),
+        (None, ["filament_flow_ratio=0.98"], "filament"),
+    ],
+)
+def test_create_temp_profiles_scans_only_overridden_section(tmp_path, set_process, set_filament, expected_kind):
+    import os as _os
+
+    process = tmp_path / "process" / "p.json"
+    filament = tmp_path / "filament" / "f.json"
+    process.parent.mkdir()
+    filament.parent.mkdir()
+    process.write_text(json.dumps({"wall_loops": "2", "name": "p"}), encoding="utf-8")
+    filament.write_text(json.dumps({"filament_flow_ratio": "0.95", "name": "f"}), encoding="utf-8")
+    args = Namespace(
+        infill=15,
+        pattern="3dhoneycomb",
+        supports=False,
+        nozzle_temp=None,
+        bed_temp=None,
+        set_process=set_process,
+        set_filament=set_filament,
+        settings_json=None,
+    )
+    with patch("bambu_cli.slicer.profiles._known_setting_keys", return_value={}) as mock_known:
+        tmp_proc, tmp_fil = S._create_temp_profiles(str(process), str(filament), args)
+    try:
+        assert mock_known.call_count == 1
+        assert mock_known.call_args[0][1] == expected_kind
+    finally:
+        _os.unlink(tmp_proc.name)
+        _os.unlink(tmp_fil.name)
+
+
+def test_create_temp_profiles_warns_on_unknown_override_key(tmp_path):
+    import os as _os
+
+    from bambu_cli.slicer import options as slicer_options
+
+    process = tmp_path / "process" / "p.json"
+    filament = tmp_path / "filament" / "f.json"
+    process.parent.mkdir()
+    filament.parent.mkdir()
+    process.write_text(json.dumps({"wall_loops": "2", "name": "p"}), encoding="utf-8")
+    filament.write_text(json.dumps({"nozzle_temperature": ["220"], "name": "f"}), encoding="utf-8")
+    args = Namespace(
+        infill=15,
+        pattern="3dhoneycomb",
+        supports=False,
+        nozzle_temp=None,
+        bed_temp=None,
+        set_process=["wall_loopz=4"],
+        set_filament=None,
+        settings_json=None,
+    )
+    slicer_options._known_setting_keys.cache_clear()
+    with patch("bambu_cli.slicer.options.logger") as mock_logger:
+        tmp_proc, tmp_fil = S._create_temp_profiles(str(process), str(filament), args)
+    try:
+        mock_logger.warning.assert_called_once()
+        msg = mock_logger.warning.call_args[0][0]
+        assert "wall_loopz" in msg and "wall_loops" in msg
+    finally:
+        slicer_options._known_setting_keys.cache_clear()
+        _os.unlink(tmp_proc.name)
+        _os.unlink(tmp_fil.name)
+
+
 # --- Safety: overrides cannot bypass temperature bounds ----------------------
 
 
@@ -633,4 +735,70 @@ def test_finalize_slice_slicer_error_with_lines(tmp_path):
     assert exc_info.value.exit_code == 5
     assert "Slicing failed (RC=1)" in str(exc_info.value)
     assert exc_info.value.logged is True
+    assert exc_info.value.extra["slicer_output"] == [
+        "Could not slice geometry",
+        "Nothing to be sliced",
+        "error: fatal",
+    ]
+
+
+def test_finalize_slice_unmatched_error_emits_bounded_sanitized_tail(tmp_path, caplog):
+    import logging
+    import os
+    import subprocess
+    from bambu_cli.errors import SliceError
+
+    home = os.path.expanduser("~")
+    cred_url = "https://" + "alice" + ":" + "secret" + "@" + "example.invalid/a.stl"
+    lines = [
+        "Failed to create GLFW window",
+        "GLEW init failed",
+        "init opengl failed",
+        "skip thumbnail generation",
+        *(f"diagnostic line {i}" for i in range(1, 13)),
+        f"cannot open {home}/secret/model.stl from {cred_url} \x1b[31mred\x1b[0m",
+    ]
+    proc = subprocess.CompletedProcess(["orca"], 2, stdout="\n".join(lines), stderr="")
+    with caplog.at_level(logging.ERROR, logger="bambu"):
+        with pytest.raises(SliceError) as exc_info:
+            S._finalize_slice(proc, str(tmp_path / "out.3mf"), Namespace(file="m.stl"), "m.stl", False)
+
+    payload = exc_info.value.to_error_payload("slice")
+    out_lines = payload["slicer_output"]
+    assert len(out_lines) == 10
+    assert out_lines[0] == "diagnostic line 4"
+    assert "GLFW" not in "\n".join(out_lines)
+    assert "GLEW" not in "\n".join(out_lines)
+    assert "secret@" not in out_lines[-1]
+    assert "\x1b" not in out_lines[-1]
+    if home and len(home) > 1:
+        assert home not in out_lines[-1]
+        assert "~/secret/model.stl" in out_lines[-1]
+    err_messages = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("diagnostic line 12" in m for m in err_messages), err_messages
+
+
+def test_sanitize_slicer_line_compacts_windows_home_variants(monkeypatch):
+    import os
+    from bambu_cli.slicer.output import _sanitize_slicer_line
+
+    win_home = r"C:\Users\user"
+    monkeypatch.setattr(os.path, "expanduser", lambda p: win_home if p == "~" else p)
+    monkeypatch.setattr(os, "sep", "\\")
+
+    assert _sanitize_slicer_line(rf"cannot open {win_home}\secret\model.stl") == r"cannot open ~/secret\model.stl"
+    assert _sanitize_slicer_line(f"cannot open {win_home}/secret/model.stl") == "cannot open ~/secret/model.stl"
+    assert _sanitize_slicer_line("cannot open C:/Users/user/secret/model.stl") == "cannot open ~/secret/model.stl"
+    assert _sanitize_slicer_line(win_home) == "~"
+
+
+def test_quality_map_includes_fine_and_normalizes():
+    from bambu_cli.slicer.profiles import normalize_quality, quality_map_for
+
+    qmap = quality_map_for("P1P")
+    assert qmap["fine"] == "0.12mm Fine @BBL P1P"
+    assert qmap["high"] == qmap["fine"]
+    assert normalize_quality("  Fine ") == "fine"
+    assert normalize_quality("HIGH") == "high"
+
 

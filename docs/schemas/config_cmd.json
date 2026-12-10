@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://platecli.local/schemas/config_cmd.json",
-  "title": "platecli config show/validate envelope",
+  "title": "platecli config show/validate/list/use/remove envelope",
   "type": "object",
   "required": [
     "status",
@@ -19,7 +19,10 @@
     "action": {
       "enum": [
         "show",
-        "validate"
+        "validate",
+        "list",
+        "use",
+        "remove"
       ],
       "type": "string"
     },
@@ -47,6 +50,53 @@
     },
     "checks": {
       "items": {},
+      "type": "array"
+    },
+    "printer": {
+      "type": "string"
+    },
+    "default_printer": {
+      "type": "string"
+    },
+    "printers": {
+      "items": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "printer_ip": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "nozzle": {
+            "type": "string"
+          },
+          "access_code_storage": {
+            "enum": [
+              "file",
+              "inline",
+              "none"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "type": "array"
+    },
+    "removed": {
+      "type": "string"
+    },
+    "remaining_printers": {
+      "items": {
+        "type": "string"
+      },
       "type": "array"
     }
   },

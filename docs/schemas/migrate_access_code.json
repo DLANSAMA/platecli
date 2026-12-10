@@ -29,6 +29,9 @@
     },
     "reason": {
       "type": "string"
+    },
+    "printer": {
+      "type": "string"
     }
   },
   "additionalProperties": true

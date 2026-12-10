@@ -10,6 +10,8 @@ path.
 Rank 10: stdlib, ``constants``, and ``ziputil`` only.
 """
 
+from __future__ import annotations
+
 import io
 import re
 import zipfile
@@ -34,6 +36,7 @@ __all__ = [
     "MAX_GCODE_ARCHIVE_BYTES",
     "MAX_GCODE_MEMBER_BYTES",
     "MAX_LINE_BYTES",
+    "archive_heater_problem",
     "file_heater_problem",
     "heater_problem",
     "peak_heater_targets",
@@ -55,9 +58,9 @@ _HEATERS = {
     141: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
     191: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
 }
-# A file line whose command is a heater command (after an optional line number).
-# Firmware runs the first word of a line, so only those lines can set a heater.
-_HEATER_LINE = re.compile(rb"[ \t]*(?:[Nn][0-9]+[ \t]*)?[Mm][ \t]*0*1(?:04|09|40|41|90|91)(?![0-9])")
+# Any heater M-code before a ';' comment (including signed M+104, leading comments,
+# spaced line numbers, or preceding words like T0 / G28).
+_HEATER_CODE = re.compile(rb"[Mm][ \t]*\+?0*1(?:04|09|40|41|90|91)(?![0-9])")
 # The number a comment word starts with ("S999", "S999x"); signs and exponents do not count.
 _LEADING_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
 
@@ -127,7 +130,6 @@ def heater_problem(gcode):
 
 # Firmware ends a line at LF, CR or CRLF. Files are read in bounded chunks so a
 # member with no line breaks cannot pull gigabytes into memory.
-_EOL = re.compile(rb"\r\n|\r|\n")
 _CHUNK = 1 << 20
 MAX_LINE_BYTES = 1 << 20
 _READ_ERRORS = ZIP_READ_ERRORS
@@ -137,10 +139,44 @@ class _LineTooLong(ValueError):
     pass
 
 
-def _lines(fh, *, max_bytes=None, member=""):
-    """Every line of the binary stream ``fh``; a line over MAX_LINE_BYTES raises _LineTooLong."""
+def _scan_lines(data, line_base):
+    """Yield ``(line_number, code)`` for heater lines in LF-normalized ``data``; return new line_base."""
+    if b"M" not in data and b"m" not in data:
+        return line_base + data.count(b"\n")
+    line = line_base + 1
+    prev = 0
+    pos = 0
+    length = len(data)
+    while pos < length:
+        match = _HEATER_CODE.search(data, pos)
+        if match is None:
+            break
+        start = match.start()
+        line_start = data.rfind(b"\n", 0, start) + 1
+        line_end = data.find(b"\n", match.end())
+        if line_end == -1:
+            line_end = length
+        pos = line_end + 1
+        if data.find(b";", line_start, start) != -1:
+            continue
+        line += data.count(b"\n", prev, line_start)
+        prev = line_start
+        semi = data.find(b";", match.end(), line_end)
+        code_bytes = data[line_start : semi if semi != -1 else line_end]
+        if line == 1 and code_bytes.startswith(b"\xef\xbb\xbf"):
+            code_bytes = code_bytes[3:]
+        yield line, code_bytes.decode("utf-8", errors="replace").strip()
+    return (line - 1) + data.count(b"\n", prev)
+
+
+def _heater_codes(fh, *, max_bytes=None, member=""):
+    """``(line number, code)`` for every line containing a heater M-code before ``;``.
+
+    Comments in a sliced file are prose ("; set nozzle temperature"), not
+    parameters; only the code before ";" reaches the firmware.
+    """
     pending = b""
-    count = 0
+    line_base = 0
     total = 0
     while True:
         chunk = fh.read(_CHUNK)
@@ -157,25 +193,26 @@ def _lines(fh, *, max_bytes=None, member=""):
         data = pending + chunk
         # Hold back a trailing CR: the LF that would make it CRLF may start the next chunk.
         held = b"\r" if data.endswith(b"\r") else b""
-        parts = _EOL.split(data[:-1] if held else data)
-        pending = parts.pop() + held
-        count += len(parts)
-        yield from parts
+        body = data[:-1] if held else data
+        if b"\r" in body:
+            body = body.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        last_nl = body.rfind(b"\n")
+        if last_nl != -1:
+            if last_nl == len(body) - 1:
+                complete = body
+                pending = held
+            else:
+                complete = body[: last_nl + 1]
+                pending = body[last_nl + 1 :] + held
+            line_base = yield from _scan_lines(complete, line_base)
+        else:
+            pending = body + held
         if len(pending) > MAX_LINE_BYTES:
-            raise _LineTooLong(count + 1)
+            raise _LineTooLong(line_base + 1)
     if pending:
-        yield from _EOL.split(pending)
-
-
-def _heater_codes(fh, *, max_bytes=None, member=""):
-    """``(line number, code)`` for every heater-command line: the part before ``;``.
-
-    Comments in a sliced file are prose ("; set nozzle temperature"), not
-    parameters; only the code before ";" reaches the firmware.
-    """
-    for number, raw in enumerate(_lines(fh, max_bytes=max_bytes, member=member), 1):
-        if _HEATER_LINE.match(raw):
-            yield number, raw.split(b";", 1)[0].decode("utf-8", errors="replace").strip()
+        if b"\r" in pending:
+            pending = pending.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        yield from _scan_lines(pending, line_base)
 
 
 def _lines_problem(fh, member, *, max_bytes=None):
@@ -197,24 +234,29 @@ def _gcode_members(archive):
     return [info for info in archive.infolist() if info.filename.lower().endswith(".gcode")]
 
 
+def archive_heater_problem(archive: zipfile.ZipFile) -> str | None:
+    """Why any ``.gcode`` entry in an already-open 3MF ``ZipFile`` breaks the limits, or None."""
+    budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
+    for info in _gcode_members(archive):
+        try:
+            with open_bounded_member(archive, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
+                problem = _lines_problem(fh, info.filename)
+        except ZipSizeLimitError as exc:
+            return str(exc)
+        except _READ_ERRORS as exc:
+            return f"could not read {info.filename} to check its temperatures ({type(exc).__name__})"
+        if problem:
+            return problem
+    return None
+
+
 def _archive_problem(source):
     try:
         archive = zipfile.ZipFile(source)
     except _READ_ERRORS as exc:
         return f"could not open it as a 3MF to check its temperatures ({type(exc).__name__})"
-    budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
     with archive:
-        for info in _gcode_members(archive):
-            try:
-                with open_bounded_member(archive, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
-                    problem = _lines_problem(fh, info.filename)
-            except ZipSizeLimitError as exc:
-                return str(exc)
-            except _READ_ERRORS as exc:
-                return f"could not read {info.filename} to check its temperatures ({type(exc).__name__})"
-            if problem:
-                return problem
-    return None
+        return archive_heater_problem(archive)
 
 
 def file_heater_problem(path):

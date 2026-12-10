@@ -58,6 +58,13 @@ from bambu_cli.interactive.core import (
 )
 from bambu_cli.mesh.render import RGB
 from bambu_cli.paths import expand_path
+from bambu_cli.tui.form_focus import (
+    FormScroll,
+    apply_form_errors,
+    clear_field_error,
+    focus_initial_control,
+    restore_focus_to_enabled,
+)
 from bambu_cli.tui.orient_model import DEFAULT_REQUEST, pose_line
 from bambu_cli.tui.services import PrepareResult, carry_fetched_model, needs_fetch
 from bambu_cli.tui.widgets.model_view import ModelView, draw_views
@@ -78,6 +85,7 @@ _RESULTS_PLACEHOLDER = (
 TWO_COLUMN_MIN_WIDTH = 100
 _PRESLICED_SETTINGS_CAVEAT = "Settings unavailable — pre-sliced file, material and slice settings are not applied."
 _PRESLICED_ORIENT_CAVEAT = "Pre-sliced file: its orientation is fixed in the G-code."
+_TRACKED_ERROR_IDS: tuple[str, ...] = ("source-input",)
 _SLICER_MISSING_NOTICE = (
     "OrcaSlicer not found — pre-sliced .gcode and .gcode.3mf files still print; "
     "slicing unsliced models requires OrcaSlicer."
@@ -173,11 +181,11 @@ class PrepareScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield TopBar("New print", id="topbar")
-        with VerticalScroll(id="prepare-body"), Horizontal(id="prepare-columns"):
+        with FormScroll(id="prepare-body"), Horizontal(id="prepare-columns"):
             # Left: everything the user fills in. Right: everything the run
             # produces — so the estimate and "Start print…" land beside the form
             # instead of a screen below it.
-            with VerticalScroll(id="prepare-inputs"):
+            with FormScroll(id="prepare-inputs"):
                 yield Static("", id="slicer-notice", markup=False)
                 # Label beside the control (the settings-screen idiom): a stacked
                 # label over a bordered Input costs four rows for one field.
@@ -229,7 +237,7 @@ class PrepareScreen(Screen):
                 # where it read as part of the preview.
                 yield Static("", id="settings-summary", markup=False)
                 yield Static("", id="orient-summary", markup=False)
-            with VerticalScroll(id="prepare-output"):
+            with FormScroll(id="prepare-output"):
                 yield Static(_RESULTS_PLACEHOLDER, id="prepare-status", markup=False)
                 # The pose that was sliced, drawn before anything can be confirmed.
                 yield ModelView("", id="pose-view")
@@ -268,7 +276,7 @@ class PrepareScreen(Screen):
             notice = self.query_one("#slicer-notice", Static)
             notice.update(_SLICER_MISSING_NOTICE)
             notice.set_class(True, "shown")
-        self.query_one("#source-input", Input).focus()
+        focus_initial_control(self, "#source-input")
         # The AMS read blocks on MQTT; do it off the UI thread and apply the
         # pre-selection when (and only when) it comes back with a known material.
         self.run_worker(
@@ -310,12 +318,18 @@ class PrepareScreen(Screen):
             self._discard_workdir()
         else:
             self.result = None
-        self.query_one("#print-button", Button).disabled = True
+        print_button = self.query_one("#print-button", Button)
+        had_focus = self.focused is print_button
+        print_button.disabled = True
         self.query_one("#preview", Static).update("")
         self._clear_pose()
         if unlock_slice_controls:
             self._unlock_slice_controls()
-        self.query_one("#prepare-status", Static).update(message)
+        status = self.query_one("#prepare-status", Static)
+        status.update(message)
+        self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
+        if had_focus:
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
 
     # --- AMS detection ------------------------------------------------------
 
@@ -399,6 +413,7 @@ class PrepareScreen(Screen):
         self.app.pop_screen()
 
     def on_input_changed(self, event: Input.Changed) -> None:
+        clear_field_error(event.input)
         if event.input.id == "source-input":
             self.query_one("#source-error", Static).update("")
             if (
@@ -491,8 +506,14 @@ class PrepareScreen(Screen):
             return
         source, error = validate_source(self.query_one("#source-input", Input).value)
         if source is None:
-            self.query_one("#source-error", Static).update(error or "Invalid source.")
+            apply_form_errors(
+                self,
+                [("source-input", error or "Invalid source.")],
+                "#source-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
+        apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
         self._forget_other_pose(source)
         model_path = self._fetched_for(source)
         if model_path is None and not needs_fetch(source):
@@ -707,7 +728,10 @@ class PrepareScreen(Screen):
         self._unlock_slice_controls()
         self.query_one("#prepare-status", Static).update(outcome.message)
         if outcome.kind == PRINTED:
-            self.app.open_monitor()
+            self.app.open_monitor(expect_start=True)
+        else:
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+            self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
 
     # --- prepare ------------------------------------------------------------
 
@@ -718,9 +742,14 @@ class PrepareScreen(Screen):
         raw = self.query_one("#source-input", Input).value
         source, error = validate_source(raw)
         if source is None:
-            self.query_one("#source-error", Static).update(error or "Invalid source.")
+            apply_form_errors(
+                self,
+                [("source-input", error or "Invalid source.")],
+                "#source-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
-        self.query_one("#source-error", Static).update("")
+        apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
         self._forget_other_pose(source)
 
         # A model fetched for this source (to pose it, or by the last prepare)

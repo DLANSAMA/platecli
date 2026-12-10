@@ -59,10 +59,11 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
         ],
     ),
     (
-        # One section: their only key is the same, and three one-row sections
-        # pushed the overlay past an 80x24 terminal once orientation came in.
+        # One section: keeps the overlay inside an 80x24 terminal without
+        # scrolling (six sections push the taller column past 19 rows).
         "Settings, confirm, monitor",
         [
+            ("ctrl+r", "Refresh now (monitor)"),
             ("escape", "Back; nothing is sent"),
         ],
     ),

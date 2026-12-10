@@ -273,7 +273,11 @@ def _add_job_arguments(parser):
         default=DEFAULT_MAX_DOWNLOAD_MB,
         help=f"Maximum URL download and ZIP extraction size in MB (default: {DEFAULT_MAX_DOWNLOAD_MB})",
     )
-    parser.add_argument("--quality", default="standard", help="draft/standard/high (default: standard)")
+    parser.add_argument(
+        "--quality",
+        default="standard",
+        help="draft/standard/high/fine or numeric layer height like 0.12, 0.16, 0.20, 0.24, 0.28 (default: standard)",
+    )
     parser.add_argument("--filament", type=str, default="PLA Basic", help="Filament type (e.g. 'PLA Basic', 'PETG')")
     parser.add_argument("--infill", type=int, default=15, help="Infill density %% (default: 15)")
     parser.add_argument("--pattern", default="3dhoneycomb", help="Infill pattern (default: 3dhoneycomb)")
@@ -393,6 +397,12 @@ def get_global_parser():
     )
     global_parser.add_argument(
         "--upload-timeout", type=positive_seconds, default=argparse.SUPPRESS, help="Timeout in seconds for file uploads"
+    )
+    global_parser.add_argument(
+        "--printer",
+        metavar="NAME",
+        default=argparse.SUPPRESS,
+        help="Target printer profile name from config.json (falls back to PLATE_PRINTER env var); may appear before or after the subcommand",
     )
     global_parser.add_argument(
         "--allow-private-ips",
@@ -544,7 +554,11 @@ def build_parser():
 
     p_slice = sub.add_parser("slice", parents=[get_global_parser()], help="Slice a model file into .3mf")
     p_slice.add_argument("file", nargs="?", help="Path to .stl, .step, .stp, .obj, or .3mf file")
-    p_slice.add_argument("--quality", default="standard", help="draft/standard/high (default: standard)")
+    p_slice.add_argument(
+        "--quality",
+        default="standard",
+        help="draft/standard/high/fine or numeric layer height like 0.12, 0.16, 0.20, 0.24, 0.28 (default: standard)",
+    )
     p_slice.add_argument("--filament", type=str, default="PLA Basic", help="Filament type (e.g. 'PLA Basic', 'PETG')")
     p_slice.add_argument("--infill", type=int, default=15, help="Infill density %% (default: 15)")
     p_slice.add_argument("--pattern", default="3dhoneycomb", help="Infill pattern (default: 3dhoneycomb)")
@@ -659,12 +673,23 @@ def build_parser():
     p_preflight.add_argument("--strict", action="store_true", help="Treat warnings as failures")
 
     p_config = sub.add_parser(
-        "config", parents=[get_global_parser()], help="Show the effective config (redacted) or validate it locally"
+        "config",
+        parents=[get_global_parser()],
+        help="Show, validate, list, switch, or remove printer profiles in config.json",
     )
     p_config.add_argument(
         "action",
-        choices=["show", "validate"],
-        help="show: print config path and redacted contents; validate: run config checks",
+        choices=["show", "validate", "list", "use", "remove"],
+        help=(
+            "show: print config path and redacted contents; validate: run config checks; "
+            "list: list configured printer profiles; use: set default printer profile; "
+            "remove: remove a printer profile"
+        ),
+    )
+    p_config.add_argument(
+        "name",
+        nargs="?",
+        help="Printer profile name (required for 'use' and 'remove')",
     )
     p_config.add_argument("--strict", action="store_true", help="validate: treat warnings as failures")
 

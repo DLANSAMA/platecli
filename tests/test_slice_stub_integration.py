@@ -143,6 +143,14 @@ def test_success_emits_json_envelope(orca_env, capsys):
     assert payload["filename"] == "model_sliced.3mf"
     assert payload["bytes"] > 0
     assert payload["step_converted"] is False
+    assert payload["quality"] == "standard"
+    assert payload["layer_height"] == "0.20mm"
+    assert payload["process_profile"] == "0.20mm Standard @BBL P1P"
+    assert payload["filament_profile"] == "Bambu PLA Basic"
+    assert result.quality == "standard"
+    assert result.layer_height == "0.20mm"
+    assert result.process_profile == "0.20mm Standard @BBL P1P"
+    assert result.filament_profile == "Bambu PLA Basic"
 
 
 def test_progress_scenario_still_succeeds(orca_env):
@@ -158,20 +166,123 @@ def test_garbage_stdout_does_not_break_pump(orca_env):
     assert os.path.exists(result)
 
 
-# --- Unrecognized --quality warns loudly -------------------------------------
+# --- Strict --quality normalization and fail-fast validation -----------------
 
 
-def test_unrecognized_quality_warns(orca_env, caplog):
-    """A --quality value the map doesn't know (and not a 0.NN layer height) must
-    emit a loud warning before silently falling back to 0.20mm Standard."""
+def _add_fine_profile(profiles_dir: str) -> None:
+    proc_path = os.path.join(profiles_dir, "process", "0.12mm Fine @BBL P1P.json")
+    with open(proc_path, "w", encoding="utf-8") as fh:
+        json.dump(
+            {
+                "type": "process",
+                "name": "0.12mm Fine @BBL P1P",
+                "layer_height": "0.12",
+                "compatible_printers": ["Bambu Lab P1P 0.4 nozzle"],
+            },
+            fh,
+        )
+
+
+@pytest.mark.parametrize("quality_value", ["High", "  fine  ", "FINE"])
+def test_unrecognized_quality_warns(orca_env, caplog, capsys, quality_value):
+    """Case/whitespace variants of high/fine normalize cleanly to 0.12mm Fine with no fallback warning."""
     import logging
 
-    args = _slice_args(orca_env.model, orca_env.outdir, quality="High")
+    _add_fine_profile(orca_env.profiles)
+    args = _slice_args(orca_env.model, orca_env.outdir, quality=quality_value, json=True)
     with caplog.at_level(logging.WARNING, logger="bambu"):
         result = orca_env("success", args=args)
     assert os.path.exists(result)
     warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert any("Unrecognized --quality 'High'" in m for m in warned), warned
+    assert not warned, warned
+    payload = _last_json_object(capsys.readouterr().out)
+    assert payload["layer_height"] == "0.12mm"
+    assert payload["process_profile"] == "0.12mm Fine @BBL P1P"
+    assert payload["filament_profile"] == "Bambu PLA Basic"
+
+
+def test_invalid_quality_fails_fast_without_launching_orca(orca_env, monkeypatch):
+    """Truly invalid --quality names fail fast with EXIT_COMMAND_ERROR and suggestions."""
+    from bambu_cli.constants import EXIT_COMMAND_ERROR
+
+    launched = False
+
+    def _fail_if_called(*_a, **_k):
+        nonlocal launched
+        launched = True
+        raise AssertionError("OrcaSlicer must not launch on invalid --quality")
+
+    monkeypatch.setattr("bambu_cli.slicer.cmd._run_orcaslicer", _fail_if_called)
+
+    args = _slice_args(orca_env.model, orca_env.outdir, quality="ultra", json=True)
+    with pytest.raises(BambuError) as ei:
+        orca_env("success", args=args)
+
+    assert not launched
+    assert ei.value.exit_code == EXIT_COMMAND_ERROR
+    assert ei.value.failed_step == "validate"
+    payload = ei.value.to_error_payload("slice")
+    assert "draft" in payload["valid_qualities"]
+    assert "fine" in payload["valid_qualities"]
+    assert "Valid choices:" in payload["error"]
+
+    # Close-match typo includes suggestion in both error message and payload.
+    typo_args = _slice_args(orca_env.model, orca_env.outdir, quality="standrd", json=True)
+    with pytest.raises(BambuError) as typo_ei:
+        orca_env("success", args=typo_args)
+    typo_payload = typo_ei.value.to_error_payload("slice")
+    assert "standard" in typo_payload["suggestions"]
+    assert "Did you mean: standard?" in typo_payload["error"]
+
+
+def test_filament_miss_reports_close_matches(orca_env, caplog):
+    import logging
+    from bambu_cli.constants import EXIT_COMMAND_ERROR
+
+    args = _slice_args(orca_env.model, orca_env.outdir, filament="PLA Basik", json=True)
+    with caplog.at_level(logging.ERROR, logger="bambu"):
+        with pytest.raises(BambuError) as ei:
+            orca_env("success", args=args)
+
+    assert ei.value.exit_code == EXIT_COMMAND_ERROR
+    assert ei.value.failed_step == "validate"
+    payload = ei.value.to_error_payload("slice")
+    assert "Bambu PLA Basic" in payload["suggestions"]
+    assert "Bambu PLA Basic" in payload["error"]
+
+
+def test_ambiguous_filament_emits_warning(orca_env, caplog):
+    import logging
+
+    fil_dir = os.path.join(orca_env.profiles, "filament")
+    with open(os.path.join(fil_dir, "Bambu PLA Matte @base.json"), "w", encoding="utf-8") as fh:
+        json.dump({"type": "filament", "name": "Bambu PLA Matte @base", "filament_type": ["PLA"]}, fh)
+
+    args = _slice_args(orca_env.model, orca_env.outdir, filament="PLA")
+    with caplog.at_level(logging.WARNING, logger="bambu"):
+        result = orca_env("success", args=args)
+    assert os.path.exists(result)
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("matched 2 profiles" in m for m in warned), warned
+
+
+def test_empty_filament_dir_fails_with_config_error_and_no_pla_substitution(orca_env):
+    from bambu_cli.constants import EXIT_CONFIG_ERROR
+
+    fil_dir = os.path.join(orca_env.profiles, "filament")
+    for entry in os.listdir(fil_dir):
+        os.unlink(os.path.join(fil_dir, entry))
+
+    args = _slice_args(orca_env.model, orca_env.outdir, filament="PETG", json=True)
+    with pytest.raises(BambuError) as ei:
+        orca_env("success", args=args)
+
+    assert ei.value.exit_code == EXIT_CONFIG_ERROR
+    assert ei.value.failed_step == "profiles"
+    payload = ei.value.to_error_payload("slice")
+    assert "PETG" in payload["error"]
+    assert "filament" in payload["error"]
+    assert "Bambu PLA Basic @base.json" not in payload["error"]
 
 
 def test_known_quality_does_not_warn(orca_env, caplog):
@@ -181,7 +292,7 @@ def test_known_quality_does_not_warn(orca_env, caplog):
     with caplog.at_level(logging.WARNING, logger="bambu"):
         orca_env("success", args=args)
     warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
-    assert not any("Unrecognized --quality" in m for m in warned), warned
+    assert not any("Invalid --quality" in m for m in warned), warned
 
 
 # --- The benign non-zero (headless GL) branch --------------------------------

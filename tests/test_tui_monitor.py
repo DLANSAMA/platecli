@@ -27,22 +27,26 @@ from bambu_cli.tui.screens.confirm import ConfirmModal  # noqa: E402
 from bambu_cli.tui.screens.dashboard import DashboardScreen  # noqa: E402
 from bambu_cli.tui.screens.monitor import MonitorScreen  # noqa: E402
 from bambu_cli.tui.screens.prepare import PrepareScreen  # noqa: E402
-from bambu_cli.tui.services import MonitorService, StatusSnapshot  # noqa: E402
+from bambu_cli.tui.services import MonitorService, MonitorWatchState, StatusSnapshot  # noqa: E402
 from bambu_cli.tui.widgets.job_hero import JobHero  # noqa: E402
+from bambu_cli.tui.widgets.topbar import TopBar  # noqa: E402
 from tests.tui_text import tree_text, widget_text  # noqa: E402
 
-def _snap(state, percent, layer=0, total=100, remaining=0):
+def _snap(state, percent, layer=0, total=100, remaining=0, wifi_signal=None):
+    raw = {
+        "gcode_state": state,
+        "mc_percent": percent,
+        "layer_num": layer,
+        "total_layer_num": total,
+        "mc_remaining_time": remaining,
+        "nozzle_temper": 220,
+        "bed_temper": 60,
+    }
+    if wifi_signal is not None:
+        raw["wifi_signal"] = wifi_signal
     return StatusSnapshot(
         ok=True,
-        raw={
-            "gcode_state": state,
-            "mc_percent": percent,
-            "layer_num": layer,
-            "total_layer_num": total,
-            "mc_remaining_time": remaining,
-            "nozzle_temper": 220,
-            "bed_temper": 60,
-        },
+        raw=raw,
         ams={"units": []},
     )
 
@@ -196,10 +200,10 @@ def _deps(monitor_provider, **kwargs):
     The dashboard keeps its own provider so the monitor's poll count is not
     polluted by the dashboard's periodic refresh.
     """
+    kwargs.setdefault("poll_interval", 0.01)
     return TuiDeps(
         status_provider=ScriptedStatus([_snap("IDLE", 0)]),
         monitor_service=MonitorService(monitor_provider),
-        poll_interval=0.01,
         **kwargs,
     )
 
@@ -333,3 +337,249 @@ async def test_full_sim_end_to_end_dashboard_to_finish(tmp_path):
     assert job.calls[0].source.endswith(".gcode.3mf")
     # The temp workdir did not survive the run.
     assert not os.path.exists(os.path.dirname(job.calls[0].source))
+
+
+# --- MonitorWatchState unit tests -------------------------------------------
+
+
+def test_watch_state_manual_launch_stops_on_first_terminal():
+    watch = MonitorWatchState(expect_start=False)
+    assert watch.phase == "active"
+    assert watch.observe(StatusSnapshot(ok=False, error="timeout")) == "active"
+    assert watch.observe(_snap("RUNNING", 10)) == "active"
+    assert watch.stopped is False
+    assert watch.observe(_snap("IDLE", 0)) == "finished"
+    assert watch.stopped is True
+
+
+def test_watch_state_startup_grace_ignores_stale_states_until_active():
+    watch = MonitorWatchState(expect_start=True, startup_grace_polls=3)
+    assert watch.phase == "waiting_for_start"
+    assert watch.observe(_snap("IDLE", 0)) == "waiting_for_start"
+    # Unreadable polls do not consume startup grace or terminate.
+    assert watch.observe(StatusSnapshot(ok=False, error="hiccup")) == "waiting_for_start"
+    assert watch.observe(_snap("FINISH", 100)) == "waiting_for_start"
+    assert watch.observe(_snap("PREPARE", 0)) == "active"
+    assert watch.observe(_snap("RUNNING", 40)) == "active"
+    assert watch.observe(_snap("FINISH", 100)) == "finished"
+    assert watch.stopped is True
+
+
+def test_watch_state_startup_grace_expires_to_start_timed_out():
+    watch = MonitorWatchState(expect_start=True, startup_grace_polls=3)
+    assert watch.observe(_snap("IDLE", 0)) == "waiting_for_start"
+    assert watch.observe(_snap("IDLE", 0)) == "waiting_for_start"
+    assert watch.observe(_snap("FINISH", 100)) == "start_timed_out"
+    assert watch.stopped is True
+    # Subsequent polls while stopped stay stopped until reset.
+    assert watch.observe(_snap("RUNNING", 10)) == "start_timed_out"
+
+
+def test_watch_state_startup_grace_stops_immediately_on_failed_or_stop():
+    for state in ("FAILED", "STOP"):
+        watch = MonitorWatchState(expect_start=True, startup_grace_polls=5)
+        assert watch.observe(_snap(state, 0)) == "finished"
+        assert watch.stopped is True
+
+
+def test_watch_state_reset_for_refresh():
+    timed_out = MonitorWatchState(expect_start=True, startup_grace_polls=1)
+    assert timed_out.observe(_snap("IDLE", 0)) == "start_timed_out"
+    timed_out.reset_for_refresh()
+    assert timed_out.phase == "waiting_for_start"
+    assert timed_out.stale_polls == 0
+    assert timed_out.stopped is False
+
+    finished = MonitorWatchState(expect_start=False)
+    assert finished.observe(_snap("FINISH", 100)) == "finished"
+    finished.reset_for_refresh()
+    assert finished.phase == "active"
+    assert finished.stopped is False
+
+
+# --- startup grace, refresh, and telemetry pilot tests ----------------------
+
+
+async def test_post_print_monitor_stays_active_through_stale_idle_until_final_finish(tmp_path):
+    """Post-print launch ignores initial IDLE polls and stops only on final FINISH."""
+    _install_ready_settings(tmp_path)
+    model = tmp_path / "cube.stl"
+    model.write_text("solid cube\nendsolid cube\n", encoding="utf-8")
+
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir, job=Recorder())
+    monitor_provider = ScriptedStatus(
+        [
+            _snap("IDLE", 0),
+            _snap("IDLE", 0),
+            _snap("PREPARE", 0),
+            _snap("RUNNING", 50, layer=50),
+            _snap("FINISH", 100, layer=100),
+        ]
+    )
+    app = PlateApp(
+        _args(sim=True),
+        _deps(monitor_provider, steps=steps, ams_detector=lambda args: "PLA", startup_grace_polls=3),
+    )
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("ctrl+n")
+        await _settle(pilot)
+        prepare = app.screen
+        assert isinstance(prepare, PrepareScreen)
+        prepare.query_one("#source-input", Input).value = str(model)
+        prepare.query_one("#source-input", Input).focus()
+        await pilot.press("enter")
+        await _settle(pilot)
+        prepare.open_confirm()
+        await _settle(pilot)
+        modal = app.screen
+        assert isinstance(modal, ConfirmModal)
+        modal.query_one("#confirm-print").press()
+        await _settle(pilot)
+
+        monitor = app.screen
+        assert isinstance(monitor, MonitorScreen)
+        assert monitor.finished is True
+        assert monitor.watch_phase == "finished"
+        assert monitor_provider.calls == 5
+        assert "Finished: this job is over" in _text(monitor.query_one("#monitor-hint", Static))
+
+
+@pytest.mark.parametrize("stale_state", ["IDLE", "FINISH"])
+async def test_post_print_monitor_grace_expiry_shows_non_misleading_hint(tmp_path, stale_state):
+    """If no active state arrives within startup grace, pause cleanly without claiming job is over."""
+    _install_ready_settings(tmp_path)
+    provider = ScriptedStatus([_snap(stale_state, 0)])
+    app = PlateApp(_args(), _deps(provider, startup_grace_polls=3))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        app.open_monitor(expect_start=True)
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, MonitorScreen)
+        assert screen.finished is True
+        assert screen.watch_phase == "start_timed_out"
+        assert provider.calls == 3
+
+        hint = _text(screen.query_one("#monitor-hint", Static))
+        assert "this job is over" not in hint
+        assert "No active job reported yet" in hint
+        assert "press ctrl+r to check again" in hint
+
+        settled = provider.calls
+        await _pump(pilot)
+        assert provider.calls == settled
+
+
+async def test_monitor_refresh_wakes_active_wait_and_restarts_after_stop(tmp_path):
+    """Pressing r wakes an active poll wait immediately and restarts polling after stop."""
+    _install_ready_settings(tmp_path)
+    snapshots = [_snap("RUNNING", 10), _snap("RUNNING", 55), _snap("FINISH", 100)]
+
+    class MutableStatus:
+        def __init__(self, items):
+            self.items = items
+            self.calls = 0
+
+        def fetch(self, args):
+            self.calls += 1
+            return self.items[min(self.calls - 1, len(self.items) - 1)]
+
+    provider = MutableStatus(snapshots)
+    # Long poll interval proves r wakes the wait immediately rather than sleeping 30s.
+    app = PlateApp(_args(), _deps(provider, poll_interval=30.0))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("ctrl+m")
+        await _wait_until(lambda: provider.calls == 1, pilot)
+        screen = app.screen
+        assert isinstance(screen, MonitorScreen)
+        assert screen.finished is False
+
+        # Wake active wait immediately -> poll #2 (RUNNING 55%).
+        await pilot.press("ctrl+r")
+        await _wait_until(lambda: provider.calls == 2, pilot)
+        assert "55%" in tree_text(screen.query_one("#job-progress", JobHero))
+
+        # Wake active wait again -> poll #3 (FINISH 100%), polling stops.
+        await pilot.press("ctrl+r")
+        await _wait_until(lambda: screen.finished, pilot)
+        await pilot.app.workers.wait_for_complete()
+        assert provider.calls == 3
+        assert screen.watch_phase == "finished"
+
+        # Now press ctrl+r AFTER polling stopped: restarts polling and picks up new snapshots.
+        snapshots.extend([_snap("RUNNING", 20), _snap("FINISH", 100)])
+        await pilot.press("ctrl+r")
+        await _wait_until(lambda: provider.calls == 4, pilot)
+        assert screen.finished is False
+        assert "20%" in tree_text(screen.query_one("#job-progress", JobHero))
+
+        await pilot.press("ctrl+r")
+        await _wait_until(lambda: screen.finished, pilot)
+        assert provider.calls == 5
+
+
+async def test_monitor_refresh_after_startup_timeout_picks_up_active_job(tmp_path):
+    """Pressing r after start_timed_out restarts polling and tracks a job that begins."""
+    _install_ready_settings(tmp_path)
+    snapshots = [_snap("IDLE", 0), _snap("IDLE", 0)]
+
+    class MutableStatus:
+        def __init__(self, items):
+            self.items = items
+            self.calls = 0
+
+        def fetch(self, args):
+            self.calls += 1
+            return self.items[min(self.calls - 1, len(self.items) - 1)]
+
+    provider = MutableStatus(snapshots)
+    app = PlateApp(_args(), _deps(provider, startup_grace_polls=2))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        app.open_monitor(expect_start=True)
+        await _settle(pilot)
+
+        screen = app.screen
+        assert isinstance(screen, MonitorScreen)
+        assert screen.watch_phase == "start_timed_out"
+        assert provider.calls == 2
+
+        snapshots.extend([_snap("RUNNING", 30), _snap("FINISH", 100)])
+        await pilot.press("ctrl+r")
+        await _settle(pilot)
+        assert screen.watch_phase == "finished"
+        assert screen.finished is True
+        assert provider.calls == 4
+        assert "Finished: this job is over" in _text(screen.query_one("#monitor-hint", Static))
+
+
+async def test_monitor_displays_wifi_signal_and_updated_timestamp(tmp_path):
+    """MonitorScreen shows Wi-Fi signal in TopBar and updated HH:MM:SS / retry in JobHero."""
+    from datetime import datetime
+
+    _install_ready_settings(tmp_path)
+    provider = ScriptedStatus(
+        [
+            StatusSnapshot(ok=False, error="Printer unreachable (timeout)."),
+            _snap("FINISH", 100, wifi_signal="-48dBm"),
+        ]
+    )
+    app = PlateApp(_args(), _deps(provider, poll_interval=30.0))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("ctrl+m")
+        await _wait_until(lambda: provider.calls == 1, pilot)
+        screen = app.screen
+        assert isinstance(screen, MonitorScreen)
+        screen.clock = lambda: datetime(2026, 11, 6, 14, 32, 5)
+
+        hero = screen.query_one("#job-progress", JobHero)
+        assert str(hero.border_subtitle) == "press ctrl+r to retry"
+
+        await pilot.press("ctrl+r")
+        await _wait_until(lambda: screen.finished, pilot)
+        assert "Wi-Fi -48 dBm" in tree_text(screen.query_one("#topbar", TopBar))
+        assert str(hero.border_subtitle) == "updated 14:32:05"

@@ -44,6 +44,18 @@ class PreflightCheck:
 
 
 @dataclass(frozen=True)
+class PrinterProfileSummary:
+    """One configured printer profile in `plate config list --json`."""
+
+    name: str
+    default: bool
+    printer_ip: str | None = None
+    model: str | None = None
+    nozzle: str | None = None
+    access_code_storage: Literal["file", "inline", "none"] | None = None
+
+
+@dataclass(frozen=True)
 class ProcessSettings:
     """The `slice --list-settings` process group: key count and an example of each."""
 
@@ -491,6 +503,22 @@ class Slice(Contract):
     bytes: int = spec(required=True)
     step_converted: bool = spec(required=True)
     orientation: Orientation | None = None
+    quality: str | None = spec(
+        default=None,
+        description="Normalized quality preset or layer height requested for slicing.",
+    )
+    layer_height: str | None = spec(
+        default=None,
+        description="Resolved layer height from the selected process profile (e.g. '0.20mm').",
+    )
+    process_profile: str | None = spec(
+        default=None,
+        description="Resolved OrcaSlicer process profile name used for slicing.",
+    )
+    filament_profile: str | None = spec(
+        default=None,
+        description="Resolved OrcaSlicer filament profile name used for slicing.",
+    )
 
 
 @dataclass(frozen=True)
@@ -595,16 +623,17 @@ class Setup(Contract):
     cert_fingerprint_configured: bool = spec(required=True, default=False)
     insecure_tls: bool = spec(required=True, default=False)
     access_code_file: str | None = None
+    printer: str | None = None
 
 
 @dataclass(frozen=True)
 class ConfigCmd(Contract):
     schema_name: ClassVar[str] = "config_cmd"
-    schema_title: ClassVar[str] = "platecli config show/validate envelope"
+    schema_title: ClassVar[str] = "platecli config show/validate/list/use/remove envelope"
 
     status: str
     command: Literal["config"]
-    action: Literal["show", "validate"]
+    action: Literal["show", "validate", "list", "use", "remove"]
     config_path: str | None = None
     config: dict[str, Any] | None = None
     exit_code: int | None = None
@@ -613,6 +642,11 @@ class ConfigCmd(Contract):
     warnings: int | None = None
     strict: bool | None = None
     checks: list[Any] | None = None
+    printer: str | None = None
+    default_printer: str | None = None
+    printers: list[PrinterProfileSummary] | None = None
+    removed: str | None = None
+    remaining_printers: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -639,6 +673,7 @@ class MigrateAccessCode(Contract):
     config_path: str | None = None
     access_code_file: str | None = None
     reason: str | None = None
+    printer: str | None = None
 
 
 @dataclass(frozen=True)

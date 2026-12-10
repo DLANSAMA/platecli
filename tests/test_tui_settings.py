@@ -977,3 +977,259 @@ async def test_option_prompts_bypass_rich_markup(tmp_path):
             "[process] spiral_mode=1",
             "[filament] filament_flow_ratio=[0.98]",
         ]
+
+
+def test_collect_field_errors_pairs_widget_ids_with_messages():
+    parsed, errors = sm.collect_field_errors({"walls": "4", "infill": "abc", "layer_height": "x"})
+    assert parsed == {"walls": 4}
+    assert [wid for wid, _msg in errors] == ["set-layer-height", "set-infill"]
+    assert "expected a number" in errors[0][1]
+    assert "whole number" in errors[1][1]
+    # Backward-compatible wrapper returns the same parsed dict and bare messages.
+    legacy_parsed, legacy_errors = sm.collect_field_overrides({"walls": "4", "infill": "abc", "layer_height": "x"})
+    assert legacy_parsed == parsed
+    assert legacy_errors == [msg for _wid, msg in errors]
+
+
+def test_widget_id_for_problem_maps_flags_overrides_and_unknowns():
+    assert sm.widget_id_for_problem("--nozzle-temp must be between 150 and 300 °C (got 999)") == "set-nozzle-temp"
+    assert sm.widget_id_for_problem("--infill must be between 0 and 100 (got 150)") == "set-infill"
+    assert sm.widget_id_for_problem("--accel-first-layer must be > 0 (got 0)") == "set-accel-first-layer"
+    assert sm.widget_id_for_problem("--set key=val is invalid") == "override-key"
+    assert sm.widget_id_for_problem("--set-filament key=val is invalid") == "override-key"
+    assert sm.widget_id_for_problem("Invalid --set '=x': empty setting name") == "override-key"
+    assert sm.widget_id_for_problem("'machine_start_gcode' cannot be overridden: ...") == "override-key"
+    assert sm.widget_id_for_problem("nozzle temperature override nozzle_temperature=999°C is outside the safe range") == "override-key"
+    assert sm.widget_id_for_problem("--threads must be >= 1 (got 0)") is None
+    assert sm.widget_id_for_problem("unexpected safety refusal") is None
+    assert sm.widget_id_for_problem("") is None
+
+
+async def test_settings_opens_with_focus_on_layer_height(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        assert isinstance(settings.focused, Input)
+        assert settings.focused.id == "set-layer-height"
+
+
+async def test_invalid_infill_marks_scrolls_focuses_and_clears_on_edit(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        infill = settings.query_one("#set-infill", Input)
+        infill.value = "abc"
+        apply_btn = settings.query_one("#settings-apply", Button)
+        apply_btn.scroll_visible(animate=False)
+        apply_btn.focus()
+        apply_btn.press()
+        await pilot.pause()
+
+        assert isinstance(app.screen, SettingsScreen)
+        assert infill.has_class("-invalid")
+        assert "whole number" in _text(settings.query_one("#settings-error", Static))
+        assert settings.focused is infill
+        body = settings.query_one("#settings-body")
+        assert body.region.contains_region(infill.region)
+
+        # Editing the invalid field clears -invalid immediately.
+        infill.value = "20"
+        await pilot.pause()
+        assert not infill.has_class("-invalid")
+
+
+async def test_unsafe_nozzle_temp_marks_field_and_moves_focus(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        nozzle = settings.query_one("#set-nozzle-temp", Input)
+        nozzle.value = "999"
+        apply_btn = settings.query_one("#settings-apply", Button)
+        apply_btn.focus()
+        apply_btn.press()
+        await pilot.pause()
+
+        assert isinstance(app.screen, SettingsScreen)
+        assert nozzle.has_class("-invalid")
+        assert "--nozzle-temp must be between" in _text(settings.query_one("#settings-error", Static))
+        assert settings.focused is nozzle
+
+
+async def test_override_add_errors_mark_and_focus_override_key(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        key_input = settings.query_one("#override-key", Input)
+        add_btn = settings.query_one("#override-add", Button)
+        add_btn.focus()
+        add_btn.press()
+        await pilot.pause()
+
+        assert key_input.has_class("-invalid")
+        assert settings.focused is key_input
+        assert "Type the name" in _text(settings.query_one("#settings-error", Static))
+
+        # Typing clears -invalid; an '=' in the key triggers validation again.
+        key_input.value = "bad=key"
+        await pilot.pause()
+        assert not key_input.has_class("-invalid")
+        add_btn.focus()
+        add_btn.press()
+        await pilot.pause()
+        assert key_input.has_class("-invalid")
+        assert settings.focused is key_input
+        assert "cannot contain '='" in _text(settings.query_one("#settings-error", Static))
+
+
+async def test_override_remove_without_selection_marks_and_focuses_option_list(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        option_list = settings.query_one("#override-current", OptionList)
+        remove_btn = settings.query_one("#override-remove", Button)
+        remove_btn.focus()
+        remove_btn.press()
+        await pilot.pause()
+
+        assert option_list.has_class("-invalid")
+        assert settings.focused is option_list
+        assert "Select a pending override" in _text(settings.query_one("#settings-error", Static))
+
+        # Adding an item and highlighting it clears -invalid.
+        await _add_override(pilot, settings, "spiral_mode", "1")
+        option_list.add_class("-invalid")
+        option_list.highlighted = 0
+        await pilot.pause()
+        assert not option_list.has_class("-invalid")
+
+
+async def test_select_change_clears_invalid_class(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        wall_type = settings.query_one("#set-wall-type", Select)
+        wall_type.add_class("-invalid")
+        wall_type.value = "classic"
+        await pilot.pause()
+        assert not wall_type.has_class("-invalid")
+
+
+async def test_form_focus_helpers_handle_edge_cases(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import apply_form_errors, focus_initial_control
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    unmounted = SettingsScreen()
+    # Safe no-op on an unmounted screen.
+    focus_initial_control(unmounted, "#set-layer-height")
+
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        # Missing selector does not raise.
+        focus_initial_control(settings, "#does-not-exist")
+        await pilot.pause()
+
+        # Unrecognized problem (widget_id=None) updates error box without moving focus.
+        apply_btn = settings.query_one("#settings-apply", Button)
+        apply_btn.focus()
+        await pilot.pause()
+        assert apply_form_errors(settings, [(None, "Generic refusal")], "#settings-error", ("set-infill",)) is True
+        await pilot.pause()
+        assert _text(settings.query_one("#settings-error", Static)) == "Generic refusal"
+        assert settings.focused is apply_btn
+
+        # Missing target widget ID and missing error box are tolerated cleanly.
+        assert apply_form_errors(settings, [("no-such-widget", "Missing target")], "#no-such-box", ()) is True
+        assert apply_form_errors(settings, [], "#no-such-box", ()) is False
+
+
+async def test_settings_screen_tab_traversal_skips_scroll_container(tmp_path):
+    """Tab traversal cycles through all 34 controls, never focusing #settings-body, and scrolls into view."""
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+
+        scroll = settings.query_one("#settings-body", FormScroll)
+        assert scroll.can_focus is False
+        assert settings.focused is not None
+        first_id = settings.focused.id
+        assert first_id == "set-layer-height"
+
+        visited: list[str | None] = [first_id]
+        max_scroll_seen = scroll.scroll_y
+        for _ in range(34):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert settings.focused is not None
+            assert settings.focused is not scroll
+            assert settings.focused.id != "settings-body"
+            visited.append(settings.focused.id)
+            if scroll.scroll_y > max_scroll_seen:
+                max_scroll_seen = scroll.scroll_y
+
+        assert len(visited[:-1]) == 34
+        assert visited[-1] == first_id
+        assert max_scroll_seen > 0
+
+
+async def test_restore_focus_to_enabled_skips_disabled_and_hidden_widgets(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import restore_focus_to_enabled
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+
+    # Unmounted screen returns False safely.
+    assert restore_focus_to_enabled(SettingsScreen(), "#settings-apply") is False
+
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+
+        apply_btn = settings.query_one("#settings-apply", Button)
+        cancel_btn = settings.query_one("#settings-cancel", Button)
+        add_btn = settings.query_one("#override-add", Button)
+
+        # Disabled first target and hidden second target are skipped to reach #override-add.
+        apply_btn.disabled = True
+        cancel_btn.display = False
+        assert restore_focus_to_enabled(settings, "#missing-id", "#settings-apply", "#settings-cancel", "#override-add")
+        await pilot.pause()
+        assert settings.focused is add_btn
+
+        # Invisible widget is also skipped; returns False when no candidate is eligible.
+        add_btn.visible = False
+        assert restore_focus_to_enabled(settings, "#settings-apply", "#settings-cancel", "#override-add") is False
+
+

@@ -330,7 +330,7 @@ async def test_monitor_and_preflight_footers(tmp_path):
         await pilot.press("ctrl+m")
         await _settle(pilot)
         monitor_keys = _footer_keys(app)
-        assert {"escape", "ctrl+q", "f1"} <= monitor_keys
+        assert {"ctrl+r", "escape", "ctrl+q", "f1"} <= monitor_keys
         await pilot.press("escape")
         await _settle(pilot)
         # Preflight error screen (unconfigured printer)
@@ -454,6 +454,7 @@ def test_tuideps_defaults_build_the_real_collaborators():
     assert monitor._provider() is provider
     assert deps.get_ams_detector() is read_loaded_ams_material
     assert deps.get_poll_interval() == 3.0
+    assert deps.get_startup_grace_polls() == 10
 
 def test_tuideps_injection_beats_every_default():
     sentinel = object()
@@ -464,6 +465,7 @@ def test_tuideps_injection_beats_every_default():
         ams_detector=sentinel,
         monitor_service=sentinel,
         poll_interval=0.5,
+        startup_grace_polls=4,
     )
     assert deps.get_status_provider() is sentinel
     assert deps.get_steps() is sentinel
@@ -471,6 +473,7 @@ def test_tuideps_injection_beats_every_default():
     assert deps.get_ams_detector() is sentinel
     assert deps.get_monitor_service() is sentinel
     assert deps.get_poll_interval() == 0.5
+    assert deps.get_startup_grace_polls() == 4
 
 def test_run_app_constructs_and_runs_the_app(monkeypatch):
     """``run_app`` is the production entry: it builds PlateApp and runs it."""

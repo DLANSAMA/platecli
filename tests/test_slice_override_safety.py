@@ -258,3 +258,23 @@ def test_generic_section_overrides_strips_whitespace_padded_settings_json_keys()
     )
     assert S._generic_section_overrides(args, "process") == {"wall_loops": "4"}
     assert S._generic_section_overrides(args, "filament") == {"hot_plate_temp": "65"}
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {},
+        {"settings_json": "{}"},
+        {"settings_json": '{"process": {}, "filament": {}}'},
+        {"set_process": [], "set_filament": []},
+    ],
+)
+def test_override_safety_skips_resolve_profiles_dir_when_no_overrides(kw):
+    from unittest.mock import patch
+
+    with (
+        settings_ctx(profiles_dir="/tmp/fake-profiles"),
+        patch("bambu_cli.slicer.packed_profiles.resolve_profiles_dir") as mock_resolve,
+    ):
+        assert S._override_safety_problem(_args(**kw)) is None
+        mock_resolve.assert_not_called()
