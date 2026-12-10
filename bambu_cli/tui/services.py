@@ -16,7 +16,7 @@ import threading
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from bambu_cli.textsafe import display_safe
 
@@ -287,16 +287,16 @@ def wifi_text(snapshot: StatusSnapshot) -> str | None:
 # --- AMS -----------------------------------------------------------------------
 
 _HEX6 = re.compile(r"[0-9A-Fa-f]{6}")
-_DARK_INK = "#0D1117"
-_LIGHT_INK = "#F5F7FA"
+_DARK_INK = "#000000"
+_LIGHT_INK = "#FFFFFF"
 
 
 def swatch_colors(color: Any) -> tuple[str, str] | None:
     """``("#0A6AC8", ink)`` for a reported filament colour, or None if it is not one.
 
-    ``ink`` is the text colour that stays readable on that swatch: dark on a
-    light filament, light on a dark one (WCAG relative luminance, so yellow gets
-    dark text and blue gets light text).
+    ``ink`` is the text colour that stays readable on that swatch: pure black
+    on a light filament, pure white on a dark one (chosen by direct WCAG 2.2
+    contrast ratio comparison, so yellow gets black text and blue gets white).
     """
     if not isinstance(color, str):
         return None
@@ -309,8 +309,9 @@ def swatch_colors(color: Any) -> tuple[str, str] | None:
         return value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
 
     luminance = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4)
-    # Above this, black text has the better contrast ratio; below it, white does.
-    ink = _DARK_INK if luminance > 0.179 else _LIGHT_INK
+    dark_contrast = (luminance + 0.05) / 0.05
+    light_contrast = 1.05 / (luminance + 0.05)
+    ink = _DARK_INK if dark_contrast >= light_contrast else _LIGHT_INK
     return f"#{hexpart.upper()}", ink
 
 
@@ -906,3 +907,74 @@ class MonitorService:
         if not snapshot.ok:
             return False
         return snapshot.gcode_state in terminal_gcode_states()
+
+
+WatchPhase = Literal["waiting_for_start", "active", "finished", "start_timed_out"]
+
+DEFAULT_STARTUP_GRACE_POLLS = 10
+# States a printer commonly still reports right after a print command is sent,
+# before transitioning into PREPARE / INIT / RUNNING.
+_STALE_START_STATES = frozenset({"IDLE", "FINISH"})
+
+
+@dataclass
+class MonitorWatchState:
+    """Pure state machine for watching a print job through startup grace.
+
+    When launched right after starting a print (``expect_start=True``), the
+    printer often still reports ``IDLE`` or ``FINISH`` for a few polls before
+    switching to ``PREPARE``/``INIT``/``RUNNING``. Those stale pre-start states
+    are tolerated up to ``startup_grace_polls`` polls; once any active state is
+    observed, normal terminal detection via ``terminal_gcode_states()`` takes
+    over. If the grace limit is reached without seeing an active state, the
+    watch stops in ``start_timed_out`` instead of claiming the job finished.
+
+    Manual monitor launches (``expect_start=False``) begin in ``active``, so an
+    already-terminal state stops immediately on the first poll.
+    """
+
+    expect_start: bool = False
+    startup_grace_polls: int = DEFAULT_STARTUP_GRACE_POLLS
+    phase: WatchPhase = field(init=False)
+    stale_polls: int = field(default=0, init=False)
+
+    def __post_init__(self) -> None:
+        self.phase = "waiting_for_start" if self.expect_start else "active"
+
+    @property
+    def stopped(self) -> bool:
+        return self.phase in ("finished", "start_timed_out")
+
+    def observe(self, snapshot: StatusSnapshot) -> WatchPhase:
+        """Advance the watch state with one snapshot and return the new phase."""
+        if not snapshot.ok:
+            return self.phase
+
+        terminal = snapshot.gcode_state in terminal_gcode_states()
+        if self.phase == "waiting_for_start":
+            if not terminal:
+                self.phase = "active"
+                return self.phase
+            if snapshot.gcode_state in _STALE_START_STATES:
+                self.stale_polls += 1
+                if self.stale_polls >= max(1, self.startup_grace_polls):
+                    self.phase = "start_timed_out"
+                return self.phase
+            # FAILED / STOP are never stale pre-start states.
+            self.phase = "finished"
+            return self.phase
+
+        if self.phase == "active":
+            if terminal:
+                self.phase = "finished"
+            return self.phase
+
+        return self.phase
+
+    def reset_for_refresh(self) -> None:
+        """Resume polling on manual refresh after the watch has stopped."""
+        if self.phase == "start_timed_out":
+            self.phase = "waiting_for_start"
+            self.stale_polls = 0
+        elif self.phase == "finished":
+            self.phase = "active"

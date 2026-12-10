@@ -7,6 +7,7 @@ import os
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
 from bambu_cli.errors import BambuError, abort
+from bambu_cli.job.payload import _format_plate_command
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
@@ -56,6 +57,15 @@ def _emit_job_ok(summary):
 def _emit_job_failure(args, summary, failed_step, exit_code, error=None, detail=None):
     """Emit a single machine-readable failure summary for job/send --json."""
     if not bool(_namespace_get(args, "json", False)):
+        recovery_hint = summary.get("recovery_hint")
+        if recovery_hint:
+            next_command = summary.get("next_command")
+            if isinstance(next_command, (list, tuple)) and next_command:
+                terminal_tokens = [token for token in next_command if token != "--json"]
+                if terminal_tokens:
+                    logger.warning(f"⚠️  {recovery_hint} Run: {_format_plate_command(terminal_tokens)}")
+                    return
+            logger.warning(f"⚠️  {recovery_hint}")
         return
     from bambu_cli.contracts import JobError
 
@@ -79,18 +89,19 @@ def _job_fail(args, summary, failed_step, exit_code, message):
     abort("", exit_code=exit_code)
 
 
-def _choose_plate(args, summary, path):
+def _choose_plate(args, summary, path, plates=None):
     """Pick the plate of a pre-sliced 3MF to print, or fail the job before upload.
 
     The print payload names ``Metadata/plate_<n>.gcode``; it was always plate 1,
     which the printer rejects when only another plate is sliced, and a 3MF with
     no sliced plate at all was uploaded and sent to print anyway.
     """
-    from bambu_cli.slicer.estimate import sliced_plates
-
     name = _portable_basename(path)
     requested = _namespace_get(args, "plate")
-    plates = sliced_plates(path)
+    if plates is None:
+        from bambu_cli.slicer.estimate import sliced_plates
+
+        plates = sliced_plates(path)
     if not plates:
         _job_fail(
             args,

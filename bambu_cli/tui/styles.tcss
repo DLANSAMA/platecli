@@ -297,6 +297,17 @@ TrayCard > .tray--muted { color: $text-muted; }
     height: auto;
 }
 
+#slicer-notice {
+    display: none;
+    color: $warning;
+    height: auto;
+    padding: 0 0 1 0;
+}
+
+#slicer-notice.shown {
+    display: block;
+}
+
 #prepare-status {
     color: $text-muted;
     height: auto;
@@ -473,8 +484,46 @@ HelpScreen {
     color: $focus-bg;
 }
 
+.settings-input > .input--placeholder {
+    color: $text-muted;
+}
+
+.settings-input:focus > .input--placeholder {
+    color: $field-focus-prompt-fg;
+}
+
+.settings-input.-invalid {
+    background: $error 25%;
+    color: $error;
+    text-style: bold;
+}
+
+.settings-input.-invalid:focus, .settings-input.-invalid:focus-within {
+    background: $error 40%;
+    color: $foreground;
+    text-style: bold;
+}
+
+.settings-input.-invalid:focus > .input--placeholder {
+    color: $field-invalid-focus-prompt-fg;
+}
+
+.-light-mode .settings-input.-invalid {
+    background: $error 15%;
+    color: $error;
+    text-style: bold;
+}
+
+.-light-mode .settings-input.-invalid:focus, .-light-mode .settings-input.-invalid:focus-within {
+    background: $error 25%;
+    color: $foreground;
+    text-style: bold;
+}
+
 /* Select wraps its value in SelectCurrent, which brings its own border,
-   background and padding — all of which break the one-row rhythm. */
+   background and padding — all of which break the one-row rhythm. Keep
+   SelectCurrent transparent so .settings-input owns the single background
+   layer without double-blending translucent fills. */
 .settings-input SelectCurrent {
     border: none;
     background: transparent;
@@ -482,14 +531,49 @@ HelpScreen {
     height: 1;
 }
 
+.settings-input SelectCurrent Static#label {
+    color: $field-prompt-fg;
+}
+
+.settings-input SelectCurrent.-has-value Static#label {
+    color: $foreground;
+}
+
 .settings-input:focus-within SelectCurrent {
-    background: $focus-bg;
     color: $focus-fg;
 }
 
-.settings-input:focus-within SelectCurrent Static#label,
+.settings-input:focus-within SelectCurrent Static#label {
+    color: $field-focus-prompt-fg;
+}
+
+.settings-input:focus-within SelectCurrent.-has-value Static#label,
 .settings-input:focus-within SelectCurrent .arrow {
     color: $focus-fg;
+}
+
+.settings-input.-invalid SelectCurrent {
+    color: $error;
+    text-style: bold;
+}
+
+.settings-input.-invalid SelectCurrent Static#label,
+.settings-input.-invalid SelectCurrent.-has-value Static#label {
+    color: $error;
+}
+
+.settings-input.-invalid:focus-within SelectCurrent {
+    color: $foreground;
+    text-style: bold;
+}
+
+.settings-input.-invalid:focus-within SelectCurrent Static#label {
+    color: $field-invalid-focus-prompt-fg;
+}
+
+.settings-input.-invalid:focus-within SelectCurrent.-has-value Static#label,
+.settings-input.-invalid:focus-within SelectCurrent .arrow {
+    color: $foreground;
 }
 
 /* The override editor: a name, a bucket, and a value. */
@@ -505,6 +589,18 @@ HelpScreen {
 #override-current {
     height: 4;
     border: round $secondary;
+}
+
+#override-current.-invalid {
+    border: round $error;
+    background: $error 15%;
+    text-style: bold;
+}
+
+.-light-mode #override-current.-invalid {
+    border: round $error;
+    background: $error 10%;
+    text-style: bold;
 }
 
 

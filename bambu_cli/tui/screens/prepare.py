@@ -49,11 +49,21 @@ from bambu_cli.interactive.core import (
     SliceOverrides,
     detect_ams_material,
     make_workdir,
+    normalize_source_text,
+    slicer_preflight_problem,
+    state_matches_prepare_inputs,
     under_workdir,
     validate_source,
 )
 from bambu_cli.mesh.render import RGB
 from bambu_cli.paths import expand_path
+from bambu_cli.tui.form_focus import (
+    FormScroll,
+    apply_form_errors,
+    clear_field_error,
+    focus_initial_control,
+    restore_focus_to_enabled,
+)
 from bambu_cli.tui.orient_model import DEFAULT_REQUEST, pose_line
 from bambu_cli.tui.services import PrepareResult, carry_fetched_model, needs_fetch
 from bambu_cli.tui.widgets.model_view import ModelView, draw_views
@@ -74,6 +84,11 @@ _RESULTS_PLACEHOLDER = (
 TWO_COLUMN_MIN_WIDTH = 100
 _PRESLICED_SETTINGS_CAVEAT = "Settings unavailable — pre-sliced file, material and slice settings are not applied."
 _PRESLICED_ORIENT_CAVEAT = "Pre-sliced file: its orientation is fixed in the G-code."
+_TRACKED_ERROR_IDS: tuple[str, ...] = ("source-input",)
+_SLICER_MISSING_NOTICE = (
+    "OrcaSlicer not found — pre-sliced .gcode and .gcode.3mf files still print; "
+    "slicing unsliced models requires OrcaSlicer."
+)
 
 
 class PreflightErrorScreen(Screen):
@@ -104,11 +119,11 @@ class PreflightErrorScreen(Screen):
     def action_back(self) -> None:
         self.app.pop_screen()
 
-    def action_quit(self) -> None:
+    async def action_quit(self) -> None:
         # Route through the app so the in-flight-job guard applies here too
         # (unreachable with a job running today, but there is exactly one quit
         # policy and every path goes through it).
-        self.app.action_quit()
+        await self.app.action_quit()
 
 
 class PrepareScreen(Screen):
@@ -165,11 +180,12 @@ class PrepareScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield TopBar("New print", id="topbar")
-        with VerticalScroll(id="prepare-body"), Horizontal(id="prepare-columns"):
+        with FormScroll(id="prepare-body"), Horizontal(id="prepare-columns"):
             # Left: everything the user fills in. Right: everything the run
             # produces — so the estimate and "Start print…" land beside the form
             # instead of a screen below it.
-            with VerticalScroll(id="prepare-inputs"):
+            with FormScroll(id="prepare-inputs"):
+                yield Static("", id="slicer-notice", markup=False)
                 # Label beside the control (the settings-screen idiom): a stacked
                 # label over a bordered Input costs four rows for one field.
                 with Horizontal(classes="settings-row"):
@@ -220,7 +236,7 @@ class PrepareScreen(Screen):
                 # where it read as part of the preview.
                 yield Static("", id="settings-summary", markup=False)
                 yield Static("", id="orient-summary", markup=False)
-            with VerticalScroll(id="prepare-output"):
+            with FormScroll(id="prepare-output"):
                 yield Static(_RESULTS_PLACEHOLDER, id="prepare-status", markup=False)
                 # The pose that was sliced, drawn before anything can be confirmed.
                 yield ModelView("", id="pose-view")
@@ -253,7 +269,13 @@ class PrepareScreen(Screen):
         # same rule StatusPanel follows). round, not thick: a thick border
         # renders as solid slabs top and bottom and reads as a broken widget.
         self.query_one("#prepare-output").border_title = _RESULTS_TITLE
-        self.query_one("#source-input", Input).focus()
+        from bambu_cli.context import current_settings
+
+        if slicer_preflight_problem(current_settings()):
+            notice = self.query_one("#slicer-notice", Static)
+            notice.update(_SLICER_MISSING_NOTICE)
+            notice.set_class(True, "shown")
+        focus_initial_control(self, "#source-input")
         # The AMS read blocks on MQTT; do it off the UI thread and apply the
         # pre-selection when (and only when) it comes back with a known material.
         self.run_worker(
@@ -283,6 +305,31 @@ class PrepareScreen(Screen):
         if workdir:
             self._deps.get_pipeline().cleanup_workdir(workdir)
 
+    def _invalidate_result(
+        self,
+        message: str,
+        *,
+        discard_workdir: bool = False,
+        unlock_slice_controls: bool = False,
+    ) -> None:
+        """Clear a stale prepared preview and prompt the user to prepare again."""
+        if discard_workdir:
+            self._discard_workdir()
+        else:
+            self.result = None
+        print_button = self.query_one("#print-button", Button)
+        had_focus = self.focused is print_button
+        print_button.disabled = True
+        self.query_one("#preview", Static).update("")
+        self._clear_pose()
+        if unlock_slice_controls:
+            self._unlock_slice_controls()
+        status = self.query_one("#prepare-status", Static)
+        status.update(message)
+        self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
+        if had_focus:
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+
     # --- AMS detection ------------------------------------------------------
 
     def _detect_worker(self) -> None:
@@ -300,10 +347,10 @@ class PrepareScreen(Screen):
         button = self.query_one(f"#material-{material.lower()}", RadioButton)
         # Always tag what the AMS reports, even when we leave the choice alone.
         button.label = _material_label(material, detected=True)
-        if self._material_touched:
-            # The user already chose while the (blocking) AMS read was in
-            # flight — silently flipping their material would slice the wrong
-            # filament profile.
+        if self._material_touched or self._preparing or self.result is not None or self._handed_result is not None:
+            # The user already chose, or a prepare has already started/finished,
+            # while the (blocking) AMS read was in flight — silently flipping
+            # their material would mismatch or slice the wrong filament profile.
             return
         # Remember the button we are about to press so the Changed message this
         # produces is not mistaken for a user interaction (Textual delivers it
@@ -313,12 +360,40 @@ class PrepareScreen(Screen):
         button.value = True
 
     def on_radio_set_changed(self, event: RadioSet.Changed) -> None:
-        if event.radio_set.id != "material-set":
+        if event.radio_set.id == "material-set":
+            if event.pressed is self._detection_button:
+                self._detection_button = None
+                return
+            self._material_touched = True
+            if (
+                not self._preparing
+                and not self._fetching
+                and self.result is not None
+                and getattr(self.result.state, "sliced", False)
+                and self.selected_material() != self.result.state.material
+            ):
+                self._invalidate_result("Material changed — prepare again to slice with it.")
+        elif (
+            event.radio_set.id == "quality-set"
+            and not self._preparing
+            and not self._fetching
+            and self.result is not None
+            and getattr(self.result.state, "sliced", False)
+            and self.selected_quality() != self.result.state.quality
+        ):
+            self._invalidate_result("Quality changed — prepare again to slice with it.")
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id != "supports-check":
             return
-        if event.pressed is self._detection_button:
-            self._detection_button = None
-            return
-        self._material_touched = True
+        if (
+            not self._preparing
+            and not self._fetching
+            and self.result is not None
+            and getattr(self.result.state, "sliced", False)
+            and bool(event.value) != bool(self.result.state.supports)
+        ):
+            self._invalidate_result("Supports changed — prepare again to apply.")
 
     # --- selection readers (view state → plain values) ----------------------
 
@@ -337,20 +412,21 @@ class PrepareScreen(Screen):
         self.app.pop_screen()
 
     def on_input_changed(self, event: Input.Changed) -> None:
+        clear_field_error(event.input)
         if event.input.id == "source-input":
             self.query_one("#source-error", Static).update("")
             if (
                 not self._preparing
                 and not self._fetching
                 and self.result is not None
-                and not getattr(self.result.state, "sliced", False)
                 and event.value.strip() != (getattr(self.result.state, "source", None) or "")
             ):
-                self._discard_workdir()
-                self.query_one("#print-button", Button).disabled = True
-                self.query_one("#preview", Static).update("")
-                self._clear_pose()
-                self._unlock_slice_controls()
+                presliced = not getattr(self.result.state, "sliced", False)
+                self._invalidate_result(
+                    "Source changed — prepare again for the new model.",
+                    discard_workdir=True,
+                    unlock_slice_controls=presliced,
+                )
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "source-input":
@@ -401,13 +477,10 @@ class PrepareScreen(Screen):
             f"Overrides: {overrides.summary()}" if not overrides.is_empty() else ""
         )
         # Settings changed after a preview: that preview describes the old
-        # slice, so drop it and let the user prepare again.
-        if self.result is not None:
-            self._discard_workdir()
-            self.query_one("#print-button", Button).disabled = True
-            self.query_one("#preview", Static).update("")
-            self._clear_pose()
-            self.query_one("#prepare-status", Static).update("Settings changed — prepare again to apply them.")
+        # slice, so drop it (keeping the fetched model) and let the user
+        # prepare again.
+        if self.result is not None and overrides != self.result.state.overrides:
+            self._invalidate_result("Settings changed — prepare again to apply them.")
 
     # --- orientation ----------------------------------------------------------
 
@@ -432,8 +505,14 @@ class PrepareScreen(Screen):
             return
         source, error = validate_source(self.query_one("#source-input", Input).value)
         if source is None:
-            self.query_one("#source-error", Static).update(error or "Invalid source.")
+            apply_form_errors(
+                self,
+                [("source-input", error or "Invalid source.")],
+                "#source-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
+        apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
         self._forget_other_pose(source)
         model_path = self._fetched_for(source)
         if model_path is None and not needs_fetch(source):
@@ -500,13 +579,7 @@ class PrepareScreen(Screen):
         if changed and self.result is not None:
             # The preview describes the old pose: drop it (the fetched model
             # stays) and let the user prepare again.
-            self.result = None
-            self.query_one("#print-button", Button).disabled = True
-            self.query_one("#preview", Static).update("")
-            self._clear_pose()
-            self.query_one("#prepare-status", Static).update(
-                "Orientation changed — prepare again to slice it that way."
-            )
+            self._invalidate_result("Orientation changed — prepare again to slice it that way.")
 
     def _show_orientation(self) -> None:
         """The line under the buttons: the pose the next prepare slices, once one was chosen."""
@@ -601,7 +674,27 @@ class PrepareScreen(Screen):
         """Preview → confirmation modal (the only path that can start a print)."""
         from bambu_cli.tui.screens.confirm import ConfirmModal
 
-        if self.result is None or not self.result.ok or self._preparing:
+        if self.result is None or not self.result.ok or self._preparing or self._fetching:
+            return
+        raw_source = self.query_one("#source-input", Input).value
+        if not state_matches_prepare_inputs(
+            self.result.state,
+            source=raw_source,
+            material=self.selected_material(),
+            quality=self.selected_quality(),
+            supports=self.selected_supports(),
+            overrides=self.overrides,
+            orientation=self.orientation,
+        ):
+            presliced = not getattr(self.result.state, "sliced", False)
+            source_changed = (
+                normalize_source_text(raw_source) != (getattr(self.result.state, "source", None) or "").strip()
+            )
+            self._invalidate_result(
+                "Inputs changed — prepare again before printing.",
+                discard_workdir=source_changed,
+                unlock_slice_controls=presliced and source_changed,
+            )
             return
         result = self.take_result()
         assert result is not None  # guarded above  # noqa: S101
@@ -634,7 +727,10 @@ class PrepareScreen(Screen):
         self._unlock_slice_controls()
         self.query_one("#prepare-status", Static).update(outcome.message)
         if outcome.kind == PRINTED:
-            self.app.open_monitor()
+            self.app.open_monitor(expect_start=True)
+        else:
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+            self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
 
     # --- prepare ------------------------------------------------------------
 
@@ -645,9 +741,14 @@ class PrepareScreen(Screen):
         raw = self.query_one("#source-input", Input).value
         source, error = validate_source(raw)
         if source is None:
-            self.query_one("#source-error", Static).update(error or "Invalid source.")
+            apply_form_errors(
+                self,
+                [("source-input", error or "Invalid source.")],
+                "#source-error",
+                _TRACKED_ERROR_IDS,
+            )
             return
-        self.query_one("#source-error", Static).update("")
+        apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
         self._forget_other_pose(source)
 
         # A model fetched for this source (to pose it, or by the last prepare)

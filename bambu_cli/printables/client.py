@@ -27,6 +27,7 @@ from bambu_cli.printables.errors import (
     PrintablesModelUnavailable,
     PrintablesUnavailable,
 )
+from bambu_cli.textsafe import display_safe
 
 _API_URL = "https://api.printables.com/graphql/"
 
@@ -111,7 +112,7 @@ def _raise_for_graphql_errors(result, model_id):
     first = errors[0] if isinstance(errors, list) and errors else None
     detail = ""
     if isinstance(first, dict) and first.get("message"):
-        detail = f": {first['message']}"
+        detail = f": {display_safe(first['message'])}"
     raise PrintablesModelUnavailable(f"Printables API returned an error for model #{model_id}{detail}")
 
 
@@ -126,9 +127,11 @@ def _select_file(files, file_desc, type_key="stl"):
     if len(files) > 1:
         logger.info(f"   Found {len(files)} {file_desc} files:")
         for entry in files:
-            logger.info(f"      • {entry.get('name', '?')} ({_entry_file_size(entry) // 1024}KB)")
+            logger.info(f"      • {display_safe(entry.get('name', '?'))} ({_entry_file_size(entry) // 1024}KB)")
     chosen = max(files, key=_entry_file_size)
-    logger.info(f"   → Using {file_desc}: {chosen.get('name', '?')} ({_entry_file_size(chosen) // 1024}KB)")
+    logger.info(
+        f"   → Using {file_desc}: {display_safe(chosen.get('name', '?'))} ({_entry_file_size(chosen) // 1024}KB)"
+    )
     return chosen, type_key
 
 
@@ -178,7 +181,7 @@ def get_file_info(model_id, headers, opener):
 
     stls, steps, threemfs = _bucket_files(stls_raw, gcodes_raw)
 
-    logger.info(f"   Model: {model.get('name', '?')}")
+    logger.info(f"   Model: {display_safe(model.get('name', '?'))}")
     if stls:
         chosen, file_type = _select_file(stls, "STL", "stl")
     elif steps:
@@ -187,7 +190,7 @@ def get_file_info(model_id, headers, opener):
         logger.warning("   ⚠️  No STL/STEP files — falling back to 3MF (cannot re-slice with custom settings)")
         chosen = max(threemfs, key=_entry_file_size)
         file_type = "gcode" if chosen in gcodes_raw else "stl"
-        logger.info(f"   → Using 3MF: {chosen.get('name', '?')} ({_entry_file_size(chosen) // 1024}KB)")
+        logger.info(f"   → Using 3MF: {display_safe(chosen.get('name', '?'))} ({_entry_file_size(chosen) // 1024}KB)")
     else:
         raise PrintablesModelUnavailable("No STL, STEP, or 3MF files found for this model.")
 
@@ -241,7 +244,7 @@ def get_download_link(file_id, model_id, file_type, file_name, headers, opener):
         messages = errs[0].get("messages") or []
         if isinstance(messages, list) and messages:
             message = str(messages[0])
-    raise PrintablesModelUnavailable(f"Printables refused the download link: {message}")
+    raise PrintablesModelUnavailable(f"Printables refused the download link: {display_safe(message)}")
 
 
 def default_opener():

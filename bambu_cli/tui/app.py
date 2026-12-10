@@ -16,11 +16,13 @@ and ``q`` refuses to quit while an upload/print-start worker is still running.
 from __future__ import annotations
 
 import argparse
+import asyncio
 from pathlib import Path
 from typing import Any
 
 from textual.app import App
 from textual.binding import Binding
+from textual.screen import ModalScreen
 
 from bambu_cli.interactive.core import preflight_problem
 from bambu_cli.tui.deps import TuiDeps
@@ -39,15 +41,10 @@ class PlateApp(App):
     CSS_PATH = _CSS_PATH
     TITLE = "platecli"
 
-    # App-level bindings stay ACTIVE everywhere but are not shown in the Footer:
-    # each screen advertises the subset that actually does something there (a
-    # footer promising "r Refresh" on a form the user is typing into is worse
-    # than no footer at all). The help overlay lists the full set.
+    # Only help stays bound app-wide (alongside Textual's built-in ctrl+q);
+    # navigation and plain-q quit are bound on the specific screens that support
+    # them so modals and editing forms cannot accidentally push screens or exit.
     BINDINGS = [
-        Binding("q", "quit", "Quit", show=False),
-        Binding("r", "refresh", "Refresh", show=False),
-        Binding("n", "new_print", "New print", show=False),
-        Binding("m", "monitor", "Monitor job", show=False),
         Binding("question_mark,f1", "help", "Help", show=False),
     ]
 
@@ -74,15 +71,23 @@ class PlateApp(App):
             DashboardScreen(self._args, self._deps.get_status_provider()),
         )
 
-    def action_new_print(self) -> None:
-        """Open the prepare flow — or explain why the setup cannot print yet.
+    def _can_push_screen(self, target_types: type[Any] | tuple[type[Any], ...]) -> bool:
+        """Refuse pushing a top-level flow over a busy screen, modal, or duplicate."""
+        if getattr(self.screen, "busy_with_job", False):
+            return False
+        if isinstance(self.screen, ModalScreen):
+            return False
+        return not any(isinstance(screen, target_types) for screen in self.screen_stack)
 
-        The preflight is the wizard's step-0 checks minus the prompts (shared
-        ``interactive.core.preflight_problem``): an unconfigured printer, an
-        unusable OrcaSlicer, or a missing profiles directory sends the user to
-        ``plate setup`` rather than into a form whose answers we cannot act on.
+    def action_new_print(self) -> None:
+        """Open the prepare flow — or explain why the printer is not configured yet.
+
+        Checks only printer configuration (shared ``interactive.core.preflight_problem``)
+        so pre-sliced files can still be prepared and printed without OrcaSlicer;
+        ``PrepareScreen`` surfaces a non-blocking notice and checks OrcaSlicer
+        when a sliceable model is prepared.
         """
-        if isinstance(self.screen, (PrepareScreen, PreflightErrorScreen)):
+        if not self._can_push_screen((PrepareScreen, PreflightErrorScreen)):
             return
         problem = preflight_problem(self._args)
         if problem:
@@ -117,10 +122,10 @@ class PlateApp(App):
         """Watch the running job. Leaving the monitor never stops the print."""
         self.open_monitor()
 
-    def open_monitor(self) -> None:
-        if isinstance(self.screen, MonitorScreen):
+    def open_monitor(self, *, expect_start: bool = False) -> None:
+        if not self._can_push_screen(MonitorScreen):
             return
-        self.push_screen(MonitorScreen(self._args, self._deps))
+        self.push_screen(MonitorScreen(self._args, self._deps, expect_start=expect_start))
 
     def action_refresh(self) -> None:
         # Delegate to the active screen when it can refresh (the dashboard).
@@ -129,8 +134,8 @@ class PlateApp(App):
         if callable(refresh):
             refresh()
 
-    def on_unmount(self) -> None:
-        self.release_mqtt()
+    async def on_unmount(self) -> None:
+        await asyncio.to_thread(self.release_mqtt)
 
     def release_mqtt(self) -> None:
         """Tear down the dashboard MQTT session. Idempotent."""
@@ -139,12 +144,12 @@ class PlateApp(App):
         if callable(closer):
             closer()
 
-    def action_quit(self) -> None:
+    async def action_quit(self) -> None:
         """Quit, unless a job worker is mid-flight (then say so and stay)."""
         if self._job_in_flight:
             self.notify("Upload in progress — wait for it to finish.", severity="warning")
             return
-        self.release_mqtt()
+        await asyncio.to_thread(self.release_mqtt)
         self.exit()
 
 

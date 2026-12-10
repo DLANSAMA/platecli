@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 import threading
 import time
+from typing import Any, NoReturn
 
 from bambu_cli.config import get_command_timeout
 from bambu_cli.errors import BambuError, abort
@@ -17,6 +18,7 @@ from bambu_cli.protocols.mqtt_cmd import (
     status_is_complete,
 )
 from bambu_cli.report_compat import developer_mode, normalize_report
+from bambu_cli.textsafe import display_safe
 
 #: Shown when the printer's authorization control blocks the print start.
 #: ``interactive`` reuses it when its pre-print status read says the same thing
@@ -100,6 +102,34 @@ def _abort_unconfirmed(basename, detail, exit_code, *, developer_mode_hint=False
     abort(message, exit_code=exit_code, failed_step="print", next_command=next_command, extra=fields, logged=True)
 
 
+def _abort_print_error(
+    basename: str,
+    message: str,
+    exit_code: int,
+    *,
+    failed_step: str = "print",
+    log_message: str | None = None,
+    already_logged: bool = False,
+    **extra: Any,
+) -> NoReturn:
+    """Log a print failure once, record legacy detail, and raise a structured error."""
+    from bambu_cli.utils import record_error_detail
+
+    if not already_logged:
+        logger.error(log_message if log_message is not None else message)
+    fields: dict[str, Any] = {"file": basename, "printed": False, **extra}
+    record_error_detail("print", exit_code, message, failed_step=failed_step, **fields)
+    # The exception carries everything: the CLI builds the --json envelope and
+    # the job summary from the raised error, not from the recorded detail.
+    abort(
+        message,
+        exit_code=exit_code,
+        failed_step=failed_step,
+        extra=fields,
+        logged=True,
+    )
+
+
 def execute_print_command(
     printer,
     payload,
@@ -120,9 +150,7 @@ def execute_print_command(
         EXIT_NETWORK_ERROR,
         EXIT_PRINTER_ERROR,
         EXIT_TIMEOUT,
-        PRINTER_MODEL_DIR,
     )
-    from bambu_cli.utils import record_error_detail
 
     _factory = _client_factory(client_factory)
 
@@ -130,45 +158,50 @@ def execute_print_command(
         logger.info(f"🔍 Dry Run: Checking if {basename} exists on printer...")
         try:
             with printer.get_ftp_client(timeout=5) as ftp:
-                files = ftp.nlst(PRINTER_MODEL_DIR)
-                if basename in files or f"{PRINTER_MODEL_DIR}{basename}" in files:
+                model_dir = printer.storage_layout(ftp=ftp)
+                files = ftp.nlst(model_dir)
+                if basename in files or f"{model_dir}{basename}" in files:
                     logger.info(f"   ✅ File {basename} found on printer.")
                 else:
-                    message = f"File {basename} was not found on printer. Upload it first."
-                    logger.error(f"   ❌ File {basename} NOT found on printer. Upload it first.")
-                    record_error_detail(
-                        "print", EXIT_FILE_ERROR, message, failed_step="dry_run", file=basename, printed=False
+                    _abort_print_error(
+                        basename,
+                        f"File {basename} was not found on printer. Upload it first.",
+                        EXIT_FILE_ERROR,
+                        failed_step="dry_run",
+                        log_message=f"   ❌ File {basename} NOT found on printer. Upload it first.",
                     )
-                    abort("", exit_code=EXIT_FILE_ERROR)
             logger.info("   ✅ Printer reachable via MQTT (status check)...")
             if printer.status(timeout=5, require_complete=False):
                 logger.info("   ✅ MQTT connection verified.")
             else:
                 message = "MQTT connection failed."
-                logger.error(f"   ❌ {message}")
-                record_error_detail(
-                    "print", EXIT_NETWORK_ERROR, message, failed_step="dry_run", file=basename, printed=False
+                _abort_print_error(
+                    basename,
+                    message,
+                    EXIT_NETWORK_ERROR,
+                    failed_step="dry_run",
+                    log_message=f"   ❌ {message}",
                 )
-                abort("", exit_code=EXIT_NETWORK_ERROR)
             return
         except BambuError:
             raise
         except Exception as e:
-            message = f"Dry run failed: {e}"
-            logger.error(message)
-            record_error_detail(
-                "print", EXIT_NETWORK_ERROR, message, failed_step="dry_run", file=basename, printed=False
+            _abort_print_error(
+                basename,
+                f"Dry run failed: {e}",
+                EXIT_NETWORK_ERROR,
+                failed_step="dry_run",
             )
-            abort("", exit_code=EXIT_NETWORK_ERROR)
 
     if printer.simulation_mode:
         from bambu_cli.protocols.ftps import _SIM_FTP_FILES
 
         if basename not in _SIM_FTP_FILES:
-            message = f"File {basename} not found on simulated printer. Upload it first."
-            logger.error(message)
-            record_error_detail("print", EXIT_FILE_ERROR, message, failed_step="print", file=basename, printed=False)
-            abort("", exit_code=EXIT_FILE_ERROR)
+            _abort_print_error(
+                basename,
+                f"File {basename} not found on simulated printer. Upload it first.",
+                EXIT_FILE_ERROR,
+            )
         logger.info(f"🤖 [SIM] Print started: {basename}")
         return
 
@@ -259,37 +292,37 @@ def execute_print_command(
                     EXIT_TIMEOUT,
                     developer_mode_hint=not developer_on[0],
                 )
-            message = f"Timed out waiting for printer to acknowledge print start for {basename}"
-            logger.error(message)
-            record_error_detail("print", EXIT_TIMEOUT, message, failed_step="print", file=basename, printed=False)
-            abort("", exit_code=EXIT_TIMEOUT)
+            _abort_print_error(
+                basename,
+                f"Timed out waiting for printer to acknowledge print start for {basename}",
+                EXIT_TIMEOUT,
+            )
     except BambuError:
         raise
     except Exception as e:
         if published[0]:
             _abort_unconfirmed(basename, f"({e})", EXIT_NETWORK_ERROR)
-        message = f"Error: {e}"
-        logger.error(message)
-        record_error_detail("print", EXIT_NETWORK_ERROR, message, failed_step="print", file=basename, printed=False)
-        abort("", exit_code=EXIT_NETWORK_ERROR)
+        _abort_print_error(basename, f"Error: {e}", EXIT_NETWORK_ERROR)
     finally:
         _teardown_mqtt_client(client)
 
     if connect_failed[0]:
-        message = f"Failed to connect to printer to start print for {basename} (check LAN access code)"
-        logger.error(message)
-        record_error_detail("print", EXIT_NETWORK_ERROR, message, failed_step="print", file=basename, printed=False)
-        abort("", exit_code=EXIT_NETWORK_ERROR)
+        _abort_print_error(
+            basename,
+            f"Failed to connect to printer to start print for {basename} (check LAN access code)",
+            EXIT_NETWORK_ERROR,
+        )
 
     if reject_reason[0] and "verify failed" in reject_reason[0].lower():
         # "mqtt message verify failed": the printer wants signed commands.
         abort_developer_mode_off(basename)
 
     if reject_reason[0]:
-        message = f"Printer rejected print of {basename}: {reject_reason[0]}"
-        logger.error(message)
-        record_error_detail("print", EXIT_PRINTER_ERROR, message, failed_step="print", file=basename, printed=False)
-        abort("", exit_code=EXIT_PRINTER_ERROR)
+        _abort_print_error(
+            basename,
+            f"Printer rejected print of {basename}: {display_safe(reject_reason[0])}",
+            EXIT_PRINTER_ERROR,
+        )
 
     if print_error[0]:
         error_hex = _printer_error_hex(print_error[0])
@@ -298,29 +331,24 @@ def execute_print_command(
             message += f" (hex {error_hex})"
         logger.error(message)
         if print_error[0] == BAMBU_ERROR_FILE_NOT_FOUND:
-            logger.info("   File not found on printer SD card. Check filename with 'files' command.")
-            record_error_detail(
-                "print",
+            sd_hint = "File not found on printer SD card. Check filename with 'files' command."
+            logger.info(f"   {sd_hint}")
+            _abort_print_error(
+                basename,
+                sd_hint,
                 EXIT_FILE_ERROR,
-                "File not found on printer SD card. Check filename with 'files' command.",
-                failed_step="print",
-                file=basename,
+                already_logged=True,
                 printer_error_code=print_error[0],
                 printer_error_code_hex=error_hex,
-                printed=False,
             )
-            abort("", exit_code=EXIT_FILE_ERROR)
-        record_error_detail(
-            "print",
-            EXIT_PRINTER_ERROR,
+        _abort_print_error(
+            basename,
             message,
-            failed_step="print",
-            file=basename,
+            EXIT_PRINTER_ERROR,
+            already_logged=True,
             printer_error_code=print_error[0],
             printer_error_code_hex=error_hex,
-            printed=False,
         )
-        abort("", exit_code=EXIT_PRINTER_ERROR)
 
     if developer_off[0] and not ack_ok[0]:
         # The report said Developer Mode is off and nothing else answered it.

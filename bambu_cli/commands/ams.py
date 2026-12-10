@@ -1,0 +1,389 @@
+"""AMS control: `plate ams status|set|change|retry-load`.
+
+Four subcommands over the printer's AMS:
+
+- ``ams status`` — the normalised tray view (same shape `status --json`
+  carries under ``ams``): what filament is where, what is active.
+- ``ams set`` — the ``ams_filament_setting`` MQTT command: edit a slot's
+  filament type, colour and nozzle-temperature window. Metadata only; the
+  firmware reads it when that slot next feeds. Like `light`, it has no
+  motion or immediate thermal effect, so no ``--confirm`` gate.
+- ``ams change`` — the ``ams_change_filament`` MQTT command (the shape Bambu
+  Studio sends; plain ``ams_change`` is silently ignored): tell the printer to
+  feed a different slot (mid-print spool switch, e.g. after a runout pause).
+  That moves filament, so it needs ``--confirm`` like pause/resume.
+- ``ams retry-load`` — the ``ams_control`` ``resume`` action: after a runout
+  pause, make the printer retry the load; it auto-matches a backup spool
+  (same filament type, nearest colour) and resumes printing. Filament feeds,
+  so it needs ``--confirm``.
+
+The payload shapes follow Bambu Studio's published payloads and are verified
+live on the A1 + BMCU (a community AMS Lite clone; the printer reports it as
+an AMS Lite); the payloads live in one place per command so a firmware
+disagreement is a one-line fix.
+"""
+
+import json
+import time
+
+from bambu_cli.ams import is_ams_ht, parse_ams
+from bambu_cli.argutils import namespace_get as _namespace_get
+from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR, MAX_AMS_SLOT_INDEX
+from bambu_cli.context import RuntimeContext
+from bambu_cli.errors import CommandUnconfirmed, abort
+from bambu_cli.logging_utils import logger, safe_log_error
+from bambu_cli.utils import emit_json, get_sequence_id
+
+# Colour wire format: the printer reports and accepts 8 hex digits, RRGGBBAA.
+_WIRE_COLOR_WIDTH = 8
+
+#: Seconds between status polls while waiting for an AMS command to show its
+#: effect; tests zero this. AMS commands usually carry no MQTT ack.
+AMS_POLL_INTERVAL = 1.0
+
+
+def _validate_unit(unit: int) -> None:
+    """A unit argument: 0-15 for standard AMS units; AMS HT is refused."""
+    if is_ams_ht(unit):
+        abort(
+            "AMS HT units (128-135) are not supported by ams set/change yet: platecli does not know how "
+            "those commands number an AMS HT tray. Use the printer's screen or Bambu Studio instead.",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="config",
+            extra={"unit": unit},
+        )
+    if not 0 <= unit <= MAX_AMS_SLOT_INDEX:
+        abort(
+            f"Invalid AMS unit {unit}: must be between 0 and {MAX_AMS_SLOT_INDEX}.",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="config",
+            extra={"unit": unit},
+        )
+
+
+def _validate_slot(slot: int) -> None:
+    """A slot argument: 0-15 (4 slots per unit, up to 4 units)."""
+    if not 0 <= slot <= MAX_AMS_SLOT_INDEX:
+        abort(
+            f"Invalid AMS slot {slot}: must be between 0 and {MAX_AMS_SLOT_INDEX} "
+            "(4 slots per AMS unit, up to 4 units).",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="config",
+            extra={"slot": slot},
+        )
+
+
+def _wire_color(raw: str) -> str:
+    """Normalize a user colour to the 8-hex-digit RRGGBBAA wire format."""
+    hexpart = raw.strip().lstrip("#")
+    if len(hexpart) not in (6, 8) or any(c not in "0123456789abcdefABCDEF" for c in hexpart):
+        abort(
+            f"Invalid AMS colour {raw!r}: use 6 or 8 hex digits (RRGGBB or RRGGBBAA).",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="config",
+            extra={"color": raw},
+        )
+    return hexpart.upper().ljust(_WIRE_COLOR_WIDTH, "F")
+
+
+def _send_ams_command(printer, payload: dict, *, extra: dict) -> str:
+    """Send one ``print``-topic payload.
+
+    Returns ``"acked"`` or ``"unconfirmed"``; aborts with the network envelope
+    only when the command could not be published at all. AMS commands carry no
+    MQTT acknowledgement — the firmware applies them silently — so an
+    ``CommandUnconfirmed`` timeout is normal here, not an error: the read-back
+    in the caller is the verification.
+    """
+    payload_json = json.dumps({"print": payload})
+    try:
+        sent = printer.send_command(payload_json)
+    except CommandUnconfirmed:
+        logger.info(f"📡 {payload['command']} sent (AMS commands get no MQTT ack; verifying by read-back)")
+        return "unconfirmed"
+    if not sent:
+        message = f"Failed to send {payload['command']} command."
+        safe_log_error(message)
+        abort(
+            message,
+            exit_code=EXIT_NETWORK_ERROR,
+            failed_step="mqtt",
+            extra=extra,
+            command="ams",
+        )
+    return "acked"
+
+
+def _observe(printer, predicate, *, attempts=5):
+    """Poll ``printer.status()`` until ``predicate(data)`` holds.
+
+    AMS commands usually do not send a MQTT acknowledgement — the change shows
+    up in the next report instead. Poll a few times; ``None`` means the printer
+    never showed the expected state, which the caller reports as
+    sent-but-unverified. The interval is a module constant so tests can zero it.
+    """
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(AMS_POLL_INTERVAL)
+        data = printer.status()
+        if isinstance(data, dict) and predicate(data):
+            return data
+    return None
+
+
+def _observe_tray(printer, predicate, *, attempts=5):
+    """The tray-record variant of ``_observe``: the predicate sees the normalised AMS state.
+
+    The AMS block arrives intermittently on the A1; snapshots without it keep
+    the poll going rather than failing the read-back.
+    """
+    seen = []
+
+    def _check(data):
+        parsed = parse_ams(data)
+        if parsed is not None and predicate(parsed):
+            seen.append(parsed)
+            return True
+        return False
+
+    return _observe(printer, _check, attempts=attempts) and seen[0]
+
+
+def cmd_ams(args, ctx=None):
+    """Dispatcher for the `ams` subcommand group."""
+    action = getattr(args, "ams_action", "") or ""
+    handler = {
+        "status": cmd_ams_status,
+        "set": cmd_ams_set,
+        "change": cmd_ams_change,
+        "retry-load": cmd_ams_retry_load,
+    }.get(action)
+    if handler is None:
+        abort(
+            f"Unknown ams action {action!r}.",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="config",
+        )
+    handler(args, ctx)
+
+
+def cmd_ams_status(args, ctx=None):
+    """Show the AMS trays: type, colour, remaining filament, what is active."""
+    ctx = ctx or RuntimeContext.for_request(args)
+    from bambu_cli.commands.status import print_ams_view
+
+    printer = ctx.printer()
+    data = printer.status()
+    parsed = parse_ams(data if isinstance(data, dict) else {})
+    print_ams_view(parsed, indent="")
+    if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import AmsStatus
+
+        emit_json(AmsStatus(status="ok", command="ams", ams=parsed))
+    return parsed
+
+
+def cmd_ams_set(args, ctx=None):
+    """Edit a slot's filament identity (type, colour, nozzle temps)."""
+    ctx = ctx or RuntimeContext.for_request(args)
+    unit = int(getattr(args, "unit", 0) or 0)
+    slot = int(args.slot)
+    tray_type = str(args.tray_type).strip().upper()
+    _validate_unit(unit)
+    _validate_slot(slot)
+
+    payload = {
+        "sequence_id": get_sequence_id(),
+        "command": "ams_filament_setting",
+        "ams_id": unit,
+        "tray_id": slot,
+        "tray_type": tray_type,
+        "tray_color": _wire_color(str(args.color)) if getattr(args, "color", None) else "",
+    }
+    tray_info_idx = getattr(args, "tray_info_idx", None)
+    if tray_info_idx:
+        payload["tray_info_idx"] = str(tray_info_idx).strip().upper()
+    temp_min = getattr(args, "nozzle_temp_min", None)
+    temp_max = getattr(args, "nozzle_temp_max", None)
+    if (temp_min is None) != (temp_max is None):
+        abort(
+            "Pass both --nozzle-temp-min and --nozzle-temp-max, or neither.",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="config",
+        )
+    if temp_min is not None and temp_max is not None:
+        payload["nozzle_temp_min"] = int(temp_min)
+        payload["nozzle_temp_max"] = int(temp_max)
+
+    printer = ctx.printer()
+    _send_ams_command(
+        printer,
+        payload,
+        extra={"unit": unit, "slot": slot, "tray_type": tray_type},
+    )
+
+    # The firmware usually does not ack ams_filament_setting; the change shows
+    # up in the next report. Verify by reading the tray record back.
+    tray_key = unit * 4 + slot
+
+    def _applied(parsed):
+        for unit_view in parsed.get("units") or []:
+            for tray in unit_view.get("trays") or []:
+                absolute = (unit_view.get("id") or 0) * 4 + (tray.get("slot") or 0)
+                if absolute == tray_key and tray.get("type") == tray_type:
+                    return True
+        return False
+
+    applied = _observe_tray(printer, _applied) is not None
+    if applied:
+        logger.info(f"🏷️  AMS {unit}·{slot + 1} set to {tray_type} (verified in the printer's report)")
+    else:
+        logger.warning(
+            f"🏷️  Sent the filament setting for AMS {unit}·{slot + 1} ({tray_type}), "
+            "but the printer's report did not show it applied yet. Check plate ams status."
+        )
+    if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import AmsSet
+
+        emit_json(
+            AmsSet(
+                status="ams_filament_set",
+                command="ams",
+                unit=unit,
+                slot=slot,
+                tray_type=tray_type,
+                set=True,
+                applied=applied,
+            )
+        )
+
+
+def cmd_ams_change(args, ctx=None):
+    """Switch the printer to another AMS slot (feeds filament; needs --confirm)."""
+    ctx = ctx or RuntimeContext.for_request(args)
+    unit = int(getattr(args, "unit", 0) or 0)
+    slot = int(args.slot)
+    _validate_unit(unit)
+    _validate_slot(slot)
+
+    if not getattr(args, "confirm", False):
+        logger.warning("⚠️  This will FEED filament from AMS slot %s. Add --confirm to proceed.", slot + 1)
+        if bool(_namespace_get(args, "json", False)):
+            from bambu_cli.contracts import AmsChange
+
+            emit_json(
+                AmsChange(
+                    status="confirmation_required",
+                    command="ams",
+                    changed=False,
+                    next_command=["ams", "change", "--slot", str(slot), "--confirm", "--json"],
+                )
+            )
+        abort("", exit_code=EXIT_COMMAND_ERROR)
+
+    printer = ctx.printer()
+
+    # curr_temp: the printer's current nozzle temperature; Bambu Studio passes
+    # 210 when it does not know better. Without --temp the target is the
+    # current temperature (feed at whatever the printer is already at).
+    temp = getattr(args, "temp", None)
+    data = printer.status()
+    curr_temp = 210
+    if isinstance(data, dict) and data.get("nozzle_temper") is not None:
+        try:
+            curr_temp = int(data["nozzle_temper"])
+        except (TypeError, ValueError):
+            curr_temp = 210
+    tar_temp = int(temp) if temp is not None else curr_temp
+
+    payload = {
+        "sequence_id": get_sequence_id(),
+        # The firmware only knows ``ams_change_filament`` (the shape Bambu
+        # Studio sends); plain ``ams_change`` is silently ignored.
+        "command": "ams_change_filament",
+        "ams_id": unit,
+        # ``target`` is the absolute tray id (unit * 4 + slot); upstream sends
+        # the unit id itself when that computes to 0, which is the same value.
+        "target": unit * 4 + slot,
+        "slot_id": slot,
+        "curr_temp": curr_temp,
+        "tar_temp": tar_temp,
+        # A GUI dialog upstream; the CLI bypasses the temperature check.
+        "temper_check": False,
+    }
+
+    _send_ams_command(
+        printer,
+        payload,
+        extra={"unit": unit, "slot": slot, "changed": False},
+    )
+
+    # Verify the switch took: the report's active tray moves to the target.
+    tray_key = unit * 4 + slot
+    applied = _observe_tray(printer, lambda parsed: parsed.get("active_tray") == tray_key) is not None
+    if applied:
+        logger.info(f"🔄 Switched to AMS {unit}·{slot + 1} (active tray confirmed in the printer's report)")
+    else:
+        logger.warning(
+            f"🔄 Sent the switch to AMS {unit}·{slot + 1}, but the printer's report did not show it active yet. "
+            "Feeding can take a while; check plate ams status."
+        )
+    if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import AmsChange
+
+        emit_json(AmsChange(status="ams_tray_changed", command="ams", changed=True, applied=applied))
+
+
+def cmd_ams_retry_load(args, ctx=None):
+    """After a runout pause: retry the load; the printer auto-matches a backup spool.
+
+    The recovery flow the printer's own pause screen drives: a runout pauses the
+    print, ``ams_control resume`` re-arms the load state machine, and the
+    firmware picks a matching spool itself — same filament type, nearest colour
+    — and resumes printing. Verified live on the A1 (01.05.00.00) with a BMCU
+    reporting as AMS Lite: the print continued on another slot's PLA at 220 °C.
+    A direct ``ams_change_filament`` slot command is ignored by the tested
+    firmware in that paused state, so the slot choice belongs to the printer's
+    auto-match, not to this command.
+    """
+    ctx = ctx or RuntimeContext.for_request(args)
+    if not getattr(args, "confirm", False):
+        logger.warning(
+            "⚠️  This will RETRY LOADING filament: the printer auto-matches a backup spool and feeds it. "
+            "Add --confirm to proceed."
+        )
+        if bool(_namespace_get(args, "json", False)):
+            from bambu_cli.contracts import AmsRetryLoad
+
+            emit_json(
+                AmsRetryLoad(
+                    status="confirmation_required",
+                    command="ams",
+                    resumed=False,
+                    next_command=["ams", "retry-load", "--confirm", "--json"],
+                )
+            )
+        abort("", exit_code=EXIT_COMMAND_ERROR)
+
+    printer = ctx.printer()
+    _send_ams_command(
+        printer,
+        {"sequence_id": get_sequence_id(), "command": "ams_control", "param": "resume"},
+        extra={"resumed": False},
+    )
+
+    # Feeding (and any purge) takes longer than the default read-back window:
+    # the success signal is the print running again, which the live test showed
+    # arriving within ~20 s of the retry.
+    resumed = _observe(printer, lambda data: data.get("gcode_state") == "RUNNING", attempts=30) is not None
+    if resumed:
+        logger.info("🔄 Load retried: the printer is printing again (auto-matched backup spool)")
+    else:
+        logger.warning(
+            "🔄 Sent the load retry, but the printer did not resume printing yet. "
+            "No matching backup spool, or the feed needs attention on the printer's screen."
+        )
+    if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import AmsRetryLoad
+
+        emit_json(AmsRetryLoad(status="ams_retry_load", command="ams", resumed=True, applied=resumed))

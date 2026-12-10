@@ -13,7 +13,11 @@ than pydantic models.
 
 from bambu_cli.contracts.base import Contract, all_contracts
 from bambu_cli.contracts.models import (
+    AmsChange,
+    AmsRetryLoad,
+    AmsSet,
     AmsState,
+    AmsStatus,
     AmsTray,
     AmsUnit,
     ConfigCmd,
@@ -38,6 +42,7 @@ from bambu_cli.contracts.models import (
     PreflightCheck,
     Preview,
     Print,
+    PrinterProfileSummary,
     PrinterState,
     ProcessSettings,
     RemoteFile,
@@ -55,7 +60,11 @@ from bambu_cli.contracts.models import (
 )
 
 __all__ = [
+    "AmsChange",
+    "AmsRetryLoad",
+    "AmsSet",
     "AmsState",
+    "AmsStatus",
     "AmsTray",
     "AmsUnit",
     "ConfigCmd",
@@ -80,6 +89,7 @@ __all__ = [
     "Preflight",
     "PreflightCheck",
     "Print",
+    "PrinterProfileSummary",
     "PrinterState",
     "Preview",
     "ProcessSettings",

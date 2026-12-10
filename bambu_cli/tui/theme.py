@@ -31,26 +31,34 @@ PLATE_DARK = Theme(
         "ui-track": "#646F80",
         "focus-bg": "#1F6F69",
         "focus-fg": "#FFFFFF",
+        "footer-key-foreground": "#F59E0B",
+        "field-prompt-fg": "#9E9FA2",
+        "field-focus-prompt-fg": "#E6F2F0",
+        "field-invalid-focus-prompt-fg": "#E8E1E1",
     },
 )
 
 PLATE_LIGHT = Theme(
     name="platecli-light",
-    primary="#0F766E",
+    primary="#0C665F",
     secondary="#0369A1",
     accent="#B45309",
     foreground="#1F2328",
     background="#F6F8FA",
     surface="#FFFFFF",
     panel="#E3E8EE",
-    success="#15803D",
-    warning="#A16207",
+    success="#136832",
+    warning="#854D0E",
     error="#B91C1C",
     dark=False,
     variables={
         "ui-track": "#76808C",
         "focus-bg": "#0F766E",
         "focus-fg": "#FFFFFF",
+        "footer-key-foreground": "#92400E",
+        "field-prompt-fg": "#626364",
+        "field-focus-prompt-fg": "#EEF7F6",
+        "field-invalid-focus-prompt-fg": "#221C1D",
     },
 )
 

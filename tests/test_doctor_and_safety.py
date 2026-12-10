@@ -60,6 +60,7 @@ class TestBambuDoctor(unittest.TestCase):
         self.assertEqual(getattr(cm.exception, "exit_code", getattr(cm.exception, "code", None)), 2)
         mock_logger.error.assert_any_call("   ❌ FTPS connection failed: FTPS Fail")
 
+    @patch("bambu_cli.interactive.core.slicer_preflight_problem", return_value=None)
     @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="a" * 64)
     @patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[{"name": "ota", "sw_ver": "01.05.00.00"}])
     @patch("bambu_cli.protocols.mqtt.get_status")
@@ -67,7 +68,7 @@ class TestBambuDoctor(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     @patch("builtins.open")
     def test_cmd_doctor_success(
-        self, mock_file_open, mock_logger, mock_get_ftp, mock_get_status, mock_get_ver, mock_probe
+        self, mock_file_open, mock_logger, mock_get_ftp, mock_get_status, mock_get_ver, mock_probe, _mock_slicer
     ):
         from bambu_cli.commands import cmd_doctor
         import tempfile
@@ -102,6 +103,36 @@ class TestBambuDoctor(unittest.TestCase):
         self.assertTrue(
             any_caps_open, "Expected a randomly generated printer_capabilities_*.json to be opened for writing"
         )
+
+    @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="a" * 64)
+    @patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[{"name": "ota", "sw_ver": "01.05.00.00"}])
+    @patch("bambu_cli.protocols.mqtt.get_status")
+    @patch("bambu_cli.printer.BambuPrinter.get_ftp_client")
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_cmd_doctor_missing_slicer_warns_and_exits_zero(
+        self, mock_logger, mock_get_ftp, mock_get_status, mock_get_ver, mock_probe
+    ):
+        import argparse
+        import tempfile
+
+        from bambu_cli.commands import cmd_doctor
+
+        mock_get_status.return_value = {"hw_ver": "P1P", "sw_ver": "01.05.00.00"}
+        mock_get_ftp.return_value.__enter__.return_value = MagicMock()
+        with tempfile.TemporaryDirectory() as td:
+            args = argparse.Namespace(json=True, output=os.path.join(td, "caps.json"))
+            with patch("bambu_cli.utils.emit_json") as mock_emit:
+                cmd_doctor(args)
+
+        infos = [call[0][0] for call in mock_logger.info.call_args_list]
+        warnings = [call[0][0] for call in mock_logger.warning.call_args_list]
+        self.assertFalse(any("All checks passed!" in msg for msg in infos))
+        self.assertTrue(any("OrcaSlicer" in msg and "plate setup" in msg for msg in warnings))
+        self.assertTrue(any("Pre-sliced" in msg for msg in warnings))
+        payload = mock_emit.call_args[0][0]
+        self.assertEqual(payload["status"], "ok")
+        self.assertIs(payload["slicer_ready"], False)
+        self.assertIn("OrcaSlicer", payload["slicer_warning"])
 
     @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="a" * 64)
     @patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[{"name": "ota", "sw_ver": "01.05.00.00"}])
@@ -224,6 +255,8 @@ class TestBambuDryRun(unittest.TestCase):
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer = _test_printer()
         printer.get_ftp_client = mock_get_ftp
+        # Layout probe already answered (no FTP round-trip in these tests).
+        printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
         mock_get_status.return_value = {"status": "idle"}
 
@@ -349,6 +382,10 @@ class TestBambuSecurity(unittest.TestCase):
             patch("os.access", return_value=True),
             patch("os.path.isdir", return_value=True),
             patch("os.listdir", return_value=["0.20mm Standard @BBL P1P.json"]),
+            patch(
+                "bambu_cli.slicer.cmd._resolve_filament_profile",
+                return_value=("/tmp/mock_profiles/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
+            ),
             patch("builtins.open", side_effect=custom_open),
             patch("json.load", side_effect=custom_load),
             patch("tempfile.NamedTemporaryFile"),
@@ -394,8 +431,8 @@ class TestDoctorRedaction(unittest.TestCase):
             cmd_doctor(args)
 
         logged = self._logged(mock_logger)
-        self.assertIn(f"   [2/3] Verifying MQTT connectivity to <redacted>:{settings.mqtt_port}...", logged)
-        self.assertIn("   [3/3] Verifying FTPS connectivity to <redacted>:990...", logged)
+        self.assertIn(f"   [2/4] Verifying MQTT connectivity to <redacted>:{settings.mqtt_port}...", logged)
+        self.assertIn("   [3/4] Verifying FTPS connectivity to <redacted>:990...", logged)
         self.assertFalse(
             [line for line in logged if settings.printer_ip in line],
             f"doctor human output leaked the printer IP {settings.printer_ip}",
@@ -429,8 +466,8 @@ class TestDoctorRedaction(unittest.TestCase):
             cmd_doctor(args)
 
         logged = self._logged(mock_logger)
-        self.assertIn(f"   [2/3] Verifying MQTT connectivity to {settings.printer_ip}:{settings.mqtt_port}...", logged)
-        self.assertIn(f"   [3/3] Verifying FTPS connectivity to {settings.printer_ip}:990...", logged)
+        self.assertIn(f"   [2/4] Verifying MQTT connectivity to {settings.printer_ip}:{settings.mqtt_port}...", logged)
+        self.assertIn(f"   [3/4] Verifying FTPS connectivity to {settings.printer_ip}:990...", logged)
         self.assertFalse([line for line in logged if "<redacted>:" in line])
 
     @patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[{"name": "ota", "sw_ver": "01.05.00.00"}])

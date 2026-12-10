@@ -18,21 +18,32 @@ import pytest
 
 
 @contextlib.contextmanager
-def _capture_bambu_warnings():
-    """Collect WARNING+ records emitted on the 'bambu' logger."""
+def _capture_bambu_logs(level=logging.INFO):
+    """Collect records at *level*+ emitted on the 'bambu' logger."""
     records = []
 
     class _Collector(logging.Handler):
         def emit(self, record):
             records.append(record)
 
-    handler = _Collector(level=logging.WARNING)
+    handler = _Collector(level=level)
     log = logging.getLogger("bambu")
+    previous_level = log.level
+    if log.getEffectiveLevel() > level:
+        log.setLevel(level)
     log.addHandler(handler)
     try:
         yield records
     finally:
         log.removeHandler(handler)
+        log.setLevel(previous_level)
+
+
+@contextlib.contextmanager
+def _capture_bambu_warnings():
+    """Collect WARNING+ records emitted on the 'bambu' logger."""
+    with _capture_bambu_logs(level=logging.WARNING) as records:
+        yield records
 
 
 from bambu_cli import bambu  # noqa: E402
@@ -220,6 +231,40 @@ def test_print_failure_detail_flows_through(tmp_path, capsys):
     assert ctx.last_error["command"] == "print"
 
 
+def test_print_failure_non_json_logs_recovery_hint_and_status(tmp_path):
+    ready = tmp_path / "model.3mf"
+    ready.write_bytes(sliced_3mf_bytes())
+    args = _parse(["job", str(ready), "--confirm"])
+    steps = default_steps(
+        upload=fake_upload("model.3mf"),
+        print_=failing_step("print", 4, "Printer busy", failed_step="mqtt"),
+    )
+    with _capture_bambu_warnings() as records:
+        with pytest.raises((SystemExit, BambuError)) as excinfo:
+            _run_job(_ctx(), args, steps)
+    assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == 4
+    messages = [record.getMessage() for record in records]
+    assert any(
+        "Upload succeeded but print start was not confirmed." in msg and "plate status" in msg for msg in messages
+    ), messages
+    assert all("--json" not in msg for msg in messages), messages
+
+
+def test_upload_failure_non_json_skips_recovery_warning(tmp_path):
+    ready = tmp_path / "model.3mf"
+    ready.write_bytes(sliced_3mf_bytes())
+    args = _parse(["job", str(ready), "--confirm"])
+    steps = default_steps(upload=failing_step("upload", 2, "FTPS connection refused", failed_step="ftps"))
+    with _capture_bambu_warnings() as records:
+        with pytest.raises((SystemExit, BambuError)) as excinfo:
+            _run_job(_ctx(), args, steps)
+    assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == 2
+    warnings = [record for record in records if record.levelno == logging.WARNING]
+    errors = [record.getMessage() for record in records if record.levelno == logging.ERROR]
+    assert warnings == []
+    assert errors == ["FTPS connection refused"]
+
+
 # ---------------------------------------------------------------------------
 # next_command payloads
 # ---------------------------------------------------------------------------
@@ -247,6 +292,55 @@ def test_uploaded_not_printed_next_command(tmp_path, capsys):
     payload = _read_json(capsys)
     assert payload["status"] == "uploaded_not_printed"
     assert payload["next_command"] == ["print", "model.3mf", "--confirm", "--json"]
+
+
+def test_uploaded_not_printed_non_json_logs_direct_print_command(tmp_path):
+    ready = tmp_path / "model.3mf"
+    ready.write_bytes(sliced_3mf_bytes(plates=(2,)))
+    args = _parse(
+        [
+            "job",
+            str(ready),
+            "--use-ams",
+            "--ams-mapping",
+            "0,1",
+            "--timelapse",
+        ]
+    )
+    steps = default_steps(upload=fake_upload("model.3mf"))
+    with _capture_bambu_warnings() as records:
+        _run_job(_ctx(), args, steps)
+    messages = [record.getMessage() for record in records]
+    expected = "plate print model.3mf --confirm --use-ams --ams-mapping 0,1 --timelapse --plate 2"
+    assert any(expected in msg for msg in messages), messages
+    assert all("Re-run with --confirm" not in msg for msg in messages), messages
+    assert all("--json" not in msg for msg in messages), messages
+
+
+def test_uploaded_only_non_json_logs_direct_print_command(tmp_path):
+    ready = tmp_path / "model.3mf"
+    ready.write_bytes(sliced_3mf_bytes(plates=(2,)))
+    args = _parse(["job", str(ready), "--upload-only", "--skip-bed-leveling"])
+    steps = default_steps(upload=fake_upload("model.3mf"))
+    with _capture_bambu_logs(logging.INFO) as records:
+        _run_job(_ctx(), args, steps)
+    messages = [record.getMessage() for record in records]
+    expected = "plate print model.3mf --confirm --skip-bed-leveling --plate 2"
+    assert any(expected in msg for msg in messages), messages
+    assert all("--json" not in msg for msg in messages), messages
+
+
+@pytest.mark.parametrize("extra_flag", [(), ("--upload-only",)])
+def test_uploaded_non_json_quotes_remote_filename_with_spaces(tmp_path, extra_flag):
+    ready = tmp_path / "my model.3mf"
+    ready.write_bytes(sliced_3mf_bytes())
+    args = _parse(["job", str(ready), *extra_flag])
+    steps = default_steps(upload=fake_upload("my model.3mf"))
+    with _capture_bambu_logs(logging.INFO) as records:
+        _run_job(_ctx(), args, steps)
+    messages = [record.getMessage() for record in records]
+    assert any("plate print 'my model.3mf' --confirm" in msg for msg in messages), messages
+    assert all("--json" not in msg for msg in messages), messages
 
 
 def test_uploaded_next_command_includes_ams_and_flags(tmp_path, capsys):
@@ -1272,3 +1366,105 @@ def test_unacknowledged_print_start_leaves_printed_unknown(tmp_path, capsys):
     assert payload["print_error"]["sent"] is True
     assert "check `plate status` before printing again" in payload["error"]
     assert payload["next_command"] == ["status", "--json"]
+
+
+@pytest.mark.parametrize("extra", [["--upload-only"], ["--dry-run"]])
+def test_presliced_3mf_job_opens_zip_once_and_skips_hash_without_json(tmp_path, extra, monkeypatch):
+    """A local pre-sliced 3MF job opens zipfile.ZipFile once and skips SHA-256 without --json/--expect-plan."""
+    from bambu_cli.commands.files import cmd_upload
+    from bambu_cli.job import plan as job_plan
+
+    ready = tmp_path / "model.3mf"
+    ready.write_bytes(sliced_3mf_bytes())
+
+    zip_opens = []
+    real_zip = zipfile.ZipFile
+
+    def counting_zip(file, *args, **kwargs):
+        zip_opens.append(str(file))
+        return real_zip(file, *args, **kwargs)
+
+    hash_calls = []
+    real_hash = job_plan._local_file_sha256
+
+    def counting_hash(path):
+        hash_calls.append(path)
+        return real_hash(path)
+
+    monkeypatch.setattr(zipfile, "ZipFile", counting_zip)
+    monkeypatch.setattr(job_plan, "_local_file_sha256", counting_hash)
+
+    class _StubPrinter:
+        simulation_mode = False
+        last_size_verified = True
+
+        def status(self, *a, **kw):
+            return {"gcode_state": "IDLE"}
+
+        def remote_file_path(self, filename, timeout=None):
+            return f"/model/{filename}"
+
+        def upload_file(self, local, remote, **kw):
+            return True
+
+    ctx = _ctx()
+    ctx._printer = _StubPrinter()
+    args = _parse(["job", str(ready), *extra])
+    steps = JobSteps(upload=lambda ns: cmd_upload(ns, ctx=ctx))
+    _run_job(ctx, args, steps)
+
+    assert len(zip_opens) == 1
+    assert hash_calls == []
+
+
+def test_zip_extracting_presliced_3mf_inspects_extracted_file_and_refuses_hot_gcode(tmp_path):
+    """Replacing state.source_path after ZIP extraction must inspect the extracted 3MF, not reuse stale state."""
+    from bambu_cli.commands.files import cmd_upload
+
+    # Clean pre-sliced 3MF inside a ZIP succeeds end-to-end.
+    clean_zip = tmp_path / "clean_bundle.zip"
+    with zipfile.ZipFile(clean_zip, "w") as zf:
+        zf.writestr("nested.3mf", sliced_3mf_bytes())
+
+    class _StubPrinter:
+        simulation_mode = False
+        last_size_verified = True
+
+        def __init__(self):
+            self.uploads = []
+
+        def status(self, *a, **kw):
+            return {"gcode_state": "IDLE"}
+
+        def remote_file_path(self, filename, timeout=None):
+            return f"/model/{filename}"
+
+        def upload_file(self, local, remote, **kw):
+            self.uploads.append(remote)
+            return True
+
+    ctx = _ctx()
+    printer = _StubPrinter()
+    ctx._printer = printer
+    args = _parse(["job", str(clean_zip), "--upload-only"])
+    _run_job(ctx, args, JobSteps(upload=lambda ns: cmd_upload(ns, ctx=ctx)))
+    assert printer.uploads == ["/model/nested.3mf"]
+
+    # Hot pre-sliced 3MF inside a ZIP is still refused before upload.
+    hot_3mf = tmp_path / "hot_inner.3mf"
+    with zipfile.ZipFile(hot_3mf, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("Metadata/plate_1.gcode", "G28\nM104 S400\n")
+    hot_zip = tmp_path / "hot_bundle.zip"
+    with zipfile.ZipFile(hot_zip, "w") as zf:
+        zf.writestr("hot.3mf", hot_3mf.read_bytes())
+
+    ctx_hot = _ctx()
+    hot_printer = _StubPrinter()
+    ctx_hot._printer = hot_printer
+    args_hot = _parse(["job", str(hot_zip), "--upload-only"])
+    with pytest.raises((SystemExit, BambuError)) as excinfo:
+        _run_job(ctx_hot, args_hot, JobSteps(upload=lambda ns: cmd_upload(ns, ctx=ctx_hot)))
+    assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == EXIT_FILE_ERROR
+    assert hot_printer.uploads == []
+

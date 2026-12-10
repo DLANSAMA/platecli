@@ -273,7 +273,11 @@ def _add_job_arguments(parser):
         default=DEFAULT_MAX_DOWNLOAD_MB,
         help=f"Maximum URL download and ZIP extraction size in MB (default: {DEFAULT_MAX_DOWNLOAD_MB})",
     )
-    parser.add_argument("--quality", default="standard", help="draft/standard/high (default: standard)")
+    parser.add_argument(
+        "--quality",
+        default="standard",
+        help="draft/standard/high/fine or numeric layer height like 0.12, 0.16, 0.20, 0.24, 0.28 (default: standard)",
+    )
     parser.add_argument("--filament", type=str, default="PLA Basic", help="Filament type (e.g. 'PLA Basic', 'PETG')")
     parser.add_argument("--infill", type=int, default=15, help="Infill density %% (default: 15)")
     parser.add_argument("--pattern", default="3dhoneycomb", help="Infill pattern (default: 3dhoneycomb)")
@@ -395,6 +399,12 @@ def get_global_parser():
         "--upload-timeout", type=positive_seconds, default=argparse.SUPPRESS, help="Timeout in seconds for file uploads"
     )
     global_parser.add_argument(
+        "--printer",
+        metavar="NAME",
+        default=argparse.SUPPRESS,
+        help="Target printer profile name from config.json (falls back to PLATE_PRINTER env var); may appear before or after the subcommand",
+    )
+    global_parser.add_argument(
         "--allow-private-ips",
         action="store_true",
         default=argparse.SUPPRESS,
@@ -442,6 +452,53 @@ def build_parser():
 
     p_stop = sub.add_parser("stop", parents=[get_global_parser()], help="Stop current print")
     p_stop.add_argument("--confirm", action="store_true", help="Confirm stop")
+
+    p_ams = sub.add_parser(
+        "ams", parents=[get_global_parser()], help="AMS control: status, filament settings, slot switch"
+    )
+    ams_sub = p_ams.add_subparsers(dest="ams_action", required=True)
+
+    p_ams_status = ams_sub.add_parser("status", help="Show AMS trays: filament, colour, remaining, active")
+    p_ams_status.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
+    )
+
+    p_ams_set = ams_sub.add_parser("set", help="Edit a slot's filament type, colour and nozzle temps")
+    p_ams_set.add_argument("--unit", type=int, default=0, help="AMS unit index (default 0)")
+    p_ams_set.add_argument("--slot", type=int, required=True, help="AMS slot index, 0-15")
+    p_ams_set.add_argument("--type", dest="tray_type", required=True, help="Filament type, e.g. PLA or PETG")
+    p_ams_set.add_argument("--color", help="Filament colour, 6 or 8 hex digits (RRGGBB or RRGGBBAA)")
+    p_ams_set.add_argument(
+        "--tray-info-idx",
+        help=(
+            "Filament profile code the firmware needs with the identity, e.g. GFA01 for Bambu PLA Matte. "
+            "Without it the A1 (01.05.00.00) silently ignores the setting; find the code in Bambu Studio's "
+            "filament profile (filament_id) for the spool you loaded."
+        ),
+    )
+    p_ams_set.add_argument("--nozzle-temp-min", type=int, help="Minimum nozzle temperature for this filament")
+    p_ams_set.add_argument("--nozzle-temp-max", type=int, help="Maximum nozzle temperature for this filament")
+    p_ams_set.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
+    )
+
+    p_ams_change = ams_sub.add_parser("change", help="Switch to another AMS slot (feeds filament)")
+    p_ams_change.add_argument("--unit", type=int, default=0, help="AMS unit index (default 0)")
+    p_ams_change.add_argument("--slot", type=int, required=True, help="AMS slot index, 0-15")
+    p_ams_change.add_argument("--temp", type=int, help="Nozzle target temperature to heat before feeding")
+    p_ams_change.add_argument("--confirm", action="store_true", help="Confirm switching slots")
+    p_ams_change.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
+    )
+
+    p_ams_retry = ams_sub.add_parser(
+        "retry-load",
+        help="After a runout pause: retry the load; the printer auto-matches a backup spool",
+    )
+    p_ams_retry.add_argument("--confirm", action="store_true", help="Confirm feeding filament")
+    p_ams_retry.add_argument(
+        "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
+    )
 
     p_upload = sub.add_parser("upload", parents=[get_global_parser()], help="Upload file to printer")
     p_upload.add_argument("file", help="Path to .3mf or .gcode file")
@@ -497,7 +554,11 @@ def build_parser():
 
     p_slice = sub.add_parser("slice", parents=[get_global_parser()], help="Slice a model file into .3mf")
     p_slice.add_argument("file", nargs="?", help="Path to .stl, .step, .stp, .obj, or .3mf file")
-    p_slice.add_argument("--quality", default="standard", help="draft/standard/high (default: standard)")
+    p_slice.add_argument(
+        "--quality",
+        default="standard",
+        help="draft/standard/high/fine or numeric layer height like 0.12, 0.16, 0.20, 0.24, 0.28 (default: standard)",
+    )
     p_slice.add_argument("--filament", type=str, default="PLA Basic", help="Filament type (e.g. 'PLA Basic', 'PETG')")
     p_slice.add_argument("--infill", type=int, default=15, help="Infill density %% (default: 15)")
     p_slice.add_argument("--pattern", default="3dhoneycomb", help="Infill pattern (default: 3dhoneycomb)")
@@ -612,12 +673,23 @@ def build_parser():
     p_preflight.add_argument("--strict", action="store_true", help="Treat warnings as failures")
 
     p_config = sub.add_parser(
-        "config", parents=[get_global_parser()], help="Show the effective config (redacted) or validate it locally"
+        "config",
+        parents=[get_global_parser()],
+        help="Show, validate, list, switch, or remove printer profiles in config.json",
     )
     p_config.add_argument(
         "action",
-        choices=["show", "validate"],
-        help="show: print config path and redacted contents; validate: run config checks",
+        choices=["show", "validate", "list", "use", "remove"],
+        help=(
+            "show: print config path and redacted contents; validate: run config checks; "
+            "list: list configured printer profiles; use: set default printer profile; "
+            "remove: remove a printer profile"
+        ),
+    )
+    p_config.add_argument(
+        "name",
+        nargs="?",
+        help="Printer profile name (required for 'use' and 'remove')",
     )
     p_config.add_argument("--strict", action="store_true", help="validate: treat warnings as failures")
 
@@ -644,6 +716,11 @@ def build_parser():
     p_setup.add_argument("--insecure-tls", action="store_true", help="Disable TLS verification entirely (last resort)")
     p_setup.add_argument(
         "--scan-timeout", type=positive_seconds, help="Custom duration for local printer network scanning"
+    )
+    p_setup.add_argument(
+        "--manual",
+        action="store_true",
+        help="Skip mDNS printer discovery and enter connection details manually in interactive setup",
     )
     p_setup.add_argument(
         "--migrate-access-code",
