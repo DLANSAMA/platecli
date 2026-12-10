@@ -319,6 +319,16 @@ TrayCard > .tray--muted { color: $text-muted; }
     display: block;
 }
 
+#feed-label,
+#feed-set {
+    display: none;
+}
+
+#feed-label.shown,
+#feed-set.shown {
+    display: block;
+}
+
 #prepare-status {
     color: $text-muted;
     height: auto;
@@ -630,6 +640,11 @@ HelpScreen {
     border-title-style: bold;
 }
 
+#orient-view:focus {
+    border: round $accent;
+    border-title-color: $accent;
+}
+
 #orient-side {
     width: 40;
     height: 100%;
@@ -643,6 +658,27 @@ HelpScreen {
 #orient-faces {
     height: auto;
     padding: 1 0;
+}
+
+#orient-controls {
+    height: auto;
+    padding: 0 0 1 0;
+}
+
+.orient-btn-row {
+    height: auto;
+    width: 100%;
+    margin: 0 0 0 0;
+}
+
+.orient-btn-row Button {
+    width: 1fr;
+    min-width: 6;
+    margin: 0 1 0 0;
+}
+
+.orient-btn-row Button:last-of-type {
+    margin: 0;
 }
 
 #orient-keys {
