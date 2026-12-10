@@ -735,7 +735,7 @@ async def test_confirm_modal_prints_selected_non_active_tray_and_refuses_on_remo
     steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
 
     async def _prepare_slot1(pilot):
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         screen = pilot.app.screen
         assert isinstance(screen, PrepareScreen)
