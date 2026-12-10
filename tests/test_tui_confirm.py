@@ -149,8 +149,8 @@ def _text(widget) -> str:
 
 
 async def _prepare_to_preview(pilot, source):
-    """dashboard → n → source → prepared preview; returns the prepare screen."""
-    await pilot.press("n")
+    """dashboard → ctrl+n → source → prepared preview; returns the prepare screen."""
+    await pilot.press("ctrl+n")
     await _settle(pilot)
     screen = pilot.app.screen
     assert isinstance(screen, PrepareScreen)
@@ -325,7 +325,7 @@ async def test_ams_mapping_absent_when_user_changes_material(tmp_path):
     app = PlateApp(_args(), _deps(steps, ams_detector=detector))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         screen = pilot.app.screen
         # The user overrides the detected PETG with ABS.
@@ -713,6 +713,74 @@ async def test_confirm_modal_mid_upload_ignores_navigation_and_quit_keys(tmp_pat
             assert isinstance(app.screen, PrepareScreen)
     finally:
         gate.set()
+
+
+# ---------------------------------------------------------------------------
+# Unified filament source selector in ConfirmModal
+# ---------------------------------------------------------------------------
+
+
+async def test_confirm_modal_prints_selected_non_active_tray_and_refuses_on_removal(tmp_path):
+    from textual.widgets import Input, RadioButton
+
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    trays_ok = [
+        AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FFFFFF", remain=80, active=True),
+        AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", color="0000FF", remain=60, active=False),
+    ]
+    job = Recorder()
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
+
+    async def _prepare_slot1(pilot):
+        await pilot.press("n")
+        await _settle(pilot)
+        screen = pilot.app.screen
+        assert isinstance(screen, PrepareScreen)
+        screen.query_one("#feed-slot-1", RadioButton).value = True
+        await pilot.pause()
+        screen.query_one("#source-input", Input).value = stl
+        screen.query_one("#source-input", Input).focus()
+        await pilot.press("enter")
+        await _settle(pilot)
+        return screen
+
+    # 1. Non-active A2 (PETG) passes verification and maps to slot 1.
+    app = PlateApp(_args(), _deps(steps, ams_detector=lambda _args: trays_ok))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_slot1(pilot)
+        modal = await _open_modal(pilot, screen)
+        assert "AMS A2 (PETG)" in _text(modal.query_one("#confirm-summary", Static))
+        await _press_button(pilot, modal, "#confirm-print")
+
+    assert len(job.calls) == 1
+    assert job.calls[0].use_ams is True
+    assert job.calls[0].ams_mapping == "1"
+
+    # 2. If A2 is emptied before confirm, print is refused and sliced file stays intact.
+    job2 = Recorder()
+    steps2 = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job2)
+    reads = {"n": 0}
+
+    def emptied_detector(_args):
+        reads["n"] += 1
+        return trays_ok if reads["n"] == 1 else [trays_ok[0]]
+
+    app2 = PlateApp(_args(), _deps(steps2, ams_detector=emptied_detector))
+    async with app2.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_slot1(pilot)
+        modal = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal, "#confirm-print")
+        status = _text(modal.query_one("#confirm-status", Static))
+        assert isinstance(pilot.app.screen, ConfirmModal)
+        await _press_button(pilot, modal, "#confirm-cancel")
+
+    assert job2.calls == []
+    assert "PETG in AMS A2 is no longer loaded" in status
 
 
 async def test_confirm_modal_tab_traversal_cycles_buttons_only(tmp_path):
