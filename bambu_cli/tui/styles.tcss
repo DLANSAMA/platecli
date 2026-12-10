@@ -520,7 +520,9 @@ HelpScreen {
 }
 
 /* Select wraps its value in SelectCurrent, which brings its own border,
-   background and padding — all of which break the one-row rhythm. */
+   background and padding — all of which break the one-row rhythm. Keep
+   SelectCurrent transparent so .settings-input owns the single background
+   layer without double-blending translucent fills. */
 .settings-input SelectCurrent {
     border: none;
     background: transparent;
@@ -528,32 +530,43 @@ HelpScreen {
     height: 1;
 }
 
-.settings-input:focus-within SelectCurrent {
-    background: $primary 40%;
+.settings-input SelectCurrent Static#label {
+    color: $field-prompt-fg;
+}
+
+.settings-input SelectCurrent.-has-value Static#label {
+    color: $foreground;
+}
+
+.settings-input:focus-within SelectCurrent Static#label {
+    color: $field-focus-prompt-fg;
+}
+
+.settings-input:focus-within SelectCurrent.-has-value Static#label {
+    color: $foreground;
 }
 
 .settings-input.-invalid SelectCurrent {
-    background: $error 25%;
     color: $error;
     text-style: bold;
+}
+
+.settings-input.-invalid SelectCurrent Static#label,
+.settings-input.-invalid SelectCurrent.-has-value Static#label {
+    color: $error;
 }
 
 .settings-input.-invalid:focus-within SelectCurrent {
-    background: $error 40%;
     color: $foreground;
     text-style: bold;
 }
 
-.-light-mode .settings-input.-invalid SelectCurrent {
-    background: $error 15%;
-    color: $error;
-    text-style: bold;
+.settings-input.-invalid:focus-within SelectCurrent Static#label {
+    color: $field-invalid-focus-prompt-fg;
 }
 
-.-light-mode .settings-input.-invalid:focus-within SelectCurrent {
-    background: $error 25%;
+.settings-input.-invalid:focus-within SelectCurrent.-has-value Static#label {
     color: $foreground;
-    text-style: bold;
 }
 
 /* The override editor: a name, a bucket, and a value. */

@@ -16,7 +16,7 @@ from bambu_cli.constants import (
     FTP_ROOT_DIR,
 )
 from bambu_cli.context import RuntimeContext
-from bambu_cli.errors import BambuError, PrinterStatusIncomplete, abort
+from bambu_cli.errors import BambuError, PrinterStatusIncomplete, TLSError, abort
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -209,11 +209,14 @@ def cmd_doctor(args, ctx=None):
         # answers only with deltas (busy, mid-print) still proves MQTT works, so fall
         # back to the liveness probe and let it pass the check.
         try:
-            st = printer.status(timeout=net_timeout, retries=0)
-        except PrinterStatusIncomplete:
-            st = printer.status(timeout=net_timeout, retries=0, require_complete=False)
-        mods = printer.get_version(timeout=net_timeout) if st else None
-        return st, mods
+            try:
+                st = printer.status(timeout=net_timeout, retries=0)
+            except PrinterStatusIncomplete:
+                st = printer.status(timeout=net_timeout, retries=0, require_complete=False)
+            mods = printer.get_version(timeout=net_timeout) if st else None
+            return st, mods, None
+        except TLSError as exc:
+            return None, None, exc
 
     def _check_ftps():
         try:
@@ -233,7 +236,7 @@ def cmd_doctor(args, ctx=None):
         with ThreadPoolExecutor(max_workers=2) as pool:
             mqtt_future = pool.submit(_check_mqtt)
             ftps_future = pool.submit(_check_ftps)
-            status, modules = mqtt_future.result()
+            status, modules, mqtt_tls_error = mqtt_future.result()
             fp, storage_layout, ftps_error = ftps_future.result()
     finally:
         if callable(release_mqtt):
@@ -253,6 +256,13 @@ def cmd_doctor(args, ctx=None):
             logger.info("      Trust-on-first-use: a hostile LAN can poison this pin. Confirm it on the printer.")
 
     logger.info(f"   [2/4] Verifying MQTT connectivity to {shown_ip()}:{ctx.settings.mqtt_port}...")
+    if mqtt_tls_error is not None:
+        message = f"MQTT connection failed: {mqtt_tls_error}"
+        logger.error(f"   ❌ {message}")
+        log_pin_hint()
+        extra = {"certificate_fingerprint": fp} if fp else None
+        emit_doctor_failure("mqtt", EXIT_NETWORK_ERROR, message, extra=extra)
+        abort("", exit_code=EXIT_NETWORK_ERROR)
     if status:
         logger.info("   ✅ MQTT connection established. Printer identified.")
         dev_mode = developer_mode(status)
