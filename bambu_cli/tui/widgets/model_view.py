@@ -13,6 +13,7 @@ from functools import lru_cache
 
 from rich.style import Style
 from rich.text import Text
+from textual.binding import Binding
 from textual.widgets import Static
 
 from bambu_cli.mesh import Matrix, Mesh
@@ -129,3 +130,25 @@ class ModelView(Static):
             return BACKGROUND
         red, green, blue = self.background_colors[1].rgb
         return (red, green, blue)
+
+
+class InteractiveModelView(ModelView):
+    """Focusable model view whose character-key shortcuts fire only while focused."""
+
+    can_focus = True
+
+    BINDINGS = [
+        Binding("f", "screen.face(1)", "Next face", show=False),
+        Binding("F", "screen.face(-1)", "Prev face", show=False),
+        Binding("x", "screen.turn('x', 1)", "Turn X +90°", show=False),
+        Binding("X", "screen.turn('x', -1)", "Turn X -90°", show=False),
+        Binding("y", "screen.turn('y', 1)", "Turn Y +90°", show=False),
+        Binding("Y", "screen.turn('y', -1)", "Turn Y -90°", show=False),
+        Binding("z", "screen.turn('z', 1)", "Turn Z +90°", show=False),
+        Binding("Z", "screen.turn('z', -1)", "Turn Z -90°", show=False),
+        Binding("left_square_bracket", "screen.spin(-1)", "Spin -15°", show=False),
+        Binding("right_square_bracket", "screen.spin(1)", "Spin +15°", show=False),
+        Binding("a", "screen.auto", "Auto", show=False),
+        Binding("0", "screen.reset", "As exported", show=False),
+        Binding("v", "screen.view", "View", show=False),
+    ]

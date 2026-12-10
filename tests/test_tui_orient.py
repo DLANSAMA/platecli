@@ -113,7 +113,7 @@ async def _settle(pilot):
 
 
 async def _open_prepare(pilot):
-    await pilot.press("n")
+    await pilot.press("ctrl+n")
     await _settle(pilot)
     screen = pilot.app.screen
     assert isinstance(screen, PrepareScreen)
@@ -631,7 +631,7 @@ async def test_o_key_opens_orient_when_input_not_focused(tmp_path):
         screen = await _open_prepare(pilot)
         screen.query_one("#source-input", Input).value = stl
         screen.set_focus(None)
-        await pilot.press("o")
+        await pilot.press("ctrl+o")
         await _settle(pilot)
         assert isinstance(app.screen, OrientScreen)
 
@@ -1173,6 +1173,152 @@ async def test_model_view_backdrop_follows_a_light_theme():
         assert min(backdrop) > 200  # a pale backdrop, not a black box on a light screen
 
 
+async def test_orient_buttons_drive_every_action_via_tab_and_enter(tmp_path):
+    """A keyboard-only user can complete every orientation action with Tab and Enter."""
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path))))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        await _orient(pilot, screen)
+        orient = app.screen
+        assert isinstance(orient, OrientScreen)
+        assert orient.focused is orient.query_one("#orient-view")
+
+        async def tab_to(button_id: str) -> None:
+            for _ in range(20):
+                await pilot.press("tab")
+                await pilot.pause()
+                if orient.focused is not None and orient.focused.id == button_id:
+                    return
+            raise AssertionError(f"Could not reach #{button_id} via Tab")
+
+        await tab_to("orient-next-face")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.request.face == 2
+
+        await tab_to("orient-prev-face")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.request.face == 1
+
+        await tab_to("orient-turn-x")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.request.rotations == (("x", 90.0),)
+
+        await tab_to("orient-turn-y")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.request.rotations == (("x", 90.0), ("y", 90.0))
+
+        await tab_to("orient-turn-z")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.request.rotations == (("x", 90.0), ("y", 90.0), ("z", 90.0))
+
+        await tab_to("orient-spin-left")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.request.rotations == (("x", 90.0), ("y", 90.0), ("z", 75.0))
+
+        await tab_to("orient-spin-right")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.request.rotations == (("x", 90.0), ("y", 90.0), ("z", 90.0))
+
+        await tab_to("orient-auto")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.request == om.DEFAULT_REQUEST
+
+        await tab_to("orient-reset")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.result() == OrientRequest(mode="keep")
+
+        await tab_to("orient-view-btn")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert orient.editor.view == "front"
+
+        await tab_to("orient-use")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert screen.orientation == OrientRequest(mode="keep")
+
+
+async def test_orient_cancel_button_keeps_previous_pose(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path))))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        await _orient(pilot, screen)
+        orient = app.screen
+        orient.query_one("#orient-next-face", Button).press()
+        await _settle(pilot)
+        assert orient.editor.request.face == 2
+        orient.query_one("#orient-cancel", Button).press()
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert screen.orientation is None
+
+
+async def test_orient_single_char_keys_only_fire_when_model_view_is_focused(tmp_path):
+    """WCAG 2.2 SC 2.1.4: character shortcuts on OrientScreen are active only on #orient-view focus."""
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path))))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        await _orient(pilot, screen)
+        orient = app.screen
+        initial_request = orient.editor.request
+        initial_view = orient.editor.view
+
+        # Move focus onto a side-panel button: single-character keys must do nothing.
+        orient.query_one("#orient-next-face", Button).focus()
+        await pilot.pause()
+        for key in ("f", "F", "x", "X", "y", "Y", "z", "Z", "left_square_bracket", "right_square_bracket", "a", "0", "v"):
+            await pilot.press(key)
+        await _settle(pilot)
+        assert orient.editor.request == initial_request
+        assert orient.editor.view == initial_view
+
+        # Focus back on #orient-view: focus-scoped keys work again.
+        orient.query_one("#orient-view").focus()
+        await pilot.pause()
+        await pilot.press("f")
+        await _settle(pilot)
+        assert orient.editor.request.face == 2
+
+
+async def test_orient_screen_with_buttons_fits_80x24(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path))))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        await _orient(pilot, screen)
+        orient = app.screen
+        assert isinstance(orient, OrientScreen)
+        assert orient.container_size.width <= 80
+        side = orient.query_one("#orient-side")
+        assert side.outer_size.width <= 40
+        assert orient.query_one("#orient-controls").outer_size.width <= 40
+
+
 # ---------------------------------------------------------------------------
 # Mesh-only preview loading & STEP conversion cache
 # ---------------------------------------------------------------------------
@@ -1272,15 +1418,15 @@ async def test_prepare_pose_worker_never_constructs_analyzer(tmp_path, monkeypat
     deps = _deps(steps=GoSteps(slice=fake_slice))
     app = PlateApp(_args(), deps=deps)
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.press("n")
-        await pilot.pause()
-        app.screen.query_one("#source-input").value = stl
-        app.screen.start_prepare()
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        screen.start_prepare()
         await app.workers.wait_for_complete()
         await pilot.pause()
         await app.workers.wait_for_complete()
         await pilot.pause()
-        pose_view = app.screen.query_one("#pose-view", ModelView)
+        pose_view = screen.query_one("#pose-view", ModelView)
         assert pose_view.has_class("shown")
         assert "from above" in str(pose_view.render())
 

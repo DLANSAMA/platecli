@@ -158,6 +158,13 @@ class WizardState:
     # The absolute AMS slot index (unit*4+slot) of the active tray the material
     # was detected from, or None. Used as the ams_mapping when feeding from AMS.
     detected_ams_slot: int | None = None
+    # Explicit user feed choice: the absolute classic AMS slot (0-15) and its
+    # reported filament type, or ``selected_external_spool=True`` when the user
+    # explicitly picked External spool (which overrides detected_ams_slot even
+    # when an AMS tray holds the same material).
+    selected_ams_slot: int | None = None
+    selected_ams_material: str | None = None
+    selected_external_spool: bool = False
     # Advanced slice settings collected by a front-end (empty for ``plate go``).
     overrides: SliceOverrides = field(default_factory=SliceOverrides)
     # How the model should sit on the plate (``mesh.OrientRequest``); None is
@@ -180,6 +187,9 @@ def normalize_source_text(raw: str) -> str:
     return _normalize_url_input(value) if value else ""
 
 
+_UNSET_FEED_SLOT: Any = object()
+
+
 def state_matches_prepare_inputs(
     state: WizardState,
     *,
@@ -189,15 +199,19 @@ def state_matches_prepare_inputs(
     supports: bool,
     overrides: SliceOverrides | None = None,
     orientation: Any = None,
+    selected_ams_slot: Any = _UNSET_FEED_SLOT,
 ) -> bool:
     """Return True when ``state`` was prepared for the given live form inputs.
 
     Pre-sliced files (``state.sliced`` is False) ignore material, quality,
-    supports, slice overrides, and orientation — only the source must match.
+    supports, slice overrides, and orientation — only the source (and explicit
+    feed slot, when supplied) must match.
     """
     from bambu_cli.constants import DEFAULT_ORIENT_MODE
 
     if normalize_source_text(source) != (getattr(state, "source", None) or "").strip():
+        return False
+    if selected_ams_slot is not _UNSET_FEED_SLOT and ams_feed_slot(state) != selected_ams_slot:
         return False
     if not getattr(state, "sliced", False):
         return True
@@ -328,6 +342,94 @@ def validate_source(raw: str) -> tuple[str | None, str | None]:
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class AmsTrayOption:
+    """One loaded, mappable classic AMS tray (absolute slots 0-15, labels A1-D4)."""
+
+    slot: int
+    label: str
+    material_type: str
+    preset: str | None
+    color: str | None = None
+    remain: int | None = None
+    active: bool = False
+
+
+@dataclass(frozen=True)
+class AmsInventory:
+    """Result of one AMS detection pass: loaded classic trays plus active-slot info."""
+
+    trays: tuple[AmsTrayOption, ...] = ()
+    detected_material: str | None = None
+    detected_slot: int | None = None
+    from_inventory: bool = False
+
+
+def parse_loaded_ams_trays(data: Any) -> list[AmsTrayOption]:
+    """Return all loaded, mappable classic AMS trays from a raw printer status payload.
+
+    Excludes empty trays, AMS HT units (unit_id 128-135), and any slot outside
+    ``0..MAX_AMS_SLOT_INDEX`` (15). Returned in ascending absolute-slot order.
+    """
+    from bambu_cli.ams import is_ams_ht, parse_ams
+    from bambu_cli.constants import MAX_AMS_SLOT_INDEX
+
+    ams = parse_ams(data)
+    if not ams:
+        return []
+    trays_by_slot: dict[int, AmsTrayOption] = {}
+    for unit in ams.get("units") or []:
+        if not isinstance(unit, dict):
+            continue
+        unit_id = unit.get("id")
+        if not isinstance(unit_id, int) or isinstance(unit_id, bool) or unit_id < 0 or is_ams_ht(unit_id):
+            continue
+        for tray in unit.get("trays") or []:
+            if not isinstance(tray, dict) or tray.get("empty"):
+                continue
+            local_slot = tray.get("slot")
+            if not isinstance(local_slot, int) or isinstance(local_slot, bool) or not 0 <= local_slot < 4:
+                continue
+            absolute = unit_id * 4 + local_slot
+            if not 0 <= absolute <= MAX_AMS_SLOT_INDEX:
+                continue
+            ftype = tray.get("type")
+            if not isinstance(ftype, str) or not ftype.strip():
+                continue
+            raw_remain = tray.get("remain")
+            remain: int | None = None
+            if isinstance(raw_remain, int) and not isinstance(raw_remain, bool) and raw_remain >= 0:
+                remain = min(raw_remain, 100)
+            color = tray.get("color")
+            trays_by_slot[absolute] = AmsTrayOption(
+                slot=absolute,
+                label=tray_label(unit_id, local_slot),
+                material_type=ftype,
+                preset=match_material_preset(ftype),
+                color=color if isinstance(color, str) and color else None,
+                remain=remain,
+                active=bool(tray.get("active")),
+            )
+    return [trays_by_slot[slot] for slot in sorted(trays_by_slot)]
+
+
+def read_loaded_ams_trays(args: argparse.Namespace) -> list[AmsTrayOption]:
+    """Best-effort read of all loaded classic AMS trays from the printer.
+
+    Never raises: returns ``[]`` on MQTT/timeout error, no AMS, or empty units.
+    """
+    try:
+        from bambu_cli.context import RuntimeContext
+
+        ctx = RuntimeContext.for_request(args)
+        data = ctx.printer().status()
+        if not data:
+            return []
+        return parse_loaded_ams_trays(data)
+    except Exception:
+        return []
+
+
 def read_loaded_ams_material(args: argparse.Namespace, on_active_slot=None) -> str | None:
     """Best-effort read of the currently-loaded AMS filament type.
 
@@ -346,11 +448,15 @@ def read_loaded_ams_material(args: argparse.Namespace, on_active_slot=None) -> s
         data = ctx.printer().status()
         if not data:
             return None
-        # Hand the snapshot's Developer Mode state to a caller that asked for
-        # it (the pre-print re-read), so no second status request is needed.
+        # Hand the snapshot's Developer Mode state and full classic tray
+        # inventory to callers that asked for them, so no second status request
+        # is needed.
         see_report = getattr(on_active_slot, "see_report", None)
         if see_report is not None:
             see_report(data)
+        see_trays = getattr(on_active_slot, "see_trays", None)
+        if see_trays is not None:
+            see_trays(parse_loaded_ams_trays(data))
         ams = parse_ams(data)
         if not ams:
             return None
@@ -416,15 +522,17 @@ def match_material_preset(loaded_type: str | None) -> str | None:
 
 
 class _DetectionProbe:
-    """What one AMS detector run reported: the active slot and Developer Mode.
+    """What one AMS detector run reported: the active slot, trays, and Developer Mode.
 
     Passed to detectors as their ``on_active_slot`` callback; the real detector
-    also calls ``see_report`` with the status snapshot it already read.
+    also calls ``see_report`` and ``see_trays`` with the status snapshot it
+    already read.
     """
 
     def __init__(self) -> None:
         self.slot: int | None = None
         self.developer_mode: bool | None = None
+        self.trays: list[AmsTrayOption] | None = None
 
     def __call__(self, slot: int) -> None:
         self.slot = slot
@@ -434,6 +542,9 @@ class _DetectionProbe:
 
         self.developer_mode = developer_mode(report)
 
+    def see_trays(self, trays: list[AmsTrayOption]) -> None:
+        self.trays = list(trays)
+
 
 def _run_detector(detector: Callable[..., Any], args: argparse.Namespace) -> tuple[str | None, _DetectionProbe]:
     probe = _DetectionProbe()
@@ -441,6 +552,13 @@ def _run_detector(detector: Callable[..., Any], args: argparse.Namespace) -> tup
         detected = detector(args, probe)
     except TypeError:
         detected = detector(args)
+    if isinstance(detected, (list, tuple)) and all(isinstance(item, AmsTrayOption) for item in detected):
+        probe.see_trays(list(detected))
+        active = next((t for t in detected if t.active), None)
+        if active is not None and active.preset is not None:
+            probe(active.slot)
+            return active.preset, probe
+        return None, probe
     return (detected if detected in MATERIAL_CHOICES else None), probe
 
 
@@ -455,6 +573,31 @@ def detect_ams_material(detector: Callable[..., Any], args: argparse.Namespace) 
     """
     material, probe = _run_detector(detector, args)
     return material, (probe.slot if material is not None else None)
+
+
+def detect_ams_inventory(detector: Callable[..., Any], args: argparse.Namespace) -> AmsInventory:
+    """Run an AMS detector and return all loaded classic trays plus active-slot info.
+
+    When ``detector`` is the real reader (or an inventory-aware test seam),
+    ``from_inventory`` is True and ``trays`` holds every loaded classic tray.
+    Legacy 1-arg / 2-arg callables fall back to ``trays=()`` with
+    ``detected_material`` and ``detected_slot`` populated as before.
+    """
+    material, probe = _run_detector(detector, args)
+    detected_slot = probe.slot if material is not None else None
+    if probe.trays is not None:
+        return AmsInventory(
+            trays=tuple(probe.trays),
+            detected_material=material,
+            detected_slot=detected_slot,
+            from_inventory=True,
+        )
+    return AmsInventory(
+        trays=(),
+        detected_material=material,
+        detected_slot=detected_slot,
+        from_inventory=False,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -783,29 +926,47 @@ def ams_slot_label(slot: int) -> str:
     return f"AMS {tray_label(unit, index)}"
 
 
-def ams_feed_slot(state: WizardState) -> int | None:
-    """The absolute AMS tray the print will feed from, or None for the external spool.
+def _valid_classic_slot(slot: int | None) -> int | None:
+    from bambu_cli.constants import MAX_AMS_SLOT_INDEX
 
-    The AMS feeds only when detection found a firm active slot and the user kept
-    the detected material: then that slot holds exactly what was sliced for.
+    if isinstance(slot, int) and not isinstance(slot, bool) and 0 <= slot <= MAX_AMS_SLOT_INDEX:
+        return slot
+    return None
+
+
+def ams_feed_slot(state: WizardState) -> int | None:
+    """The absolute classic AMS tray (0-15) the print will feed from, or None for External spool.
+
+    Honors an explicit user selection first (either a chosen classic AMS slot or
+    ``selected_external_spool=True``). Falls back to legacy active-tray
+    matching when no explicit feed selection was recorded.
     """
+    if state.selected_ams_slot is not None:
+        return _valid_classic_slot(state.selected_ams_slot)
+    if state.selected_external_spool:
+        return None
     if (
         state.detected_ams_material is not None
         and state.detected_ams_slot is not None
         and state.material == state.detected_ams_material
     ):
-        return state.detected_ams_slot
+        return _valid_classic_slot(state.detected_ams_slot)
     return None
+
+
+def _expected_ams_material(state: WizardState) -> str:
+    return state.selected_ams_material or state.detected_ams_material or state.material
 
 
 def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, state: WizardState) -> str | None:
     """Re-read the AMS right before a print that feeds from it; why not to start, or None.
 
-    The slot is detected when the material is chosen, and slicing can take
-    minutes. A spool swapped or reloaded in between would otherwise be fed at
-    the temperatures sliced for the old filament. A read that fails cannot
-    confirm the slot, so it also stops the print (upload only still works).
-    Raises when that same status read shows Developer Mode is off.
+    When full AMS inventory is available, verifies that the specific chosen slot
+    is still non-empty and still holds the expected filament material (without
+    requiring it to be ``active_tray`` — Bambu firmware loads the mapped tray
+    when the job begins). Legacy single-slot detectors fall back to confirming
+    the active slot and material. Raises when that same status read shows
+    Developer Mode is off.
 
     An external-spool print has no slot to confirm, but the status is still read
     once for Developer Mode, so the print is refused before the upload instead of
@@ -825,16 +986,30 @@ def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, s
             abort_developer_mode_off(before_send=True)
         return None
     material, probe = _run_detector(detector, args)
-    now_slot = probe.slot if material is not None else None
     if probe.developer_mode is False:
         # The re-read already holds the printer's status: if it says Developer
         # Mode is off the print would be refused after the upload, so stop now.
         from bambu_cli.protocols.mqtt_print import abort_developer_mode_off
 
         abort_developer_mode_off(before_send=True)
-    if material == state.detected_ams_material and now_slot == slot:
+    expected_material = _expected_ams_material(state)
+    was = f"{expected_material} in {ams_slot_label(slot)}"
+    if probe.trays is not None:
+        tray = next((item for item in probe.trays if item.slot == slot), None)
+        if tray is None:
+            return (
+                f"The AMS changed since this file was prepared: {was} is no longer loaded. "
+                "The print was not started; check the AMS or prepare the file again."
+            )
+        if tray.material_type.strip().upper() == expected_material.strip().upper():
+            return None
+        return (
+            f"The AMS changed since this file was prepared: it had {was}, now {tray.material_type} in "
+            f"{ams_slot_label(slot)}. The print was not started; prepare the file again for the loaded filament."
+        )
+    now_slot = probe.slot if material is not None else None
+    if material == expected_material and now_slot == slot:
         return None
-    was = f"{state.detected_ams_material} in {ams_slot_label(slot)}"
     if material is None or now_slot is None:
         return (
             f"Could not confirm that {was} is still the loaded filament, so the print was not started. "
@@ -846,11 +1021,15 @@ def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, s
     )
 
 
-def _feed_line(state: WizardState) -> str:
+def feed_line(state: WizardState) -> str:
+    """Human-readable Feed preview row: ``AMS A2 (PETG)`` or ``External spool``."""
     slot = ams_feed_slot(state)
     if slot is None:
         return "External spool"
-    return f"{ams_slot_label(slot)} ({state.detected_ams_material})"
+    return f"{ams_slot_label(slot)} ({_expected_ams_material(state)})"
+
+
+_feed_line = feed_line
 
 
 def _temperatures_line(path: str) -> str:
