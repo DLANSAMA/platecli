@@ -34,7 +34,7 @@ from typing import Any
 
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import (
     Button,
@@ -48,7 +48,7 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from bambu_cli.interactive.core import SliceOverrides, overrides_problem
-from bambu_cli.tui.form_focus import apply_form_errors, clear_field_error, focus_initial_control
+from bambu_cli.tui.form_focus import FormScroll, apply_form_errors, clear_field_error, focus_initial_control
 from bambu_cli.tui.settings_model import (
     FILAMENT,
     PROCESS,
@@ -95,7 +95,7 @@ class SettingsScreen(Screen[SliceOverrides | None]):
     def compose(self) -> ComposeResult:
         yield TopBar("Slice settings", id="topbar")
         yield Static("", id="settings-error", markup=False)
-        with VerticalScroll(id="settings-body"):
+        with FormScroll(id="settings-body"):
             yield Static(
                 "Blank fields keep the profile default — exactly like leaving a slice flag off.",
                 id="settings-intro",

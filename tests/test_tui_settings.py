@@ -1278,3 +1278,67 @@ async def test_settings_error_banner_caps_height_and_handles_unmapped_problem(tm
         assert error_box.region.height == 0
 
 
+async def test_settings_screen_tab_traversal_skips_scroll_container(tmp_path):
+    """Tab traversal cycles through all 34 controls, never focusing #settings-body, and scrolls into view."""
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+
+        scroll = settings.query_one("#settings-body", FormScroll)
+        assert scroll.can_focus is False
+        assert settings.focused is not None
+        first_id = settings.focused.id
+        assert first_id == "set-layer-height"
+
+        visited: list[str | None] = [first_id]
+        max_scroll_seen = scroll.scroll_y
+        for _ in range(34):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert settings.focused is not None
+            assert settings.focused is not scroll
+            assert settings.focused.id != "settings-body"
+            visited.append(settings.focused.id)
+            if scroll.scroll_y > max_scroll_seen:
+                max_scroll_seen = scroll.scroll_y
+
+        assert len(visited[:-1]) == 34
+        assert visited[-1] == first_id
+        assert max_scroll_seen > 0
+
+
+async def test_restore_focus_to_enabled_skips_disabled_and_hidden_widgets(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import restore_focus_to_enabled
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+
+    # Unmounted screen returns False safely.
+    assert restore_focus_to_enabled(SettingsScreen(), "#settings-apply") is False
+
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+
+        apply_btn = settings.query_one("#settings-apply", Button)
+        cancel_btn = settings.query_one("#settings-cancel", Button)
+        add_btn = settings.query_one("#override-add", Button)
+
+        # Disabled first target and hidden second target are skipped to reach #override-add.
+        apply_btn.disabled = True
+        cancel_btn.display = False
+        assert restore_focus_to_enabled(settings, "#missing-id", "#settings-apply", "#settings-cancel", "#override-add")
+        await pilot.pause()
+        assert settings.focused is add_btn
+
+        # Invisible widget is also skipped; returns False when no candidate is eligible.
+        add_btn.visible = False
+        assert restore_focus_to_enabled(settings, "#settings-apply", "#settings-cancel", "#override-add") is False
+
+
