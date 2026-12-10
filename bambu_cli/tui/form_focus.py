@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from textual.containers import VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widget import Widget
@@ -19,8 +20,41 @@ from textual.widgets import Static
 INVALID_CLASS = "-invalid"
 
 
+class FormScroll(VerticalScroll):
+    """Scrollable container for interactive forms and modals.
+
+    Prevents the scroll container itself from becoming an invisible keyboard
+    tab stop (WCAG 2.2 SC 2.4.7 / SC 2.4.3) while allowing child controls to
+    receive focus and scroll into view automatically.
+    """
+
+    can_focus = False
+    can_focus_children = True
+
+
 def _selector(widget_id: str) -> str:
     return widget_id if widget_id.startswith("#") else f"#{widget_id}"
+
+
+def restore_focus_to_enabled(screen: Screen[Any], *selectors: str) -> bool:
+    """Move focus to the first mounted, enabled, visible control matching ``selectors``.
+
+    Returns ``True`` when focus was moved to a matching widget, ``False`` otherwise.
+    """
+    if not screen.is_mounted:
+        return False
+
+    for selector in selectors:
+        try:
+            widget = screen.query_one(_selector(selector))
+        except NoMatches:
+            continue
+        if widget.disabled or not widget.display or not widget.visible or not widget.focusable:
+            continue
+        widget.focus()
+        return True
+
+    return False
 
 
 def focus_initial_control(screen: Screen[Any], selector: str) -> None:
