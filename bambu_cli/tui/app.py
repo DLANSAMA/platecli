@@ -42,12 +42,14 @@ class PlateApp(App):
 
     CSS_PATH = _CSS_PATH
     TITLE = "platecli"
+    ENABLE_COMMAND_PALETTE = False
 
-    # Only help stays bound app-wide (alongside Textual's built-in ctrl+q);
-    # navigation and plain-q quit are bound on the specific screens that support
-    # them so modals and editing forms cannot accidentally push screens or exit.
+    # Only help and ctrl+q stay bound app-wide; navigation bindings live on
+    # the specific screens that support them so modals and editing forms cannot
+    # accidentally push screens or exit.
     BINDINGS = [
-        Binding("question_mark,f1", "help", "Help", show=False),
+        Binding("ctrl+q", "quit", "Quit", show=False, priority=True),
+        Binding("f1", "help", "Help", show=False),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: TuiDeps | None = None) -> None:

@@ -29,10 +29,131 @@ import re
 import ssl
 from collections.abc import Callable
 
-from bambu_cli.errors import ConfigError
+from bambu_cli.errors import ConfigError, TLSError
 
 # A normalized SHA-256 fingerprint: exactly 64 lowercase hex chars, no separators.
 _HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+
+
+class PinVerificationError(ssl.SSLError):
+    """Deterministic certificate-pin verification failure (subclass of ``ssl.SSLError``)."""
+
+    def __init__(self, message: str, *, reason: str = "pin_mismatch") -> None:
+        super().__init__(message)
+        self.tls_reason = reason
+
+
+def _pin_error_message(transport: str, reason: str, cause: str) -> str:
+    label = transport.upper()
+    if reason == "pin_mismatch":
+        return (
+            f"{label} TLS certificate fingerprint mismatch: {cause}. "
+            "The printer's certificate may have rotated; run `plate doctor` to inspect and update cert_fingerprint."
+        )
+    if reason == "missing_pin":
+        return f"{label} TLS error: {cause}. Run `plate doctor` to inspect and pin cert_fingerprint."
+    if reason == "malformed_pin":
+        return f"{label} TLS error: {cause}. Run `plate doctor` to inspect and fix cert_fingerprint."
+    return f"{label} TLS error: {cause}. Run `plate doctor` to inspect printer TLS settings."
+
+
+def classify_tls_error(
+    exc: BaseException,
+    *,
+    transport: str,
+    during_connect: bool = True,
+) -> TLSError | None:
+    """Return a structured non-retryable ``TLSError`` for deterministic TLS failures, else ``None``.
+
+    Deterministic failures include certificate pin mismatches, missing or
+    malformed pins, missing peer certificates, ``ssl.SSLCertVerificationError``,
+    and TLS handshake errors during connection setup. Transient mid-transfer
+    EOF / close-notify / timeout errors return ``None`` so callers keep retry
+    and remote-size recovery active.
+    """
+    if isinstance(exc, TLSError):
+        return exc
+
+    cause = str(exc).strip() or type(exc).__name__
+
+    if isinstance(exc, PinVerificationError):
+        reason = getattr(exc, "tls_reason", "pin_mismatch")
+        return TLSError(
+            _pin_error_message(transport, reason, cause),
+            transport=transport,
+            reason=reason,
+            detail={"transport": transport, "reason": reason, "cause": cause},
+            next_command=["doctor"],
+        )
+
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        reason = "cert_verify_failed"
+        return TLSError(
+            f"{transport.upper()} TLS certificate verification failed: {cause}. "
+            "Bambu printers use self-signed certificates; run `plate doctor` to inspect and pin cert_fingerprint.",
+            transport=transport,
+            reason=reason,
+            detail={"transport": transport, "reason": reason, "cause": cause},
+            next_command=["doctor"],
+        )
+
+    if not isinstance(exc, ssl.SSLError):
+        return None
+
+    lower = cause.lower()
+    if "fingerprint mismatch" in lower:
+        reason = "pin_mismatch"
+        return TLSError(
+            _pin_error_message(transport, reason, cause),
+            transport=transport,
+            reason=reason,
+            detail={"transport": transport, "reason": reason, "cause": cause},
+            next_command=["doctor"],
+        )
+    if "malformed certificate fingerprint" in lower:
+        reason = "malformed_pin"
+        return TLSError(
+            _pin_error_message(transport, reason, cause),
+            transport=transport,
+            reason=reason,
+            detail={"transport": transport, "reason": reason, "cause": cause},
+            next_command=["doctor"],
+        )
+    if "no certificate fingerprint pinned" in lower:
+        reason = "missing_pin"
+        return TLSError(
+            _pin_error_message(transport, reason, cause),
+            transport=transport,
+            reason=reason,
+            detail={"transport": transport, "reason": reason, "cause": cause},
+            next_command=["doctor"],
+        )
+    if "no peer certificate" in lower:
+        reason = "missing_peer_cert"
+        return TLSError(
+            _pin_error_message(transport, reason, cause),
+            transport=transport,
+            reason=reason,
+            detail={"transport": transport, "reason": reason, "cause": cause},
+            next_command=["doctor"],
+        )
+
+    if isinstance(exc, (ssl.SSLEOFError, ssl.SSLWantReadError, ssl.SSLWantWriteError)):
+        return None
+    if any(token in lower for token in ("eof", "close-notify", "close_notify", "timed out", "timeout")):
+        return None
+
+    if during_connect:
+        reason = "handshake_failed"
+        return TLSError(
+            f"{transport.upper()} TLS handshake failed: {cause}. Run `plate doctor` to inspect printer TLS settings.",
+            transport=transport,
+            reason=reason,
+            detail={"transport": transport, "reason": reason, "cause": cause},
+            next_command=["doctor"],
+        )
+
+    return None
 
 
 def normalize_fingerprint(fp: str | None) -> str | None:
@@ -107,9 +228,15 @@ def verify_cert_fingerprint(
         missing peer cert, or a mismatch. Never a raw ``TypeError``/``ValueError``
         that would slip past a caller's transport-specific error handling.
     """
+
+    def _fail(message: str, reason: str) -> BaseException:
+        if exc_factory is ssl.SSLError:
+            return PinVerificationError(message, reason=reason)
+        return exc_factory(message)
+
     expected = normalize_fingerprint(expected_fingerprint)
     if not expected:
-        raise exc_factory("No certificate fingerprint pinned to verify against")
+        raise _fail("No certificate fingerprint pinned to verify against", "missing_pin")
     # Validate the pin is exactly 64 lowercase hex chars *before* comparing.
     # normalize_fingerprint only strips ':' and ASCII spaces, so a stray
     # non-ASCII char (a copy-pasted NBSP, a Cyrillic homoglyph, ...) or a
@@ -119,12 +246,12 @@ def verify_cert_fingerprint(
     # except-Exception fallback and silently downgrade to the unpinned Docker
     # streamer. Fail closed here with the caller's own exception instead.
     if not _HEX64_RE.match(expected):
-        raise exc_factory("Malformed certificate fingerprint pin (expected 64 hex chars for a SHA-256)")
+        raise _fail("Malformed certificate fingerprint pin (expected 64 hex chars for a SHA-256)", "malformed_pin")
     if not peer_der:
-        raise exc_factory("No peer certificate to verify fingerprint against")
+        raise _fail("No peer certificate to verify fingerprint against", "missing_peer_cert")
     # ``actual`` comes from hexdigest(): always 64 lowercase ASCII hex chars,
     # so it needs no validation before the constant-time compare.
     actual = hashlib.sha256(peer_der).hexdigest()
     if not hmac.compare_digest(actual, expected):
-        raise exc_factory(f"Certificate fingerprint mismatch: expected {expected}, got {actual}")
+        raise _fail(f"Certificate fingerprint mismatch: expected {expected}, got {actual}", "pin_mismatch")
     return actual

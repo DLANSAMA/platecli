@@ -232,8 +232,8 @@ async def test_live_profile_switch_resets_history_updates_topbar_and_refetches(t
         assert "left-p1s · P1S · 192.168.1.21" in widget_text(dashboard.query_one("#topbar-printer", Static))
         assert dashboard._history.series("nozzle") == [215.0]
 
-        # Press p to open ProfileSwitchModal
-        await pilot.press("p")
+        # Press ctrl+p to open ProfileSwitchModal
+        await pilot.press("ctrl+p")
         await _settle(pilot)
         assert isinstance(app.screen, ProfileSwitchModal)
         option_list = app.screen.query_one("#profile-switch-list", OptionList)
@@ -275,7 +275,7 @@ async def test_profile_switch_blocked_during_prepare_confirm_monitor_and_job_in_
         app.set_job_in_flight(False)
 
         # Blocked on MonitorScreen
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await _settle(pilot)
         assert isinstance(app.screen, MonitorScreen)
         assert "left-p1s · P1S · 192.168.1.21" in widget_text(app.screen.query_one("#topbar-printer", Static))
@@ -286,7 +286,7 @@ async def test_profile_switch_blocked_during_prepare_confirm_monitor_and_job_in_
         await _settle(pilot)
 
         # Blocked on PrepareScreen (and TopBar displays profile name)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         assert isinstance(app.screen, PrepareScreen)
         assert "left-p1s · P1S · 192.168.1.21" in widget_text(app.screen.query_one("#topbar-printer", Static))
@@ -324,7 +324,7 @@ async def test_confirm_modal_shows_active_profile_and_ip(tmp_path, monkeypatch):
 
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         assert isinstance(prepare, PrepareScreen)
@@ -378,16 +378,16 @@ async def test_app_opens_profile_picker_on_mount_when_default_printer_unset(tmp_
         assert provider.fetched_for == ["left-p1s"]
 
 
-async def test_help_documents_p_and_fits_80x24(tmp_path):
+async def test_help_documents_ctrl_p_and_fits_80x24(tmp_path):
     raw = _multi_raw_config(tmp_path, default_printer="left-p1s")
     _config.apply_config(raw, printer_name="left-p1s")
     sections = {name: [key for key, _desc in rows] for name, rows in HELP_ROWS}
-    assert "p" in sections["Dashboard"]
+    assert "ctrl+p" in sections["Dashboard"]
 
     app = PlateApp(_args(), TuiDeps(status_provider=_ProfileAwareStatus({"left-p1s": _snap()}), poll_interval=0.01))
     async with app.run_test(size=(80, 24)) as pilot:
         await _settle(pilot)
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         assert app.screen.query_one("#help-body").max_scroll_y == 0

@@ -7,7 +7,7 @@ from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.context import RuntimeContext
 from bambu_cli.contracts import Gcode
 from bambu_cli.download.naming import _has_command_injection_chars
-from bambu_cli.errors import CommandUnconfirmed, abort
+from bambu_cli.errors import BambuError, CommandUnconfirmed, abort
 from bambu_cli.gcode_limits import heater_problem as _heater_problem
 from bambu_cli.logging_utils import logger
 from bambu_cli.utils import emit_json, get_sequence_id
@@ -60,6 +60,9 @@ def cmd_gcode(args, ctx=None):
         # G-code, rather than "not sent" -- a caller that retried would run it twice.
         exc.extra = {"gcode": gcode, **exc.extra}
         exc.next_command = exc.next_command or ["status", "--json"]
+        raise
+    except BambuError as exc:
+        exc.extra = {"gcode": gcode, "sent": False, **exc.extra}
         raise
     if not sent:
         abort(

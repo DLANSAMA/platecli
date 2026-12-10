@@ -77,7 +77,7 @@ class ProfileSwitchModal(ModalScreen[str | None]):
 
     BINDINGS = [
         ("escape", "cancel", "Cancel"),
-        ("question_mark", "app.help", "Help"),
+        ("f1", "app.help", "Help"),
     ]
 
     def __init__(self, *, required: bool = False) -> None:

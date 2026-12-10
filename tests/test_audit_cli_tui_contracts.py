@@ -387,7 +387,7 @@ async def test_settings_screen_rejects_equals_in_override_key(tmp_path):
     app = PlateApp(argparse.Namespace(cmd="tui", sim=False, json=False, verbose=False), deps)
     async with app.run_test() as pilot:
         await pilot.pause()
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await pilot.pause()
         prepare = app.screen
         assert isinstance(prepare, PrepareScreen)

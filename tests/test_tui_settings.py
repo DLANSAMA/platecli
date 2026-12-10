@@ -310,7 +310,7 @@ def _deps(steps, **kwargs):
     return TuiDeps(steps=steps, **kwargs)
 
 async def _open_settings(pilot, app, stl=None):
-    await pilot.press("n")
+    await pilot.press("ctrl+n")
     await _settle(pilot)
     prepare = app.screen
     assert isinstance(prepare, PrepareScreen)
@@ -433,7 +433,7 @@ async def test_changing_settings_after_a_preview_forces_a_re_prepare(tmp_path):
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, stl)
@@ -459,7 +459,7 @@ async def test_presliced_source_disables_the_settings_button(tmp_path):
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, presliced)
@@ -495,12 +495,11 @@ async def test_s_key_opens_settings_from_the_prepare_screen(tmp_path):
     app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
-        # Move focus off the source Input, which would otherwise type the "s".
         prepare.query_one("#material-set").focus()
-        await pilot.press("s")
+        await pilot.press("ctrl+s")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 
@@ -582,7 +581,7 @@ async def test_override_buttons_and_enter_key(tmp_path):
     app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#settings-button", Button).press()  # the button, not the action
@@ -691,7 +690,7 @@ async def test_settings_is_refused_while_a_prepare_is_running(tmp_path):
     try:
         async with app.run_test() as pilot:
             await _settle(pilot)
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await _settle(pilot)
             prepare = app.screen
             prepare.query_one("#source-input", Input).value = str(stl)
@@ -728,7 +727,7 @@ async def test_s_key_cannot_bypass_the_pre_sliced_settings_gate(tmp_path):
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, presliced)
@@ -738,7 +737,7 @@ async def test_s_key_cannot_bypass_the_pre_sliced_settings_gate(tmp_path):
 
         # The KEY path (focus off the source box, as a keyboard user would be).
         prepare.query_one("#material-set").focus()
-        await pilot.press("s")
+        await pilot.press("ctrl+s")
         await _settle(pilot)
 
         assert isinstance(app.screen, PrepareScreen), "the s key bypassed the pre-sliced gate"
@@ -759,13 +758,13 @@ async def test_settings_lock_reason_is_clear_once_a_sliced_result_exists(tmp_pat
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, stl)
         assert prepare.settings_lock_reason() is None
         prepare.query_one("#material-set").focus()
-        await pilot.press("s")
+        await pilot.press("ctrl+s")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 
