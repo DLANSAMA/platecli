@@ -87,7 +87,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
 
     def compose(self) -> ComposeResult:
         yield FormScroll(
-            Static("Send this to the printer?", id="confirm-title"),
+            Static(_confirm_title(), id="confirm-title", markup=False),
             Static(_summary_table(self._rows), id="confirm-summary"),
             Static(str(self._state.printable_path or ""), id="confirm-path", markup=False),
             Horizontal(
@@ -241,6 +241,26 @@ def _with_output_tail(message: str, captured: str, *, lines: int = 3, width: int
         return message
     kept = [line[:width] for line in tail[-lines:]]
     return message + "\n" + "\n".join(kept)
+
+
+def _confirm_title() -> str:
+    """Build the confirmation header naming the active printer profile and IP."""
+    from bambu_cli.context import current_printer_name, current_settings, current_simulation
+    from bambu_cli.textsafe import display_safe
+
+    settings = current_settings()
+    name = display_safe(current_printer_name() or "").strip()
+    ip = display_safe(settings.printer_ip or "").strip()
+    has_ip = bool(ip and ip != "0.0.0.0")
+    if current_simulation():
+        return f"Send this to {name} (simulated)?" if name else "Send this to the simulated printer?"
+    if name and has_ip:
+        return f"Send this to {name} ({ip})?"
+    if name:
+        return f"Send this to {name}?"
+    if has_ip:
+        return f"Send this to {ip}?"
+    return "Send this to the printer?"
 
 
 def _summary_table(rows: Any) -> Any:

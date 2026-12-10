@@ -118,14 +118,16 @@ def _check(value: Any) -> Any:
 
 def _step_preflight(args: argparse.Namespace, deps: GoDeps) -> None:
     """Verify printer config before collecting answers (slicer is checked only when slicing)."""
-    from bambu_cli.config import load_config
-    from bambu_cli.context import current_settings
+    from bambu_cli.config import has_unresolved_multi_printer, load_config
+    from bambu_cli.context import current_raw_config, current_settings
 
     prompts = deps.get_prompts()
     simulation = bool(getattr(args, "sim", False))
 
     settings = current_settings()
     if settings.printer_ip == "0.0.0.0" and not simulation:
+        if has_unresolved_multi_printer(current_raw_config()):
+            return
         prompts.print("No printer configured yet — let's set one up.")
         answer = _check(prompts.confirm("Run setup now?", default=True))
         if answer:
@@ -155,12 +157,16 @@ def _check_local_source_slicer(state: WizardState) -> None:
     URLs and .zip archives may hold pre-sliced files, so they are checked in
     ``slice_fetched_model`` once downloaded/extracted.
     """
+    from bambu_cli.config import has_unresolved_multi_printer
     from bambu_cli.constants import ARCHIVE_DOWNLOAD_EXTENSIONS
-    from bambu_cli.context import current_settings
+    from bambu_cli.context import current_printer_name, current_raw_config, current_settings
     from bambu_cli.download import _is_http_url
     from bambu_cli.download.naming import _file_extension
     from bambu_cli.job.predict import _path_would_slice
     from bambu_cli.paths import expand_path
+
+    if current_printer_name() is None and has_unresolved_multi_printer(current_raw_config()):
+        return
 
     source = state.source
     if not source or _is_http_url(source):
@@ -223,10 +229,11 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
     if isinstance(printers, dict) and len(printers) > 1:
         profile_names = [name for name, entry in printers.items() if isinstance(entry, dict)]
         if len(profile_names) > 1:
-            active = current_printer_name()
-            if active not in profile_names:
+            current_active = current_printer_name()
+            default_choice = current_active if current_active in profile_names else None
+            if default_choice is None:
                 raw_default = raw_cfg.get("default_printer")
-                active = (
+                default_choice = (
                     raw_default if isinstance(raw_default, str) and raw_default in profile_names else profile_names[0]
                 )
             prompts.print("Configured printers:")
@@ -237,10 +244,10 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
                 full_name = model_info.get("full_name", raw_model or "printer")
                 ip = entry.get("printer_ip", "0.0.0.0")
                 nozzle = entry.get("nozzle", entry.get("nozzle_size", "0.4"))
-                tag = "  (active)" if name == active else ""
+                tag = "  (active)" if name == current_active else ""
                 prompts.print(f"  {name} — {full_name} at {ip} ({nozzle}mm nozzle){tag}")
-            chosen = str(_check(prompts.choice("Printer", profile_names, default=active)))
-            if chosen != active:
+            chosen = str(_check(prompts.choice("Printer", profile_names, default=default_choice)))
+            if chosen != current_active:
                 apply_config(raw_cfg, printer_name=chosen)
                 problem = _slicer_preflight_problem(current_settings())
                 if problem:
