@@ -82,6 +82,27 @@ class StatusService:
         except Exception as exc:  # noqa: BLE001 -- see class docstring: never crash the UI
             return StatusSnapshot(ok=False, error=_short_error(exc))
 
+    def switch_profile(self, printer_name: str) -> None:
+        """Switch the active printer profile and drop the held MQTT session.
+
+        Acquires ``self._lock``, releases any held MQTT client via
+        ``release_mqtt()``, applies ``printer_name`` against the raw config,
+        and clears ``_ctx`` / ``_printer`` so the next ``fetch()`` lazily
+        connects to the new printer.
+        """
+        from bambu_cli.config import apply_config
+        from bambu_cli.context import current_raw_config
+
+        with self._lock:
+            if self._closed:
+                return
+            printer = self._printer
+            self._printer = None
+            self._ctx = None
+            if printer is not None:
+                printer.release_mqtt()
+            apply_config(current_raw_config(), printer_name=printer_name)
+
     def close(self) -> None:
         """Drop the held MQTT session. Safe to call twice or before any fetch."""
         with self._lock:
@@ -596,17 +617,18 @@ def job_view(snapshot: StatusSnapshot, now: datetime) -> JobView:
 
 
 def printer_descriptor() -> str:
-    """``P1S · 192.168.1.23``, ``Simulated P1S``, or ``P1S · not set up``."""
-    from bambu_cli.context import current_settings, current_simulation
+    """``left-p1s · P1S · 192.168.1.21``, ``P1S · 192.168.1.23``, ``Simulated P1S``, or ``P1S · not set up``."""
+    from bambu_cli.context import current_printer_name, current_settings, current_simulation
 
     settings = current_settings()
     model = display_safe(settings.printer_model).strip() or "Printer"
+    name = display_safe(current_printer_name() or "").strip()
     if current_simulation():
-        return f"Simulated {model}"
-    ip = display_safe(settings.printer_ip).strip()
-    if not ip or ip == "0.0.0.0":
-        return f"{model} · not set up"
-    return f"{model} · {ip}"
+        base = f"Simulated {model}"
+    else:
+        ip = display_safe(settings.printer_ip).strip()
+        base = f"{model} · not set up" if (not ip or ip == "0.0.0.0") else f"{model} · {ip}"
+    return f"{name} · {base}" if name else base
 
 
 # --- Prepare pipeline -------------------------------------------------------
