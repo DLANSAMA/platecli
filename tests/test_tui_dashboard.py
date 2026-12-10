@@ -102,7 +102,7 @@ async def test_r_key_triggers_a_refresh():
     async with app.run_test() as pilot:
         await pilot.pause()
         before = provider.calls
-        await pilot.press("r")
+        await pilot.press("ctrl+r")
         await pilot.pause()
     assert provider.calls > before
 
@@ -111,7 +111,7 @@ async def test_q_key_quits():
     app = PlateApp(_args(), TuiDeps(status_provider=provider))
     async with app.run_test() as pilot:
         await pilot.pause()
-        await pilot.press("q")
+        await pilot.press("ctrl+q")
         await pilot.pause()
     # The app is no longer running after quit.
     assert app.is_running is False
@@ -257,7 +257,7 @@ async def test_quit_releases_the_status_provider():
     app = PlateApp(_args(), TuiDeps(status_provider=provider))
     async with app.run_test() as pilot:
         await pilot.pause()
-        await pilot.press("q")
+        await pilot.press("ctrl+q")
         await pilot.pause()
     assert closed
 
@@ -343,7 +343,7 @@ async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
         await asyncio.sleep(0.02)
 
         t0 = time.perf_counter()
-        await pilot.press("q")
+        await pilot.press("ctrl+q")
         await pilot.pause()
         quit_elapsed = time.perf_counter() - t0
 

@@ -118,7 +118,7 @@ async def _settle(pilot):
     await pilot.pause()
 
 async def _open_prepare(pilot):
-    await pilot.press("n")
+    await pilot.press("ctrl+n")
     await _settle(pilot)
     screen = pilot.app.screen
     assert isinstance(screen, PrepareScreen)
@@ -141,8 +141,8 @@ async def test_n_opens_prepare_screen(tmp_path):
     async with app.run_test() as pilot:
         await _settle(pilot)
         await _open_prepare(pilot)
-        # Pressing 'n' again does not stack a second prepare screen.
-        await pilot.press("n")
+        # Pressing 'ctrl+n' again does not stack a second prepare screen.
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         assert sum(isinstance(s, PrepareScreen) for s in app.screen_stack) == 1
 
@@ -389,7 +389,7 @@ async def test_unconfigured_printer_blocks_prepare(tmp_path):
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         assert isinstance(app.screen, PreflightErrorScreen)
         assert "plate setup" in _text(app.screen.query_one("#preflight-problem", Static))
@@ -448,7 +448,7 @@ async def _open_prepare_nowait(pilot):
     Used by the race tests, where the AMS detector / slicer is deliberately
     still running when we assert.
     """
-    await pilot.press("n")
+    await pilot.press("ctrl+n")
     await pilot.pause()
     await pilot.pause()
     screen = pilot.app.screen
@@ -1226,6 +1226,111 @@ async def test_late_ams_detection_does_not_flip_material_after_prepare(tmp_path)
         gate.set()
 
 
+# ---------------------------------------------------------------------------
+# Unified filament source selector in PrepareScreen
+# ---------------------------------------------------------------------------
+
+
+def _sample_ams_trays():
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    return [
+        AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FFFFFF", remain=80, active=True),
+        AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", color="0000FF", remain=60, active=False),
+        AmsTrayOption(slot=2, label="A3", material_type="PLA", preset="PLA", color="111111", remain=90, active=False),
+    ]
+
+
+async def test_feed_selector_populates_and_syncs_material_on_tray_pick(tmp_path):
+    from textual.widgets import RadioSet
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+    trays = _sample_ams_trays()
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=lambda _args: trays))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        feed_set = screen.query_one("#feed-set", RadioSet)
+        assert feed_set.has_class("shown")
+        assert screen.selected_ams_slot() == 0
+        assert screen.selected_material() == "PLA"
+
+        # Switch to non-active A2 (PETG) -> Material syncs to PETG automatically.
+        screen.query_one("#feed-slot-1", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_ams_slot() == 1
+        assert screen.selected_material() == "PETG"
+
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        assert screen.result.state.selected_ams_slot == 1
+        assert screen.result.state.selected_ams_material == "PETG"
+        assert "AMS A2 (PETG)" in _text(screen.query_one("#preview", Static))
+
+
+async def test_feed_selector_post_slice_same_material_updates_feed_without_reslice(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    slicer = Recorder(return_value=sliced)
+    steps = GoSteps(download=Recorder(), slice=slicer)
+    trays = _sample_ams_trays()
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=lambda _args: trays))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        assert "AMS A1 (PLA)" in _text(screen.query_one("#preview", Static))
+
+        # Switch to A3 (PLA, same material): Feed row updates in place, slice stays valid.
+        screen.query_one("#feed-slot-2", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.result is not None
+        assert screen.result.state.selected_ams_slot == 2
+        assert screen.query_one("#print-button", Button).disabled is False
+        assert "AMS A3 (PLA)" in _text(screen.query_one("#preview", Static))
+        assert len(slicer.calls) == 1
+
+        # Switch to A2 (PETG, different material): prepared preview is invalidated.
+        screen.query_one("#feed-slot-1", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_material() == "PETG"
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+
+
+async def test_feed_selector_external_spool_overrides_matching_ams_tray_and_fits_80x24(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+    trays = _sample_ams_trays()
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=lambda _args: trays))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen.query_one("#prepare-columns").has_class("narrow")
+
+        # Explicitly pick External spool while keeping PLA.
+        screen.query_one("#feed-external", RadioButton).value = True
+        await pilot.pause()
+        assert screen.selected_ams_slot() is None
+        assert screen.selected_material() == "PLA"
+
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        assert screen.result.state.selected_external_spool is True
+        assert "External spool" in _text(screen.query_one("#preview", Static))
+
+
 @pytest.mark.parametrize("size", [(100, 30), (80, 24)])
 async def test_prepare_screen_tab_traversal_skips_scroll_containers(tmp_path, size):
     """Tab traversal cycles through interactive controls only and never focuses FormScroll containers."""
@@ -1333,14 +1438,14 @@ async def test_readonly_screens_keep_vertical_scroll_focusable(tmp_path):
         assert isinstance(app.screen, DashboardScreen)
         assert app.screen.query_one("#dashboard-body", VerticalScroll).can_focus is True
 
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         assert app.screen.query_one("#help-body", VerticalScroll).can_focus is True
         await pilot.press("escape")
         await _settle(pilot)
 
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         assert isinstance(app.screen, PreflightErrorScreen)
         assert app.screen.query_one("#preflight-body", VerticalScroll).can_focus is True
