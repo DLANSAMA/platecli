@@ -12,6 +12,7 @@ from bambu_cli.fault_catalog import format_mqtt_connect_error
 from bambu_cli.logging_utils import logger
 from bambu_cli.report_compat import normalize_report
 from bambu_cli.textsafe import display_safe
+from bambu_cli.tlspin import classify_tls_error
 from bambu_cli.utils import get_sequence_id
 
 _REQUIRED_STATUS_KEYS = ("gcode_state", "mc_percent", "bed_temper", "nozzle_temper")
@@ -165,6 +166,9 @@ def send_command(
             client.loop_start()
             acked = publish_done.wait(timeout)
         except (OSError, ssl.SSLError) as e:
+            tls_err = classify_tls_error(e, transport="mqtt", during_connect=not published[0])
+            if tls_err is not None:
+                raise tls_err from e
             error = e
         finally:
             # Decide only after the network thread is stopped, so a publish
@@ -322,6 +326,9 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True):
                     logger.warning(f"MQTT status timeout on attempt {attempt + 1}. Retrying...")
                 _sleep_fn(2**attempt)
         except (OSError, ssl.SSLError) as e:
+            tls_err = classify_tls_error(e, transport="mqtt", during_connect=True)
+            if tls_err is not None:
+                raise tls_err from e
             if attempt < retries:
                 logger.warning(f"MQTT status attempt {attempt + 1} failed: {e}. Retrying...")
                 _sleep_fn(2**attempt)
@@ -393,7 +400,10 @@ def get_version(printer, timeout=5, retries=1):
                 return result["modules"]
             if attempt < retries:
                 _sleep_fn(2**attempt)
-        except (OSError, ssl.SSLError):
+        except (OSError, ssl.SSLError) as e:
+            tls_err = classify_tls_error(e, transport="mqtt", during_connect=True)
+            if tls_err is not None:
+                raise tls_err from e
             if attempt < retries:
                 _sleep_fn(2**attempt)
         finally:
