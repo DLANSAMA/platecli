@@ -709,13 +709,20 @@ def preview_rows(state: WizardState, model_path: str) -> list[tuple[str, str]]:
     the G-code heats), so the person confirming sees it before anything moves.
     """
     from bambu_cli.config import MODEL_MAPPING
-    from bambu_cli.context import current_settings
+    from bambu_cli.context import current_printer_name, current_settings
     from bambu_cli.download.naming import _file_extension
     from bambu_cli.fsutil import _portable_basename
 
     settings = current_settings()
     model_info = MODEL_MAPPING.get(settings.printer_model, {})
     full_name = model_info.get("full_name", settings.printer_model or "printer")
+    profile_name = display_safe(current_printer_name() or "").strip()
+    printer_ip = display_safe(settings.printer_ip or "").strip()
+    ip_part = f" at {printer_ip}" if printer_ip and printer_ip != "0.0.0.0" else ""
+    if profile_name:
+        printer_line = f"{profile_name} ({full_name}{ip_part}, {settings.nozzle_size}mm nozzle)"
+    else:
+        printer_line = f"{full_name}{ip_part}, {settings.nozzle_size}mm nozzle"
     quality_layer = QUALITY_LAYER_HEIGHTS.get(state.quality, "")
 
     name = display_safe(_portable_basename(model_path))
@@ -741,7 +748,7 @@ def preview_rows(state: WizardState, model_path: str) -> list[tuple[str, str]]:
 
     rows = [
         ("Model", name),
-        ("Printer", f"{full_name}, {settings.nozzle_size}mm nozzle"),
+        ("Printer", printer_line),
         ("Material", material_line),
         ("Feed", _feed_line(state)),
         ("Temperatures", _temperatures_line(state.printable_path or model_path)),

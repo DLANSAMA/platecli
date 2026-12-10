@@ -438,6 +438,46 @@ HelpScreen {
     height: auto;
 }
 
+/* Profile switch modal. */
+
+ProfileSwitchModal {
+    align: center middle;
+}
+
+#profile-switch-body {
+    width: 76;
+    max-width: 100%;
+    height: auto;
+    max-height: 100%;
+    border: round $primary;
+    border-title-color: $secondary;
+    border-title-style: bold;
+    background: $surface;
+    padding: 1 2;
+}
+
+#profile-switch-title {
+    text-style: bold;
+    padding: 0 0 1 0;
+}
+
+#profile-switch-list {
+    height: auto;
+    max-height: 12;
+    margin: 0 0 1 0;
+}
+
+#profile-switch-empty {
+    color: $text-muted;
+    height: auto;
+    padding: 0 0 1 0;
+}
+
+#profile-switch-buttons {
+    height: auto;
+    align: left middle;
+}
+
 
 /* Advanced slice settings (Phase 5). */
 

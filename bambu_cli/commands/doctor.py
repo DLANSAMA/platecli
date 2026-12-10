@@ -297,9 +297,11 @@ def cmd_doctor(args, ctx=None):
         firmware = ota.get("sw_ver") or firmware
     reported = _reported_model(modules)
     if reported is not None and (configured is None or reported.key != configured.key):
+        active_printer = getattr(ctx, "printer_name", None) or requested_printer
+        printer_flag = f" --printer {display_safe(active_printer)}" if active_printer else ""
         logger.warning(
             f"   ⚠️  config.json says {ctx.settings.printer_model} but the printer reports "
-            f"{reported.full_name}: run plate setup --model {reported.key}"
+            f"{reported.full_name}: run plate setup{printer_flag} --model {reported.key}"
         )
 
     capabilities = {

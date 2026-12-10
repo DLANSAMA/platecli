@@ -36,6 +36,7 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
         "Dashboard",
         [
             ("r", "Refresh now"),
+            ("p", "Switch printer"),
             ("n", "New print"),
             ("m", "Watch the running job"),
             ("q", "Quit (also on monitor)"),
