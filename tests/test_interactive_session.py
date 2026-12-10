@@ -1406,3 +1406,124 @@ def test_cancel_signal_at_preview_or_edit_exits_5_and_cleans_workdir(tmp_path, t
     assert len(workdirs) == 1
     assert not os.path.exists(workdirs[0]), "workdir must be cleaned up on Ctrl-C/EOF"
 
+
+# ---------------------------------------------------------------------------
+# Unified filament source selector in `plate go`
+# ---------------------------------------------------------------------------
+
+
+def _sample_trays():
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    return [
+        AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FFFFFF", remain=80, active=True),
+        AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", color="0000FF", remain=60, active=False),
+        AmsTrayOption(slot=2, label="A3", material_type="PLA", preset="PLA", color="111111", remain=90, active=False),
+        AmsTrayOption(slot=3, label="A4", material_type="PLA-CF", preset=None, color="222222", remain=40, active=False),
+    ]
+
+
+def test_wizard_select_non_active_ams_tray_maps_slot_and_derives_material(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    slicer = Recorder(return_value=sliced)
+    job = Recorder(return_value=None)
+    trays = _sample_trays()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=job, ams_material=lambda _args: trays)
+    # Picks A2 (PETG) — no separate Material prompt needed!
+    prompts = ScriptedPrompts([stl, True, "A2", "standard", False, "print"])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert any("A2 — PETG, #0000FF, 60%" in line for line in prompts.printed)
+    assert any("external — External spool" in line for line in prompts.printed)
+    assert any("AMS A2 (PETG)" in line for line in prompts.printed)
+    assert "choice:Material" not in prompts.asked
+    assert job.calls[0].use_ams is True
+    assert job.calls[0].ams_mapping == "1"
+
+
+def test_wizard_select_same_material_non_active_tray_maps_chosen_slot(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    job = Recorder(return_value=None)
+    trays = _sample_trays()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job, ams_material=lambda _args: trays)
+    prompts = ScriptedPrompts([stl, True, "A3", "standard", False, "print"])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert any("AMS A3 (PLA)" in line for line in prompts.printed)
+    assert job.calls[0].use_ams is True
+    assert job.calls[0].ams_mapping == "2"
+
+
+def test_wizard_select_unrecognized_tray_prompts_for_material_preset(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    job = Recorder(return_value=None)
+    trays = _sample_trays()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job, ams_material=lambda _args: trays)
+    prompts = ScriptedPrompts([stl, True, "A4", "PLA", "standard", False, "print"])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert "choice:Material" in prompts.asked
+    assert any("AMS A4 (PLA-CF)" in line for line in prompts.printed)
+    assert job.calls[0].use_ams is True
+    assert job.calls[0].ams_mapping == "3"
+
+
+def test_wizard_select_external_spool_disables_ams_even_with_matching_tray(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    job = Recorder(return_value=None)
+    trays = _sample_trays()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job, ams_material=lambda _args: trays)
+    # User selects external spool and PLA even though A1 holds PLA.
+    prompts = ScriptedPrompts([stl, True, "external", "PLA", "standard", False, "print"])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert any("External spool" in line for line in prompts.printed)
+    assert not getattr(job.calls[0], "use_ams", False)
+    assert getattr(job.calls[0], "ams_mapping", None) is None
+
+
+def test_wizard_refuses_print_when_selected_non_active_tray_changes_before_confirm(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    job = Recorder(return_value=None)
+    trays_before = _sample_trays()
+    trays_after = [t for t in trays_before if t.slot != 1]  # A2 removed
+    reads = {"n": 0}
+
+    def changing(_args):
+        reads["n"] += 1
+        return trays_before if reads["n"] == 1 else trays_after
+
+    steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job, ams_material=changing)
+    prompts = ScriptedPrompts([stl, True, "A2", "standard", False, "print"])
+    with pytest.raises(BambuError) as ei:
+        cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+    assert ei.value.exit_code == 4
+    assert "PETG in AMS A2 is no longer loaded" in str(ei.value)
+    assert job.calls == []
+
+
+def test_edit_material_clears_mismatched_selected_ams_slot(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    slicer = _workdir_slicer()
+    job = Recorder(return_value=None)
+    trays = _sample_trays()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=job, ams_material=lambda _args: trays)
+    # Pick A2 (PETG), then edit material to ABS -> should clear A2 slot and fall back to External spool.
+    prompts = ScriptedPrompts([stl, True, "A2", "standard", False, "edit", "material", "ABS", "done", "print"])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert len(slicer.calls) == 2
+    assert not getattr(job.calls[0], "use_ams", False)
+    assert getattr(job.calls[0], "ams_mapping", None) is None
+

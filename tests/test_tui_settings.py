@@ -310,7 +310,7 @@ def _deps(steps, **kwargs):
     return TuiDeps(steps=steps, **kwargs)
 
 async def _open_settings(pilot, app, stl=None):
-    await pilot.press("n")
+    await pilot.press("ctrl+n")
     await _settle(pilot)
     prepare = app.screen
     assert isinstance(prepare, PrepareScreen)
@@ -433,7 +433,7 @@ async def test_changing_settings_after_a_preview_forces_a_re_prepare(tmp_path):
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, stl)
@@ -459,7 +459,7 @@ async def test_presliced_source_disables_the_settings_button(tmp_path):
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, presliced)
@@ -495,12 +495,11 @@ async def test_s_key_opens_settings_from_the_prepare_screen(tmp_path):
     app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
-        # Move focus off the source Input, which would otherwise type the "s".
         prepare.query_one("#material-set").focus()
-        await pilot.press("s")
+        await pilot.press("ctrl+s")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 
@@ -582,7 +581,7 @@ async def test_override_buttons_and_enter_key(tmp_path):
     app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#settings-button", Button).press()  # the button, not the action
@@ -691,7 +690,7 @@ async def test_settings_is_refused_while_a_prepare_is_running(tmp_path):
     try:
         async with app.run_test() as pilot:
             await _settle(pilot)
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await _settle(pilot)
             prepare = app.screen
             prepare.query_one("#source-input", Input).value = str(stl)
@@ -728,7 +727,7 @@ async def test_s_key_cannot_bypass_the_pre_sliced_settings_gate(tmp_path):
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, presliced)
@@ -738,7 +737,7 @@ async def test_s_key_cannot_bypass_the_pre_sliced_settings_gate(tmp_path):
 
         # The KEY path (focus off the source box, as a keyboard user would be).
         prepare.query_one("#material-set").focus()
-        await pilot.press("s")
+        await pilot.press("ctrl+s")
         await _settle(pilot)
 
         assert isinstance(app.screen, PrepareScreen), "the s key bypassed the pre-sliced gate"
@@ -759,13 +758,13 @@ async def test_settings_lock_reason_is_clear_once_a_sliced_result_exists(tmp_pat
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, stl)
         assert prepare.settings_lock_reason() is None
         prepare.query_one("#material-set").focus()
-        await pilot.press("s")
+        await pilot.press("ctrl+s")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 
@@ -1168,4 +1167,69 @@ async def test_form_focus_helpers_handle_edge_cases(tmp_path):
         # Missing target widget ID and missing error box are tolerated cleanly.
         assert apply_form_errors(settings, [("no-such-widget", "Missing target")], "#no-such-box", ()) is True
         assert apply_form_errors(settings, [], "#no-such-box", ()) is False
+
+
+async def test_settings_screen_tab_traversal_skips_scroll_container(tmp_path):
+    """Tab traversal cycles through all 34 controls, never focusing #settings-body, and scrolls into view."""
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+
+        scroll = settings.query_one("#settings-body", FormScroll)
+        assert scroll.can_focus is False
+        assert settings.focused is not None
+        first_id = settings.focused.id
+        assert first_id == "set-layer-height"
+
+        visited: list[str | None] = [first_id]
+        max_scroll_seen = scroll.scroll_y
+        for _ in range(34):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert settings.focused is not None
+            assert settings.focused is not scroll
+            assert settings.focused.id != "settings-body"
+            visited.append(settings.focused.id)
+            if scroll.scroll_y > max_scroll_seen:
+                max_scroll_seen = scroll.scroll_y
+
+        assert len(visited[:-1]) == 34
+        assert visited[-1] == first_id
+        assert max_scroll_seen > 0
+
+
+async def test_restore_focus_to_enabled_skips_disabled_and_hidden_widgets(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import restore_focus_to_enabled
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+
+    # Unmounted screen returns False safely.
+    assert restore_focus_to_enabled(SettingsScreen(), "#settings-apply") is False
+
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+
+        apply_btn = settings.query_one("#settings-apply", Button)
+        cancel_btn = settings.query_one("#settings-cancel", Button)
+        add_btn = settings.query_one("#override-add", Button)
+
+        # Disabled first target and hidden second target are skipped to reach #override-add.
+        apply_btn.disabled = True
+        cancel_btn.display = False
+        assert restore_focus_to_enabled(settings, "#missing-id", "#settings-apply", "#settings-cancel", "#override-add")
+        await pilot.pause()
+        assert settings.focused is add_btn
+
+        # Invisible widget is also skipped; returns False when no candidate is eligible.
+        add_btn.visible = False
+        assert restore_focus_to_enabled(settings, "#settings-apply", "#settings-cancel", "#override-add") is False
+
 
