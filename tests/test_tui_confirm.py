@@ -714,3 +714,65 @@ async def test_confirm_modal_mid_upload_ignores_navigation_and_quit_keys(tmp_pat
     finally:
         gate.set()
 
+
+async def test_confirm_modal_tab_traversal_cycles_buttons_only(tmp_path):
+    """Tab on ConfirmModal cycles strictly through the three action buttons, never #confirm-body."""
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=Recorder())
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+
+        body = modal.query_one("#confirm-body", FormScroll)
+        assert body.can_focus is False
+        assert modal.focused is not None
+        assert modal.focused.id == "confirm-print"
+
+        seen = [modal.focused.id]
+        for _ in range(3):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert modal.focused is not None
+            assert modal.focused is not body
+            seen.append(modal.focused.id)
+
+        assert seen == ["confirm-print", "confirm-upload", "confirm-cancel", "confirm-print"]
+
+
+@pytest.mark.parametrize("button_id", ["#confirm-cancel", "#confirm-upload"])
+async def test_confirm_modal_close_restores_focus_to_prepare_button(tmp_path, button_id):
+    """Cancelling or uploading from ConfirmModal disables #print-button and focuses #prepare-button."""
+    from textual.widgets import Button
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=Recorder())
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        print_btn = screen.query_one("#print-button", Button)
+        prepare_btn = screen.query_one("#prepare-button", Button)
+
+        # Open ConfirmModal from #print-button via keyboard, matching real user traversal.
+        print_btn.focus()
+        await pilot.pause()
+        assert app.focused is print_btn
+        await pilot.press("enter")
+        await _settle(pilot)
+        modal = app.screen
+        assert isinstance(modal, ConfirmModal)
+
+        await _press_button(pilot, modal, button_id)
+        assert app.screen is screen
+        assert print_btn.disabled is True
+        assert app.focused is prepare_btn
+
+
