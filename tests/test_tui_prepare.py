@@ -1331,3 +1331,138 @@ async def test_feed_selector_external_spool_overrides_matching_ams_tray_and_fits
         assert "External spool" in _text(screen.query_one("#preview", Static))
 
 
+@pytest.mark.parametrize("size", [(100, 30), (80, 24)])
+async def test_prepare_screen_tab_traversal_skips_scroll_containers(tmp_path, size):
+    """Tab traversal cycles through interactive controls only and never focuses FormScroll containers."""
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=size) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        expected_disabled = [
+            "source-input",
+            "material-set",
+            "quality-set",
+            "supports-check",
+            "prepare-button",
+            "orient-button",
+            "settings-button",
+        ]
+        scroll_ids = {"prepare-body", "prepare-inputs", "prepare-output"}
+
+        assert screen.focused is not None
+        assert screen.focused.id == "source-input"
+        seen = [screen.focused.id]
+        for _ in range(len(expected_disabled)):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert screen.focused is not None
+            assert screen.focused.id not in scroll_ids
+            seen.append(screen.focused.id)
+
+        assert seen[:-1] == expected_disabled
+        assert seen[-1] == "source-input"
+
+        # After preparing, #print-button is enabled and joins the Tab ring (8 controls total).
+        await _submit_source(pilot, screen, stl)
+        assert screen.query_one("#print-button", Button).disabled is False
+        screen.query_one("#source-input", Input).focus()
+        await pilot.pause()
+
+        expected_enabled = [*expected_disabled, "print-button"]
+        seen_enabled = [screen.focused.id]
+        for _ in range(len(expected_enabled)):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert screen.focused is not None
+            assert screen.focused.id not in scroll_ids
+            seen_enabled.append(screen.focused.id)
+
+        assert seen_enabled[:-1] == expected_enabled
+        assert seen_enabled[-1] == "source-input"
+
+
+async def test_invalidate_result_restores_focus_when_print_button_had_focus(tmp_path):
+    """Disabling a focused #print-button moves focus to #prepare-button (or #source-input)."""
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+
+        print_btn = screen.query_one("#print-button", Button)
+        prepare_btn = screen.query_one("#prepare-button", Button)
+        source_input = screen.query_one("#source-input", Input)
+        print_btn.focus()
+        await pilot.pause()
+        assert app.focused is print_btn
+
+        screen._invalidate_result("Stale result — prepare again.")
+        await pilot.pause()
+        assert print_btn.disabled is True
+        assert app.focused is prepare_btn
+
+        # If #prepare-button is disabled, fallback moves focus to #source-input.
+        await _submit_source(pilot, screen, stl)
+        print_btn.focus()
+        await pilot.pause()
+        prepare_btn.disabled = True
+        screen._invalidate_result("Stale result — prepare again.")
+        await pilot.pause()
+        assert app.focused is source_input
+
+
+async def test_readonly_screens_keep_vertical_scroll_focusable(tmp_path):
+    """Read-only VerticalScroll screens retain can_focus=True for keyboard scrolling."""
+    from textual.containers import VerticalScroll
+
+    from bambu_cli.tui.screens.dashboard import DashboardScreen
+    from bambu_cli.tui.screens.help import HelpScreen
+    from bambu_cli.tui.screens.monitor import MonitorScreen
+    from bambu_cli.tui.screens.orient import OrientScreen
+
+    _install_ready_settings(tmp_path, printer_ip="0.0.0.0")
+    app = PlateApp(_args(), _deps())
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        assert isinstance(app.screen, DashboardScreen)
+        assert app.screen.query_one("#dashboard-body", VerticalScroll).can_focus is True
+
+        await pilot.press("question_mark")
+        await _settle(pilot)
+        assert isinstance(app.screen, HelpScreen)
+        assert app.screen.query_one("#help-body", VerticalScroll).can_focus is True
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        await pilot.press("n")
+        await _settle(pilot)
+        assert isinstance(app.screen, PreflightErrorScreen)
+        assert app.screen.query_one("#preflight-body", VerticalScroll).can_focus is True
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        app.push_screen(MonitorScreen(_args(), _deps()))
+        await _settle(pilot)
+        assert isinstance(app.screen, MonitorScreen)
+        assert app.screen.query_one("#monitor-body", VerticalScroll).can_focus is True
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        stl = _make_stl(tmp_path)
+        app.push_screen(OrientScreen(_deps(), stl, None))
+        await _settle(pilot)
+        assert isinstance(app.screen, OrientScreen)
+        assert app.screen.query_one("#orient-side", VerticalScroll).can_focus is True
+
+

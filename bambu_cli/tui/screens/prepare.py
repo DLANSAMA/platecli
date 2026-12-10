@@ -61,7 +61,13 @@ from bambu_cli.interactive.core import (
 from bambu_cli.mesh.render import RGB
 from bambu_cli.paths import expand_path
 from bambu_cli.textsafe import display_safe
-from bambu_cli.tui.form_focus import apply_form_errors, clear_field_error, focus_initial_control
+from bambu_cli.tui.form_focus import (
+    FormScroll,
+    apply_form_errors,
+    clear_field_error,
+    focus_initial_control,
+    restore_focus_to_enabled,
+)
 from bambu_cli.tui.orient_model import DEFAULT_REQUEST, pose_line
 from bambu_cli.tui.services import PrepareResult, carry_fetched_model, needs_fetch
 from bambu_cli.tui.widgets.model_view import ModelView, draw_views
@@ -182,11 +188,11 @@ class PrepareScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield TopBar("New print", id="topbar")
-        with VerticalScroll(id="prepare-body"), Horizontal(id="prepare-columns"):
+        with FormScroll(id="prepare-body"), Horizontal(id="prepare-columns"):
             # Left: everything the user fills in. Right: everything the run
             # produces — so the estimate and "Start print…" land beside the form
             # instead of a screen below it.
-            with VerticalScroll(id="prepare-inputs"):
+            with FormScroll(id="prepare-inputs"):
                 yield Static("", id="slicer-notice", markup=False)
                 # Label beside the control (the settings-screen idiom): a stacked
                 # label over a bordered Input costs four rows for one field.
@@ -240,7 +246,7 @@ class PrepareScreen(Screen):
                 # where it read as part of the preview.
                 yield Static("", id="settings-summary", markup=False)
                 yield Static("", id="orient-summary", markup=False)
-            with VerticalScroll(id="prepare-output"):
+            with FormScroll(id="prepare-output"):
                 yield Static(_RESULTS_PLACEHOLDER, id="prepare-status", markup=False)
                 # The pose that was sliced, drawn before anything can be confirmed.
                 yield ModelView("", id="pose-view")
@@ -321,12 +327,18 @@ class PrepareScreen(Screen):
             self._discard_workdir()
         else:
             self.result = None
-        self.query_one("#print-button", Button).disabled = True
+        print_button = self.query_one("#print-button", Button)
+        had_focus = self.focused is print_button
+        print_button.disabled = True
         self.query_one("#preview", Static).update("")
         self._clear_pose()
         if unlock_slice_controls:
             self._unlock_slice_controls()
-        self.query_one("#prepare-status", Static).update(message)
+        status = self.query_one("#prepare-status", Static)
+        status.update(message)
+        self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
+        if had_focus:
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
 
     # --- AMS detection ------------------------------------------------------
 
@@ -827,6 +839,9 @@ class PrepareScreen(Screen):
         self.query_one("#prepare-status", Static).update(outcome.message)
         if outcome.kind == PRINTED:
             self.app.open_monitor(expect_start=True)
+        else:
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+            self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
 
     # --- prepare ------------------------------------------------------------
 
