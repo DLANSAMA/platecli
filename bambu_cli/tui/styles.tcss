@@ -608,9 +608,24 @@ HelpScreen {
 
 
 #settings-error {
+    display: none;
     color: $error;
+    background: $error 25%;
+    text-style: bold;
+}
+
+#settings-error.shown {
+    display: block;
     height: auto;
-    padding: 1 0 0 0;
+    max-height: 5;
+    overflow-y: auto;
+    padding: 0 2;
+}
+
+.-light-mode #settings-error.shown {
+    background: $error 15%;
+    color: $error;
+    text-style: bold;
 }
 
 #settings-buttons, #settings-actions, #prepare-actions {
