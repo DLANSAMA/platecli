@@ -94,6 +94,7 @@ class SettingsScreen(Screen[SliceOverrides | None]):
 
     def compose(self) -> ComposeResult:
         yield TopBar("Slice settings", id="topbar")
+        yield Static("", id="settings-error", markup=False)
         with VerticalScroll(id="settings-body"):
             yield Static(
                 "Blank fields keep the profile default — exactly like leaving a slice flag off.",
@@ -162,7 +163,6 @@ class SettingsScreen(Screen[SliceOverrides | None]):
             yield Label("Pending overrides", classes="settings-label")
             yield OptionList(id="override-current")
 
-            yield Static("", id="settings-error", markup=False)
             with Horizontal(id="settings-actions"):
                 yield Button("Apply", id="settings-apply", variant="primary")
                 yield Button("Cancel", id="settings-cancel")
