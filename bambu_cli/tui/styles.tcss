@@ -319,6 +319,16 @@ TrayCard > .tray--muted { color: $text-muted; }
     display: block;
 }
 
+#feed-label,
+#feed-set {
+    display: none;
+}
+
+#feed-label.shown,
+#feed-set.shown {
+    display: block;
+}
+
 #prepare-status {
     color: $text-muted;
     height: auto;
