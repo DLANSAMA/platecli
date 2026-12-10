@@ -200,4 +200,12 @@ def _mqtt_connect(printer, client):
     timeout = printer.mqtt_timeout
     if hasattr(client, "_connect_timeout"):
         client._connect_timeout = timeout
-    client.connect(resolved_ip, _mqtt_port(printer), keepalive=10)
+    try:
+        client.connect(resolved_ip, _mqtt_port(printer), keepalive=10)
+    except ssl.SSLError as exc:
+        from bambu_cli.tlspin import classify_tls_error
+
+        tls_err = classify_tls_error(exc, transport="mqtt", during_connect=True)
+        if tls_err is not None:
+            raise tls_err from exc
+        raise

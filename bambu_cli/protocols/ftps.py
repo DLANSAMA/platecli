@@ -172,10 +172,15 @@ def _create_raw_ftp(printer, timeout=60):
         ftp.connect(resolved_ip, 990, timeout=timeout)
         ftp.login("bblp", printer.access_code)
         ftp.prot_p()
-    except Exception:
+    except Exception as exc:
         try:
             ftp.close()
         except Exception:
             pass
+        from bambu_cli.tlspin import classify_tls_error
+
+        tls_err = classify_tls_error(exc, transport="ftps", during_connect=True)
+        if tls_err is not None:
+            raise tls_err from exc
         raise
     return ftp

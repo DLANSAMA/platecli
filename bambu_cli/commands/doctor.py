@@ -15,7 +15,7 @@ from bambu_cli.constants import (
     FTP_ROOT_DIR,
 )
 from bambu_cli.context import RuntimeContext
-from bambu_cli.errors import BambuError, PrinterStatusIncomplete, abort
+from bambu_cli.errors import BambuError, PrinterStatusIncomplete, TLSError, abort
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -222,6 +222,13 @@ def cmd_doctor(args, ctx=None):
         status = printer.status(timeout=net_timeout, retries=0)
     except PrinterStatusIncomplete:
         status = printer.status(timeout=net_timeout, retries=0, require_complete=False)
+    except TLSError as exc:
+        message = f"MQTT connection failed: {exc}"
+        logger.error(f"   ❌ {message}")
+        log_pin_hint()
+        extra = {"certificate_fingerprint": fp} if fp else None
+        emit_doctor_failure("mqtt", EXIT_NETWORK_ERROR, message, extra=extra)
+        abort("", exit_code=EXIT_NETWORK_ERROR)
     if status:
         logger.info("   ✅ MQTT connection established. Printer identified.")
         dev_mode = developer_mode(status)

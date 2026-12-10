@@ -24,6 +24,7 @@ from bambu_cli.errors import PrinterStatusIncomplete
 from bambu_cli.logging_utils import logger
 from bambu_cli.protocols.mqtt_cmd import _REQUIRED_STATUS_KEYS, _teardown_mqtt_client, decode_report, status_is_complete
 from bambu_cli.report_compat import normalize_report
+from bambu_cli.tlspin import classify_tls_error
 from bambu_cli.utils import get_sequence_id
 
 ClientFactory = Callable[[Any], Any]
@@ -288,7 +289,11 @@ class MqttSession:
             connected_event = self._connected_event
         self._bind_callbacks(client)
         self._client = client
-        self._connect(client)
+        try:
+            self._connect(client)
+        except Exception:
+            self._reset_client()
+            raise
         try:
             client.loop_start()
         except Exception:
@@ -355,6 +360,9 @@ class MqttSession:
                             return None
                 except (OSError, ssl.SSLError) as exc:
                     self._reset_client()
+                    tls_err = classify_tls_error(exc, transport="mqtt", during_connect=True)
+                    if tls_err is not None:
+                        raise tls_err from exc
                     if self._close_event.is_set():
                         return None
                     if attempt < retries:
@@ -431,6 +439,9 @@ class MqttSession:
                             return False
                     except (OSError, ssl.SSLError) as exc:
                         self._reset_client()
+                        tls_err = classify_tls_error(exc, transport="mqtt", during_connect=not self._command_issued)
+                        if tls_err is not None:
+                            raise tls_err from exc
                         if not self._command_issued:
                             if self._close_event.is_set():
                                 return False
@@ -495,8 +506,11 @@ class MqttSession:
                         return None
                     if attempt < retries and self._sleep_or_cancel(2**attempt):
                         return None
-                except (OSError, ssl.SSLError):
+                except (OSError, ssl.SSLError) as exc:
                     self._reset_client()
+                    tls_err = classify_tls_error(exc, transport="mqtt", during_connect=True)
+                    if tls_err is not None:
+                        raise tls_err from exc
                     if self._close_event.is_set():
                         return None
                     if attempt < retries and self._sleep_or_cancel(2**attempt):

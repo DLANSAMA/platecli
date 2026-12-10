@@ -47,7 +47,8 @@ from bambu_cli.interactive.core import ams_change_problem as _ams_change_problem
 from bambu_cli.interactive.core import build_job_namespace as _build_job_namespace
 from bambu_cli.interactive.core import cleanup_workdir as _cleanup_workdir
 from bambu_cli.interactive.core import decline_message as _decline_message
-from bambu_cli.interactive.core import detect_ams_material as _detect_ams_material
+from bambu_cli.interactive.core import detect_ams_inventory as _detect_ams_inventory
+from bambu_cli.interactive.core import detect_ams_material as _detect_ams_material  # noqa: F401
 from bambu_cli.interactive.core import make_workdir as _make_workdir
 from bambu_cli.interactive.core import match_material_preset as _match_material_preset  # noqa: F401
 from bambu_cli.interactive.core import preserve_printable as _preserve_printable  # noqa: F401
@@ -262,19 +263,61 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
 # ---------------------------------------------------------------------------
 
 
+def _prompt_material_preset(prompts: Any, *, default: str = "PLA", detected: str | None = None) -> str:
+    for name in _MATERIAL_CHOICES:
+        note = "  (detected in AMS)" if name == detected else ""
+        prompts.print(f"  {name} — {_MATERIAL_GUIDANCE[name]}{note}")
+    return str(_check(prompts.choice("Material", _MATERIAL_CHOICES, default=default)))
+
+
 def _step_material(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
     prompts = deps.get_prompts()
     detector = deps.get_steps().get_ams_material()
 
-    detected, slot = _detect_ams_material(detector, args)
-    state.detected_ams_material = detected
-    state.detected_ams_slot = slot
+    inventory = _detect_ams_inventory(detector, args)
+    state.detected_ams_material = inventory.detected_material
+    state.detected_ams_slot = inventory.detected_slot
+
+    if inventory.trays:
+        for tray in inventory.trays:
+            details = [display_safe(tray.material_type)]
+            if tray.color:
+                details.append(f"#{tray.color}")
+            if tray.remain is not None:
+                details.append(f"{tray.remain}%")
+            tag = "  (active)" if tray.active else ""
+            prompts.print(f"  {tray.label} — {', '.join(details)}{tag}")
+        prompts.print("  external — External spool")
+
+        choices = [tray.label for tray in inventory.trays] + ["external"]
+        active_tray = next((tray for tray in inventory.trays if tray.active), None)
+        default_feed = active_tray.label if active_tray is not None else "external"
+        feed = str(_check(prompts.choice("Filament source", choices, default=default_feed)))
+
+        by_label = {tray.label: tray for tray in inventory.trays}
+        if feed in by_label:
+            chosen = by_label[feed]
+            state.selected_ams_slot = chosen.slot
+            state.selected_ams_material = chosen.material_type
+            state.selected_external_spool = False
+            if chosen.preset is not None:
+                state.material = chosen.preset
+                return
+            state.material = _prompt_material_preset(prompts, default="PLA")
+            return
+        if feed == "external":
+            state.selected_ams_slot = None
+            state.selected_ams_material = None
+            state.selected_external_spool = True
+            state.material = _prompt_material_preset(prompts, default="PLA")
+            return
+        if feed in _MATERIAL_CHOICES:
+            state.material = feed
+            return
+
+    detected = inventory.detected_material
     default = detected if detected is not None else "PLA"
-    for name in _MATERIAL_CHOICES:
-        note = "  (detected in AMS)" if name == detected else ""
-        prompts.print(f"  {name} — {_MATERIAL_GUIDANCE[name]}{note}")
-    answer = _check(prompts.choice("Material", _MATERIAL_CHOICES, default=default))
-    state.material = str(answer)
+    state.material = _prompt_material_preset(prompts, default=default, detected=detected)
 
 
 # ---------------------------------------------------------------------------

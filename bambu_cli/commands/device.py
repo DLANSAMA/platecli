@@ -6,7 +6,7 @@ from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.context import RuntimeContext
 from bambu_cli.contracts import Light, Pause, Resume, Stop
-from bambu_cli.errors import abort
+from bambu_cli.errors import BambuError, abort
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.utils import emit_json, get_sequence_id
 
@@ -50,7 +50,12 @@ def cmd_light(args, ctx=None):
     action = args.action  # on or off
     payload = build_chamber_light_payload(action)
     printer = ctx.printer()
-    if not printer.send_command(payload):
+    try:
+        sent = printer.send_command(payload)
+    except BambuError as exc:
+        exc.extra = {"action": action, "changed": False, **exc.extra}
+        raise
+    if not sent:
         message = "Failed to send light command."
         safe_log_error(message)
         abort(
@@ -83,7 +88,12 @@ def cmd_pause(args, ctx=None):
         abort("", exit_code=EXIT_COMMAND_ERROR)
     payload = build_pause_payload()
     printer = ctx.printer()
-    if not printer.send_command(payload):
+    try:
+        sent = printer.send_command(payload)
+    except BambuError as exc:
+        exc.extra = {"paused": False, **exc.extra}
+        raise
+    if not sent:
         message = "Failed to send pause command."
         safe_log_error(message)
         abort(
@@ -116,7 +126,12 @@ def cmd_resume(args, ctx=None):
         abort("", exit_code=EXIT_COMMAND_ERROR)
     payload = build_resume_payload()
     printer = ctx.printer()
-    if not printer.send_command(payload):
+    try:
+        sent = printer.send_command(payload)
+    except BambuError as exc:
+        exc.extra = {"resumed": False, **exc.extra}
+        raise
+    if not sent:
         message = "Failed to send resume command."
         safe_log_error(message)
         abort(
@@ -149,7 +164,12 @@ def cmd_stop(args, ctx=None):
         abort("", exit_code=EXIT_COMMAND_ERROR)
     payload = build_stop_payload()
     printer = ctx.printer()
-    if not printer.send_command(payload):
+    try:
+        sent = printer.send_command(payload)
+    except BambuError as exc:
+        exc.extra = {"stopped": False, **exc.extra}
+        raise
+    if not sent:
         message = "Failed to send stop command."
         safe_log_error(message)
         abort(

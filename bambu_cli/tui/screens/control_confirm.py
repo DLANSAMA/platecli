@@ -71,7 +71,7 @@ class ControlConfirmModal(ModalScreen[ControlResult | None]):
 
     BINDINGS = [
         ("escape", "cancel", "Cancel"),
-        ("question_mark", "app.help", "Help"),
+        ("f1", "app.help", "Help"),
     ]
 
     def __init__(

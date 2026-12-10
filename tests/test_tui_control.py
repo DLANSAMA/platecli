@@ -391,10 +391,10 @@ async def test_dashboard_pause_and_resume_confirmation_and_refresh(tmp_path):
     async with app.run_test() as pilot:
         await _settle(pilot)
         assert isinstance(app.screen, DashboardScreen)
-        assert {"p", "x", "l"} <= _footer_keys(app)
+        assert {"alt+p", "alt+x", "alt+l"} <= _footer_keys(app)
 
-        # Press p while RUNNING -> pause modal
-        await pilot.press("p")
+        # Press alt+p while RUNNING -> pause modal
+        await pilot.press("alt+p")
         await _settle(pilot)
         assert isinstance(app.screen, ControlConfirmModal)
         assert app.screen.action_name == "pause"
@@ -408,8 +408,8 @@ async def test_dashboard_pause_and_resume_confirmation_and_refresh(tmp_path):
         assert provider.calls > calls_before
         assert "Paused" in tree_text(app.screen.query_one("#topbar"))
 
-        # Press p while PAUSE -> resume modal
-        await pilot.press("p")
+        # Press alt+p while PAUSE -> resume modal
+        await pilot.press("alt+p")
         await _settle(pilot)
         assert isinstance(app.screen, ControlConfirmModal)
         assert app.screen.action_name == "resume"
@@ -431,7 +431,7 @@ async def test_stop_modal_focuses_cancel_by_default_and_guards_accidental_enter(
 
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("x")
+        await pilot.press("alt+x")
         await _settle(pilot)
         assert isinstance(app.screen, ControlConfirmModal)
         assert app.screen.action_name == "stop"
@@ -444,7 +444,7 @@ async def test_stop_modal_focuses_cancel_by_default_and_guards_accidental_enter(
         assert control.calls == []
 
         # Escape also cancels without sending stop.
-        await pilot.press("x")
+        await pilot.press("alt+x")
         await _settle(pilot)
         assert isinstance(app.screen, ControlConfirmModal)
         await pilot.press("escape")
@@ -453,7 +453,7 @@ async def test_stop_modal_focuses_cancel_by_default_and_guards_accidental_enter(
         assert control.calls == []
 
         # Explicit confirm sends stop and refreshes status.
-        await pilot.press("x")
+        await pilot.press("alt+x")
         await _settle(pilot)
         calls_before = provider.calls
         app.screen.query_one("#control-confirm", Button).press()
@@ -471,10 +471,10 @@ async def test_inactive_state_refuses_pause_and_stop_with_notice(tmp_path):
 
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("p")
+        await pilot.press("alt+p")
         await pilot.pause()
         assert isinstance(app.screen, DashboardScreen)
-        await pilot.press("x")
+        await pilot.press("alt+x")
         await pilot.pause()
         assert isinstance(app.screen, DashboardScreen)
         assert control.calls == []
@@ -503,26 +503,26 @@ async def test_chamber_light_toggle_runs_without_modal_on_dashboard_and_monitor(
     async with app.run_test() as pilot:
         await _settle(pilot)
         before_dash = dash_provider.calls
-        await pilot.press("l")
+        await pilot.press("alt+l")
         await _settle(pilot)
         assert isinstance(app.screen, DashboardScreen)
         assert control.calls[-1] == ("light", "on")
         assert dash_provider.calls > before_dash
         assert any("Chamber light turned on" in msg for msg, _sev in _notifications(app))
 
-        # Switch to MonitorScreen and press l (no lights_report -> uses session fallback -> off)
-        await pilot.press("m")
+        # Switch to MonitorScreen and press alt+l (no lights_report -> uses session fallback -> off)
+        await pilot.press("ctrl+m")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
         while monitor.polls < 1:
             await pilot.pause()
-        assert {"p", "x", "l"} <= _footer_keys(app)
+        assert {"alt+p", "alt+x", "alt+l"} <= _footer_keys(app)
         hint_text = widget_text(monitor.query_one("#monitor-hint", Static))
-        assert "Esc" in hint_text and "p" in hint_text and "x" in hint_text and "l" in hint_text
+        assert "Esc" in hint_text and "alt+p" in hint_text and "alt+x" in hint_text and "alt+l" in hint_text
         assert "nothing here can stop it" not in hint_text
 
-        await pilot.press("l")
+        await pilot.press("alt+l")
         await pilot.pause()
         for _ in range(50):
             if len(control.calls) >= 2:
@@ -569,7 +569,7 @@ async def test_monitor_pause_resume_stop_and_mqtt_failure_keeps_polling(tmp_path
 
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("m")
+        await pilot.press("ctrl+m")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -577,7 +577,7 @@ async def test_monitor_pause_resume_stop_and_mqtt_failure_keeps_polling(tmp_path
             await pilot.pause()
 
         # Pause on MonitorScreen -> badge transitions to Paused
-        await pilot.press("p")
+        await pilot.press("alt+p")
         await pilot.pause()
         assert isinstance(app.screen, ControlConfirmModal)
         assert app.screen.action_name == "pause"
@@ -591,7 +591,7 @@ async def test_monitor_pause_resume_stop_and_mqtt_failure_keeps_polling(tmp_path
         assert "Paused" in tree_text(monitor.query_one("#topbar"))
 
         # Resume on MonitorScreen -> badge transitions back to Printing
-        await pilot.press("p")
+        await pilot.press("alt+p")
         await pilot.pause()
         assert isinstance(app.screen, ControlConfirmModal)
         assert app.screen.action_name == "resume"
@@ -606,7 +606,7 @@ async def test_monitor_pause_resume_stop_and_mqtt_failure_keeps_polling(tmp_path
 
         # Stop fails -> inline warning notification, monitor stays responsive and polling
         polls_before = monitor.polls
-        await pilot.press("x")
+        await pilot.press("alt+x")
         await pilot.pause()
         assert isinstance(app.screen, ControlConfirmModal)
         assert app.screen.focused is app.screen.query_one("#control-cancel")
@@ -636,7 +636,7 @@ async def test_control_modal_disables_buttons_and_refuses_duplicate_submit(tmp_p
     try:
         async with app.run_test() as pilot:
             await _settle(pilot)
-            await pilot.press("p")
+            await pilot.press("alt+p")
             await _settle(pilot)
             modal = app.screen
             assert isinstance(modal, ControlConfirmModal)
@@ -649,7 +649,7 @@ async def test_control_modal_disables_buttons_and_refuses_duplicate_submit(tmp_p
             # Duplicate submit, cancel, and help are all refused while in flight.
             modal._submit()
             modal.action_cancel()
-            await pilot.press("question_mark")
+            await pilot.press("f1")
             await pilot.pause()
             assert app.screen is modal
             assert len(control.calls) == 1
@@ -668,18 +668,18 @@ async def test_control_modal_and_help_fit_80x24_without_scrolling(tmp_path):
     app = PlateApp(_args(), TuiDeps(status_provider=provider, control_service=control, poll_interval=0.01))
 
     sections = {name: [key for key, _desc in rows] for name, rows in HELP_ROWS}
-    assert {"p", "x", "l"} <= set(sections["Dashboard"])
+    assert {"alt+p", "alt+x", "alt+l"} <= set(sections["Dashboard"])
 
     async with app.run_test(size=_SMALL) as pilot:
         await _settle(pilot)
-        await pilot.press("question_mark")
+        await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         assert app.screen.query_one("#help-body").max_scroll_y == 0
         await pilot.press("escape")
         await _settle(pilot)
 
-        await pilot.press("x")
+        await pilot.press("alt+x")
         await _settle(pilot)
         modal = app.screen
         assert isinstance(modal, ControlConfirmModal)

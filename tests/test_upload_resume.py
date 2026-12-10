@@ -251,28 +251,33 @@ def test_remote_larger_than_local_restarts_from_zero(monkeypatch, local_file, sl
 
 
 def test_auth_error_530_fails_immediately_with_access_code_message(monkeypatch, local_file, caplog):
+    from bambu_cli.errors import AuthError
+
     path = local_file(1024)
     ftp = FakeFTP(storbinary_script=[ftplib.error_perm("530 Login incorrect")])
     factory = FakeFTPFactory([ftp])
     _patch_ftp(monkeypatch, factory)
 
     printer = make_printer()
-    with caplog.at_level("ERROR", logger="bambu.printer"):
-        result = printer.upload_file(path, "/model/job.gcode")
-    assert result is False
+    with caplog.at_level("ERROR", logger="bambu.printer"), pytest.raises(AuthError) as exc_info:
+        printer.upload_file(path, "/model/job.gcode")
+    assert "access code" in str(exc_info.value).lower()
     assert ftp.stor_calls  # only one attempt made
     assert len(ftp.stor_calls) == 1
     assert any("access code" in r.message for r in caplog.records)
 
 
 def test_other_permanent_error_550_fails_immediately(monkeypatch, local_file):
+    from bambu_cli.errors import UploadError
+
     path = local_file(1024)
     ftp = FakeFTP(storbinary_script=[ftplib.error_perm("550 Permission denied")])
     factory = FakeFTPFactory([ftp])
     _patch_ftp(monkeypatch, factory)
 
     printer = make_printer()
-    assert printer.upload_file(path, "/model/job.gcode") is False
+    with pytest.raises(UploadError, match="550 Permission denied"):
+        printer.upload_file(path, "/model/job.gcode")
     assert len(ftp.stor_calls) == 1
 
 

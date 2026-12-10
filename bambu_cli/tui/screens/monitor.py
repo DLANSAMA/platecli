@@ -28,6 +28,7 @@ from typing import Any
 
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, Static
@@ -57,13 +58,13 @@ class MonitorScreen(Screen):
     """Follows a running print until FINISH/FAILED/STOP/IDLE."""
 
     BINDINGS = [
-        ("r", "refresh", "Refresh"),
-        ("p", "pause_resume", "Pause/Resume"),
-        ("x", "stop_print", "Stop"),
-        ("l", "toggle_light", "Light"),
+        ("ctrl+r", "refresh", "Refresh"),
+        ("alt+p", "pause_resume", "Pause/Resume"),
+        ("alt+x", "stop_print", "Stop"),
+        ("alt+l", "toggle_light", "Light"),
         ("escape", "detach", "Back (keeps printing)"),
-        ("question_mark", "app.help", "Help"),
-        ("q", "app.quit", "Quit"),
+        ("f1", "app.help", "Help"),
+        Binding("ctrl+q", "app.quit", "Quit", priority=True),
     ]
 
     def __init__(
@@ -208,7 +209,7 @@ class MonitorScreen(Screen):
         self.query_one("#topbar", TopBar).show_status(view.badge, wifi_text(snapshot))
         hero = self.query_one("#job-progress", JobHero)
         hero.show(view)
-        hero.border_subtitle = Text(f"updated {now:%H:%M:%S}" if snapshot.ok else "press r to retry")
+        hero.border_subtitle = Text(f"updated {now:%H:%M:%S}" if snapshot.ok else "press ctrl+r to retry")
         for key, _title, current_key, target_key, scale in HEATERS:
             card = self.query_one(f"#monitor-temp-{key}", TempCard)
             card.show(temp_view(snapshot, current_key, target_key), self._history.series(key), scale)
@@ -217,21 +218,23 @@ class MonitorScreen(Screen):
         if phase == "finished":
             self.finished = True
             hint.update(
-                f"{view.badge.label}: this job is over, so there is nothing left to watch · r refreshes · Esc goes back"
+                f"{view.badge.label}: this job is over, so there is nothing left to watch · ctrl+r refreshes · Esc goes back"
             )
         elif phase == "start_timed_out":
             self.finished = True
-            hint.update("No active job reported yet — press r to check again · Esc goes back")
+            hint.update("No active job reported yet — press ctrl+r to check again · Esc goes back")
         elif phase == "waiting_for_start":
             self.finished = False
             if snapshot.ok:
-                hint.update("Waiting for the printer to start the job… · r refreshes · Esc goes back")
+                hint.update("Waiting for the printer to start the job… · ctrl+r refreshes · Esc goes back")
             else:
-                hint.update("Status unavailable — still waiting for the job to start · r refreshes · Esc goes back")
+                hint.update(
+                    "Status unavailable — still waiting for the job to start · ctrl+r refreshes · Esc goes back"
+                )
         else:
             self.finished = False
             if snapshot.ok:
-                hint.update("Esc detaches without stopping the print · p pause/resume · x stop · l light")
+                hint.update("Esc detaches without stopping the print · alt+p pause/resume · alt+x stop · alt+l light")
             else:
                 hint.update("Status unavailable — still watching · Esc goes back")
 

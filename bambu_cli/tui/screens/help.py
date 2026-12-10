@@ -27,35 +27,33 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Anywhere",
         [
-            ("?", "Show this help"),
-            ("f1", "Help, even while typing"),
+            ("f1", "Show or close this help"),
             ("ctrl+q", "Quit (waits for an upload)"),
         ],
     ),
     (
         "Dashboard",
         [
-            ("r", "Refresh now"),
-            ("n", "New print"),
-            ("m", "Watch the running job"),
-            ("p", "Pause/resume (monitor too)"),
-            ("x", "Stop print (monitor too)"),
-            ("l", "Light on/off (monitor too)"),
-            ("q", "Quit (also on monitor)"),
+            ("ctrl+r", "Refresh now"),
+            ("ctrl+n", "New print"),
+            ("ctrl+m", "Watch the running job"),
+            ("alt+p", "Pause/resume (monitor too)"),
+            ("alt+x", "Stop print (monitor too)"),
+            ("alt+l", "Light on/off (monitor too)"),
         ],
     ),
     (
         "Prepare",
         [
             ("enter", "Prepare the model"),
-            ("o", "See or change how it lies"),
-            ("s", "Slice settings"),
+            ("ctrl+o", "See or change how it lies"),
+            ("ctrl+s", "Slice settings"),
             ("escape", "Back to the dashboard"),
         ],
     ),
     (
-        # Enter (use this pose) and esc (keep the old one) are in its footer.
-        "Orientation",
+        # Focus-scoped keys when the model view is focused; buttons work via Tab/Enter.
+        "Orientation (view focus)",
         [
             ("f F", "Next / previous face"),
             ("x y z", "Turn 90° (shift: back)"),
@@ -68,7 +66,7 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
         # scrolling (six sections push the taller column past 19 rows).
         "Settings, confirm, monitor",
         [
-            ("r", "Refresh now (monitor)"),
+            ("ctrl+r", "Refresh now (monitor)"),
             ("escape", "Back; nothing is sent"),
         ],
     ),
@@ -144,13 +142,11 @@ def _spaced(tables: list[Group]) -> list[Any]:
 
 
 class HelpScreen(ModalScreen[None]):
-    """Key reference overlay (Esc / ? / q close it)."""
+    """Key reference overlay (Esc / F1 close it)."""
 
     BINDINGS = [
         ("escape", "close", "Close"),
-        ("question_mark", "close", "Close"),
         ("f1", "close", "Close"),
-        ("q", "close", "Close"),
     ]
 
     def on_mount(self) -> None:

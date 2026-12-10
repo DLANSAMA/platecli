@@ -25,6 +25,7 @@ from typing import Any
 
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer
@@ -57,14 +58,14 @@ class DashboardScreen(Screen):
     """Default screen: the job, the two heaters, then the AMS trays."""
 
     BINDINGS = [
-        ("r", "refresh", "Refresh"),
-        ("n", "app.new_print", "New print"),
-        ("m", "app.monitor", "Monitor"),
-        ("p", "pause_resume", "Pause/Resume"),
-        ("x", "stop_print", "Stop"),
-        ("l", "toggle_light", "Light"),
-        ("question_mark", "app.help", "Help"),
-        ("q", "quit", "Quit"),
+        ("ctrl+r", "refresh", "Refresh"),
+        ("ctrl+n", "app.new_print", "New print"),
+        ("ctrl+m", "app.monitor", "Monitor"),
+        ("alt+p", "pause_resume", "Pause/Resume"),
+        ("alt+x", "stop_print", "Stop"),
+        ("alt+l", "toggle_light", "Light"),
+        ("f1", "app.help", "Help"),
+        Binding("ctrl+q", "quit", "Quit", priority=True),
     ]
 
     def __init__(
@@ -227,7 +228,7 @@ class DashboardScreen(Screen):
         self.query_one("#topbar", TopBar).show_status(view.badge, wifi_text(snapshot))
         hero = self.query_one("#job-hero", JobHero)
         hero.show(view)
-        hero.border_subtitle = Text(f"updated {now:%H:%M:%S}" if snapshot.ok else "press r to retry")
+        hero.border_subtitle = Text(f"updated {now:%H:%M:%S}" if snapshot.ok else "press ctrl+r to retry")
         for key, _title, current_key, target_key, scale in HEATERS:
             card = self.query_one(f"#temp-{key}", TempCard)
             card.show(temp_view(snapshot, current_key, target_key), self._history.series(key), scale)
