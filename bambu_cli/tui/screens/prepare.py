@@ -60,6 +60,7 @@ from bambu_cli.interactive.core import (
     validate_source,
 )
 from bambu_cli.mesh.render import RGB
+from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.paths import expand_path
 from bambu_cli.textsafe import display_safe
 from bambu_cli.tui.form_focus import (
@@ -71,6 +72,7 @@ from bambu_cli.tui.form_focus import (
 )
 from bambu_cli.tui.orient_model import DEFAULT_REQUEST, pose_line
 from bambu_cli.tui.services import PrepareResult, carry_fetched_model, needs_fetch
+from bambu_cli.tui.widgets.busy import BusyStatus
 from bambu_cli.tui.widgets.model_view import ModelView, draw_views
 from bambu_cli.tui.widgets.summary import summary_grid
 from bambu_cli.tui.widgets.topbar import TopBar
@@ -184,6 +186,10 @@ class PrepareScreen(Screen):
         # means nothing for another, so a new source starts on the default.
         self._orientation_source: str | None = None
         self._posing_source: str | None = None
+        # Monotonic run token and active cancellation token so any late callback
+        # from a cancelled worker is ignored and its workdir cleaned up safely.
+        self._run_token = 0
+        self._active_control: OperationControl | None = None
 
     # --- composition --------------------------------------------------------
 
@@ -248,7 +254,9 @@ class PrepareScreen(Screen):
                 yield Static("", id="settings-summary", markup=False)
                 yield Static("", id="orient-summary", markup=False)
             with FormScroll(id="prepare-output"):
+                yield BusyStatus(id="prepare-busy")
                 yield Static(_RESULTS_PLACEHOLDER, id="prepare-status", markup=False)
+                yield Button("Cancel", id="cancel-button", variant="error", compact=True, disabled=True)
                 # The pose that was sliced, drawn before anything can be confirmed.
                 yield ModelView("", id="pose-view")
                 yield Static("", id="pose-line", markup=False)
@@ -304,7 +312,60 @@ class PrepareScreen(Screen):
         # directory the worker was filling. cleanup_workdir tolerates a
         # directory that has already been removed, so the double path is safe.
         self._left_screen = True
+        self._run_token += 1
+        if self._active_control is not None:
+            self._active_control.cancel()
+            self._active_control = None
         self._discard_workdir()
+
+    def _set_busy_controls(self, busy: bool) -> None:
+        """Disable form inputs while a prepare or fetch worker runs; toggle Cancel."""
+        for selector in (
+            "#source-input",
+            "#feed-set",
+            "#material-set",
+            "#quality-set",
+            "#supports-check",
+            "#prepare-button",
+            "#orient-button",
+            "#settings-button",
+        ):
+            self.query_one(selector).disabled = busy
+        cancel_btn = self.query_one("#cancel-button", Button)
+        cancel_btn.set_class(busy, "shown")
+        cancel_btn.disabled = not busy
+
+    def _on_worker_progress(self, token: int, stage: str, percent: int | None, detail: str | None) -> None:
+        try:
+            self.app.call_from_thread(self._apply_progress, token, stage, percent, detail)
+        except RuntimeError:
+            pass
+
+    def _apply_progress(self, token: int, stage: str, percent: int | None, detail: str | None) -> None:
+        if self._left_screen or token != self._run_token or not (self._preparing or self._fetching):
+            return
+        busy = self.query_one("#prepare-busy", BusyStatus)
+        was_showing_bar = busy.query_one(".busy-bar").display
+        busy.update_progress(stage, percent, detail)
+        if not was_showing_bar and percent is not None and self.query_one("#prepare-columns").has_class("narrow"):
+            self.call_after_refresh(partial(self._scroll_result_into_view, "#cancel-button"))
+
+    def action_cancel_run(self) -> None:
+        """Cooperatively cancel an in-flight prepare or fetch in place, keeping form state."""
+        if not (self._preparing or self._fetching):
+            return
+        control = self._active_control
+        self._active_control = None
+        self._run_token += 1
+        if control is not None:
+            control.cancel()
+        self._preparing = False
+        self._fetching = False
+        self.query_one("#prepare-busy", BusyStatus).stop()
+        self._set_busy_controls(False)
+        self._discard_workdir()
+        self.query_one("#print-button", Button).disabled = True
+        self.query_one("#prepare-status", Static).update("Cancelled.")
 
     def _discard_workdir(self) -> None:
         """Delete the temp workdir this screen created, if it still owns one."""
@@ -519,6 +580,9 @@ class PrepareScreen(Screen):
     # --- events -------------------------------------------------------------
 
     def action_back(self) -> None:
+        if self._preparing or self._fetching:
+            self.action_cancel_run()
+            return
         self.app.pop_screen()
 
     def on_input_changed(self, event: Input.Changed) -> None:
@@ -545,6 +609,8 @@ class PrepareScreen(Screen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "prepare-button":
             self.start_prepare()
+        elif event.button.id == "cancel-button":
+            self.action_cancel_run()
         elif event.button.id == "settings-button":
             self.action_settings()
         elif event.button.id == "orient-button":
@@ -561,7 +627,7 @@ class PrepareScreen(Screen):
         ``disabled`` state and the ``s`` key — so a keyboard user can never reach
         a screen the button refuses.
         """
-        if self._preparing:
+        if self._preparing or self._fetching:
             return "Preparing — settings can be changed once it finishes."
         if self.result is not None and not getattr(self.result.state, "sliced", False):
             return _PRESLICED_SETTINGS_CAVEAT
@@ -638,25 +704,43 @@ class PrepareScreen(Screen):
         self._clear_pose()
         self._workdir = make_workdir(prefix="bambu-tui-")
         self._fetching = True
-        self.query_one("#prepare-button", Button).disabled = True
-        self.query_one("#prepare-status", Static).update("Downloading the model to show it…")
+        self._run_token += 1
+        token = self._run_token
+        control = OperationControl(on_progress=partial(self._on_worker_progress, token))
+        self._active_control = control
+        self._set_busy_controls(True)
+        self.query_one("#prepare-busy", BusyStatus).start("Downloading")
+        self.query_one("#prepare-status", Static).update("")
+        self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
         self.run_worker(
-            partial(self._fetch_worker, self._workdir, source),
+            partial(self._fetch_worker, token, self._workdir, source, control),
             thread=True,
             exclusive=True,
             group="prepare",
             exit_on_error=False,
         )
 
-    def _fetch_worker(self, workdir: str, source: str) -> None:
-        result = self._deps.get_pipeline().fetch(self._args, source=source, workdir=workdir)
-        self.app.call_from_thread(self._fetched_result, workdir, source, result)
+    def _fetch_worker(self, token: int, workdir: str, source: str, control: OperationControl) -> None:
+        result = call_with_control(
+            self._deps.get_pipeline().fetch,
+            self._args,
+            source=source,
+            workdir=workdir,
+            control=control,
+        )
+        try:
+            self.app.call_from_thread(self._fetched_result, token, workdir, source, result)
+        except RuntimeError:
+            self._deps.get_pipeline().cleanup_workdir(workdir)
 
-    def _fetched_result(self, workdir: str, source: str, result: Any) -> None:
-        if self._left_screen:
+    def _fetched_result(self, token: int, workdir: str, source: str, result: Any) -> None:
+        if self._left_screen or token != self._run_token:
+            self._deps.get_pipeline().cleanup_workdir(workdir)
             return
         self._fetching = False
-        self.query_one("#prepare-button", Button).disabled = False
+        self._active_control = None
+        self.query_one("#prepare-busy", BusyStatus).stop()
+        self._set_busy_controls(False)
         if not result.ok or workdir != self._workdir:
             self.query_one("#prepare-status", Static).update(result.error or "Fetching the model failed.")
             return
@@ -885,9 +969,15 @@ class PrepareScreen(Screen):
         self.query_one("#print-button", Button).disabled = True
 
         self._preparing = True
-        self.query_one("#prepare-button", Button).disabled = True
-        busy = "Slicing" if fetched is not None else "Downloading and slicing"
-        self.query_one("#prepare-status", Static).update(f"{busy} — this can take a minute or two…")
+        self._run_token += 1
+        token = self._run_token
+        control = OperationControl(on_progress=partial(self._on_worker_progress, token))
+        self._active_control = control
+        self._set_busy_controls(True)
+        initial_stage = "Slicing" if (fetched is not None or not needs_fetch(source)) else "Downloading"
+        self.query_one("#prepare-busy", BusyStatus).start(initial_stage)
+        self.query_one("#prepare-status", Static).update("")
+        self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
         chosen_tray = self.selected_tray() if self._has_feed_inventory else None
         selected_slot = chosen_tray.slot if chosen_tray is not None else None
         selected_ams_material = chosen_tray.material_type if chosen_tray is not None else None
@@ -895,6 +985,7 @@ class PrepareScreen(Screen):
         self.run_worker(
             partial(
                 self._prepare_worker,
+                token,
                 workdir,
                 source,
                 self.selected_material(),
@@ -906,6 +997,7 @@ class PrepareScreen(Screen):
                 selected_slot,
                 selected_ams_material,
                 selected_external,
+                control,
             ),
             thread=True,
             exclusive=True,
@@ -915,6 +1007,7 @@ class PrepareScreen(Screen):
 
     def _prepare_worker(
         self,
+        token: int,
         workdir: str,
         source: str,
         material: str,
@@ -926,8 +1019,10 @@ class PrepareScreen(Screen):
         selected_ams_slot: int | None = None,
         selected_ams_material: str | None = None,
         selected_external_spool: bool = False,
+        control: OperationControl | None = None,
     ) -> None:
-        result = self._deps.get_pipeline().prepare(
+        result = call_with_control(
+            self._deps.get_pipeline().prepare,
             self._args,
             workdir=workdir,
             source=source,
@@ -942,18 +1037,25 @@ class PrepareScreen(Screen):
             selected_external_spool=selected_external_spool,
             orientation=orientation,
             model_path=model_path,
+            control=control,
         )
-        self.app.call_from_thread(self._apply_result, result)
-
-    def _apply_result(self, result: PrepareResult) -> None:
-        if self._left_screen:
-            # The user left while the pipeline ran: there is nobody to show this
-            # to and the widgets are gone. Drop the products of the run rather
-            # than touching an unmounted screen.
+        try:
+            self.app.call_from_thread(self._apply_result, token, workdir, result)
+        except RuntimeError:
             self._deps.get_pipeline().cleanup(result.state)
+            self._deps.get_pipeline().cleanup_workdir(workdir)
+
+    def _apply_result(self, token: int, workdir: str, result: PrepareResult) -> None:
+        if self._left_screen or token != self._run_token:
+            # The user left or cancelled while the pipeline ran: drop the
+            # products of the stale run without touching a newer run.
+            self._deps.get_pipeline().cleanup(result.state)
+            self._deps.get_pipeline().cleanup_workdir(workdir)
             return
         self._preparing = False
-        self.query_one("#prepare-button", Button).disabled = False
+        self._active_control = None
+        self.query_one("#prepare-busy", BusyStatus).stop()
+        self._set_busy_controls(False)
         status = self.query_one("#prepare-status", Static)
         preview = self.query_one("#preview", Static)
         if not result.ok:
@@ -973,8 +1075,8 @@ class PrepareScreen(Screen):
         self.result = result
         state = result.state
         if result.model_path and getattr(state, "source", None):
-            workdir = state.workdir if under_workdir(result.model_path, state.workdir) else None
-            self._fetched = (state.source, result.model_path, workdir)
+            fetched_workdir = state.workdir if under_workdir(result.model_path, state.workdir) else None
+            self._fetched = (state.source, result.model_path, fetched_workdir)
         self.query_one("#print-button", Button).disabled = False
         # A pre-sliced .3mf/.gcode is printed as-is: no slicer runs, so slice
         # overrides cannot apply and the pose is fixed. Disable the doors
@@ -1011,7 +1113,7 @@ class PrepareScreen(Screen):
         """
         if self._left_screen:
             return
-        self.query_one(selector).scroll_visible(animate=False)
+        self.query_one(selector).scroll_visible(animate=False, immediate=True)
 
 
 def _pose_key(request: Any) -> tuple:

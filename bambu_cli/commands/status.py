@@ -108,7 +108,9 @@ def cmd_status(args, ctx=None):
     fan = data.get("cooling_fan_speed", "?")
     wifi = str(data.get("wifi_signal", "?")).replace("dBm", "")
 
-    logger.info("🖨️  Bambu Printer Status")
+    printer_name = display_safe(getattr(ctx, "printer_name", None) or "").strip()
+    header = f"🖨️  Bambu Printer Status ({printer_name})" if printer_name else "🖨️  Bambu Printer Status"
+    logger.info(header)
     _show(f"   State: {state}")
     if str(state or "").strip().upper() in _ACTIVE_STATUS_STATES:
         hrs, mins = divmod(remaining, 60)
