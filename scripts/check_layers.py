@@ -36,6 +36,7 @@ RANKS: dict[str, int] = {
     # 10 — primitives. No knowledge of config, transport, or commands.
     "constants": 10,
     "errors": 10,
+    "operation": 10,
     "paths": 10,
     "logging_utils": 10,
     "argutils": 10,

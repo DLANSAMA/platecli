@@ -82,6 +82,27 @@ class StatusService:
         except Exception as exc:  # noqa: BLE001 -- see class docstring: never crash the UI
             return StatusSnapshot(ok=False, error=_short_error(exc))
 
+    def switch_profile(self, printer_name: str) -> None:
+        """Switch the active printer profile and drop the held MQTT session.
+
+        Acquires ``self._lock``, releases any held MQTT client via
+        ``release_mqtt()``, applies ``printer_name`` against the raw config,
+        and clears ``_ctx`` / ``_printer`` so the next ``fetch()`` lazily
+        connects to the new printer.
+        """
+        from bambu_cli.config import apply_config
+        from bambu_cli.context import current_raw_config
+
+        with self._lock:
+            if self._closed:
+                return
+            printer = self._printer
+            self._printer = None
+            self._ctx = None
+            if printer is not None:
+                printer.release_mqtt()
+            apply_config(current_raw_config(), printer_name=printer_name)
+
     def close(self) -> None:
         """Drop the held MQTT session. Safe to call twice or before any fetch."""
         with self._lock:
@@ -596,17 +617,18 @@ def job_view(snapshot: StatusSnapshot, now: datetime) -> JobView:
 
 
 def printer_descriptor() -> str:
-    """``P1S · 192.168.1.23``, ``Simulated P1S``, or ``P1S · not set up``."""
-    from bambu_cli.context import current_settings, current_simulation
+    """``left-p1s · P1S · 192.168.1.21``, ``P1S · 192.168.1.23``, ``Simulated P1S``, or ``P1S · not set up``."""
+    from bambu_cli.context import current_printer_name, current_settings, current_simulation
 
     settings = current_settings()
     model = display_safe(settings.printer_model).strip() or "Printer"
+    name = display_safe(current_printer_name() or "").strip()
     if current_simulation():
-        return f"Simulated {model}"
-    ip = display_safe(settings.printer_ip).strip()
-    if not ip or ip == "0.0.0.0":
-        return f"{model} · not set up"
-    return f"{model} · {ip}"
+        base = f"Simulated {model}"
+    else:
+        ip = display_safe(settings.printer_ip).strip()
+        base = f"{model} · not set up" if (not ip or ip == "0.0.0.0") else f"{model} · {ip}"
+    return f"{name} · {base}" if name else base
 
 
 # --- Prepare pipeline -------------------------------------------------------
@@ -627,6 +649,7 @@ class PrepareResult:
     rows: list[tuple[str, str]] = field(default_factory=list)
     model_path: str | None = None
     error: str | None = None
+    cancelled: bool = False
 
 
 def needs_fetch(source: str) -> bool:
@@ -669,6 +692,7 @@ class FetchResult:
     ok: bool
     model_path: str | None = None
     error: str | None = None
+    cancelled: bool = False
 
 
 class PipelineService:
@@ -732,6 +756,7 @@ class PipelineService:
         orientation: Any = None,
         model_path: str | None = None,
         selected_file: str | None = None,
+        control: Any = None,
     ) -> PrepareResult:
         """Download/slice ``source`` with the chosen presets and preview it.
 
@@ -751,6 +776,7 @@ class PipelineService:
             run_prepare_pipeline,
             under_workdir,
         )
+        from bambu_cli.operation import OperationCancelled
 
         state = WizardState(
             source=source,
@@ -773,8 +799,18 @@ class PipelineService:
         state.workdir = workdir if workdir is not None else make_workdir(prefix="bambu-tui-")
         keep_fetched = model_path is not None and workdir is not None and under_workdir(model_path, workdir)
         try:
-            model_path = run_prepare_pipeline(self._get_steps(), state, state.workdir, model_path=model_path)
+            model_path = run_prepare_pipeline(
+                self._get_steps(),
+                state,
+                state.workdir,
+                model_path=model_path,
+                control=control,
+            )
             rows = preview_rows(state, model_path)
+        except OperationCancelled:
+            if not keep_fetched:
+                cleanup_workdir(state)
+            return PrepareResult(ok=False, state=state, error="Cancelled.", cancelled=True)
         except BambuError as exc:
             if not keep_fetched:
                 cleanup_workdir(state)
@@ -795,6 +831,7 @@ class PipelineService:
         source: str,
         workdir: str,
         selected_file: str | None = None,
+        control: Any = None,
     ) -> FetchResult:
         """Download (and unzip) ``source`` into ``workdir`` without slicing, so it can be posed first.
 
@@ -802,6 +839,7 @@ class PipelineService:
         """
         from bambu_cli.errors import BambuError
         from bambu_cli.interactive.core import WizardState, fetch_model
+        from bambu_cli.operation import OperationCancelled
 
         try:
             return FetchResult(
@@ -810,8 +848,11 @@ class PipelineService:
                     self._get_steps(),
                     WizardState(source=source, selected_file=selected_file),
                     workdir,
+                    control=control,
                 ),
             )
+        except OperationCancelled:
+            return FetchResult(ok=False, error="Cancelled.", cancelled=True)
         except BambuError as exc:
             return FetchResult(ok=False, error=str(exc) or "Fetching the model failed.")
         except Exception as exc:  # noqa: BLE001 -- runs in a thread worker: never crash the UI

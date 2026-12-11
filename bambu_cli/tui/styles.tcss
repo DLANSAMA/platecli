@@ -60,16 +60,16 @@ JobHero {
     height: 7;
     margin: 1 0 0 0;
     padding: 0 2;
-    border: round $primary 60%;
+    border: round $primary;
     border-title-color: $foreground;
     border-title-style: bold;
     border-subtitle-color: $text-muted;
 }
 
-JobHero.-tone-paused { border: round $warning 60%; }
-JobHero.-tone-done { border: round $success 60%; }
-JobHero.-tone-error { border: round $error 60%; }
-JobHero.-tone-idle, JobHero.-tone-busy { border: round $panel-lighten-2; }
+JobHero.-tone-paused { border: round $warning; }
+JobHero.-tone-done { border: round $success; }
+JobHero.-tone-error { border: round $error; }
+JobHero.-tone-idle, JobHero.-tone-busy { border: round $ui-track; }
 
 JobHero .hero-row {
     height: 3;
@@ -117,7 +117,7 @@ JobHero .hero-bar {
 }
 
 WideBar > .widebar--done { color: $primary; }
-WideBar > .widebar--todo { color: $panel-lighten-2; }
+WideBar > .widebar--todo { color: $ui-track; }
 JobHero.-tone-paused WideBar > .widebar--done { color: $warning; }
 JobHero.-tone-done WideBar > .widebar--done { color: $success; }
 JobHero.-tone-error WideBar > .widebar--done { color: $error; }
@@ -134,7 +134,7 @@ TempCard {
     width: 1fr;
     height: 100%;
     padding: 0 1;
-    border: round $panel-lighten-2;
+    border: round $ui-track;
     border-title-color: $secondary;
     border-title-style: bold;
 }
@@ -168,7 +168,7 @@ TempCard .temp-spark {
 }
 
 Spark > .spark--bar { color: $accent 85%; }
-Spark > .spark--baseline { color: $panel-lighten-2; }
+Spark > .spark--baseline { color: $ui-track; }
 #temp-bed Spark > .spark--bar, #monitor-temp-bed Spark > .spark--bar { color: $secondary 85%; }
 
 AmsStrip {
@@ -184,7 +184,7 @@ AmsStrip {
 .ams-unit {
     height: 7;
     padding: 0 1;
-    border: round $panel-lighten-2;
+    border: round $ui-track;
     border-title-color: $secondary;
     border-title-style: bold;
     border-subtitle-color: $text-muted;
@@ -196,7 +196,7 @@ AmsStrip {
     height: 5;
     margin: 0 1 0 0;
     padding: 0 1;
-    border: round $panel-lighten-2;
+    border: round $ui-track;
     border-title-color: $text-muted;
 }
 
@@ -209,19 +209,8 @@ AmsStrip {
 TrayCard > .tray--empty { color: $text-muted; background: $surface; }
 TrayCard > .tray--meter { color: $primary; }
 TrayCard > .tray--meter-low { color: $error; }
-TrayCard > .tray--track { color: $panel-lighten-2; }
+TrayCard > .tray--track { color: $ui-track; }
 TrayCard > .tray--muted { color: $text-muted; }
-
-/* Light theme: lightening the panel colour gives near-white, which vanishes on
-   the pale background, so the quiet outlines and tracks darken it instead. */
-.-light-mode JobHero.-tone-idle, .-light-mode JobHero.-tone-busy { border: round $panel-darken-2; }
-.-light-mode TempCard { border: round $panel-darken-2; }
-.-light-mode .ams-unit { border: round $panel-darken-2; }
-.-light-mode .tray-card { border: round $panel-darken-2; }
-.-light-mode .tray-card.-active { border: round $primary; }
-.-light-mode WideBar > .widebar--todo { color: $panel-darken-2; }
-.-light-mode Spark > .spark--baseline { color: $panel-darken-2; }
-.-light-mode TrayCard > .tray--track { color: $panel-darken-2; }
 
 
 /* Prepare flow (Phase 2). */
@@ -333,6 +322,59 @@ TrayCard > .tray--muted { color: $text-muted; }
     color: $text-muted;
     height: auto;
     padding: 1 0 0 0;
+}
+
+/* Shared busy-status widget (widgets/busy.py) used in PrepareScreen and ConfirmModal. */
+BusyStatus {
+    display: none;
+    height: auto;
+    padding: 1 0 0 0;
+}
+
+BusyStatus.shown {
+    display: block;
+}
+
+BusyStatus .busy-header {
+    height: 1;
+    width: 100%;
+}
+
+BusyStatus .busy-spinner {
+    width: 4;
+    height: 1;
+    margin: 0 1 0 0;
+    color: $primary;
+    background: transparent;
+}
+
+BusyStatus .busy-label {
+    width: 1fr;
+    height: 1;
+    color: $foreground;
+    text-style: bold;
+}
+
+BusyStatus .busy-elapsed {
+    width: auto;
+    height: 1;
+    color: $text-muted;
+    margin: 0 0 0 1;
+}
+
+BusyStatus .busy-bar {
+    height: 1;
+    width: 100%;
+    margin: 1 0 0 0;
+}
+
+#cancel-button {
+    display: none;
+    margin: 1 0 0 0;
+}
+
+#cancel-button.shown {
+    display: block;
 }
 
 #preview {
@@ -448,6 +490,46 @@ HelpScreen {
     height: auto;
 }
 
+/* Profile switch modal. */
+
+ProfileSwitchModal {
+    align: center middle;
+}
+
+#profile-switch-body {
+    width: 76;
+    max-width: 100%;
+    height: auto;
+    max-height: 100%;
+    border: round $primary;
+    border-title-color: $secondary;
+    border-title-style: bold;
+    background: $surface;
+    padding: 1 2;
+}
+
+#profile-switch-title {
+    text-style: bold;
+    padding: 0 0 1 0;
+}
+
+#profile-switch-list {
+    height: auto;
+    max-height: 12;
+    margin: 0 0 1 0;
+}
+
+#profile-switch-empty {
+    color: $text-muted;
+    height: auto;
+    padding: 0 0 1 0;
+}
+
+#profile-switch-buttons {
+    height: auto;
+    align: left middle;
+}
+
 
 /* Advanced slice settings (Phase 5). */
 
@@ -494,7 +576,15 @@ HelpScreen {
 }
 
 .settings-input:focus, .settings-input:focus-within {
-    background: $primary 40%;
+    background: $focus-bg;
+    color: $focus-fg;
+    border-left: thick $primary;
+    padding: 0 1 0 0;
+}
+
+.settings-input:focus > .input--selection {
+    background: $focus-fg;
+    color: $focus-bg;
 }
 
 .settings-input > .input--placeholder {
@@ -502,7 +592,7 @@ HelpScreen {
 }
 
 .settings-input:focus > .input--placeholder {
-    color: auto 75%;
+    color: $field-focus-prompt-fg;
 }
 
 .settings-input.-invalid {
@@ -515,6 +605,10 @@ HelpScreen {
     background: $error 40%;
     color: $foreground;
     text-style: bold;
+}
+
+.settings-input.-invalid:focus > .input--placeholder {
+    color: $field-invalid-focus-prompt-fg;
 }
 
 .-light-mode .settings-input.-invalid {
@@ -548,12 +642,17 @@ HelpScreen {
     color: $foreground;
 }
 
+.settings-input:focus-within SelectCurrent {
+    color: $focus-fg;
+}
+
 .settings-input:focus-within SelectCurrent Static#label {
     color: $field-focus-prompt-fg;
 }
 
-.settings-input:focus-within SelectCurrent.-has-value Static#label {
-    color: $foreground;
+.settings-input:focus-within SelectCurrent.-has-value Static#label,
+.settings-input:focus-within SelectCurrent .arrow {
+    color: $focus-fg;
 }
 
 .settings-input.-invalid SelectCurrent {
@@ -575,7 +674,8 @@ HelpScreen {
     color: $field-invalid-focus-prompt-fg;
 }
 
-.settings-input.-invalid:focus-within SelectCurrent.-has-value Static#label {
+.settings-input.-invalid:focus-within SelectCurrent.-has-value Static#label,
+.settings-input.-invalid:focus-within SelectCurrent .arrow {
     color: $foreground;
 }
 
@@ -608,9 +708,24 @@ HelpScreen {
 
 
 #settings-error {
+    display: none;
     color: $error;
+    background: $error 25%;
+    text-style: bold;
+}
+
+#settings-error.shown {
+    display: block;
     height: auto;
-    padding: 1 0 0 0;
+    max-height: 5;
+    overflow-y: auto;
+    padding: 0 2;
+}
+
+.-light-mode #settings-error.shown {
+    background: $error 15%;
+    color: $error;
+    text-style: bold;
 }
 
 #settings-buttons, #settings-actions, #prepare-actions {

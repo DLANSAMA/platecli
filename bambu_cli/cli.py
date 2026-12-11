@@ -247,9 +247,18 @@ def main():
     # config show/list/use/remove) or run in simulation mode must not fail here
     # because --printer names a not-yet-created or being-managed profile.
     skip_profile_load = simulation or args.cmd in ("setup", "config", "preflight")
+    defer_multi_profile = (
+        not simulation
+        and requested_printer is None
+        and (args.cmd in ("go", "tui") or _bare_plate_should_launch_wizard(args))
+    )
     if not skip_profile_load:
         try:
-            load_config(exit_on_fail=False, printer_name=requested_printer)
+            load_config(
+                exit_on_fail=False,
+                printer_name=requested_printer,
+                allow_unresolved_multi=defer_multi_profile,
+            )
         except BambuError as exc:
             _handle_bambu_error(exc, args.cmd or "main")
     elif not simulation and args.cmd != "setup":
