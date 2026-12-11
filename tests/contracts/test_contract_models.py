@@ -140,6 +140,68 @@ def test_pydantic_is_not_a_runtime_dependency():
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip() == "False", "importing bambu_cli pulled in pydantic"
 
+
+def test_contracts_lazy_exports_dir_and_unknown_attr():
+    """PEP 562 facade exposes every public symbol and raises AttributeError on unknown names."""
+    names = dir(contracts)
+    for export in contracts.__all__:
+        assert export in names
+        assert getattr(contracts, export) is not None
+
+    with pytest.raises(AttributeError):
+        getattr(contracts, "NotARealContract")
+
+
+def test_importing_contracts_base_does_not_load_model_submodules():
+    """Importing bambu_cli.contracts.base must not compile any domain contract submodule."""
+    import subprocess  # noqa: S404 -- fixed argv, no shell
+
+    code = (
+        "import json, sys\n"
+        "from bambu_cli.contracts.base import Contract\n"
+        "loaded = sorted(m for m in sys.modules if m.startswith('bambu_cli.contracts.'))\n"
+        "print(json.dumps(loaded))\n"
+    )
+    out = subprocess.run(  # noqa: S603 -- fixed argv
+        [sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT
+    )
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ["bambu_cli.contracts.base"]
+
+
+def test_importing_status_command_does_not_load_contracts():
+    """Importing bambu_cli.commands.status must defer contract loading until JSON output."""
+    import subprocess  # noqa: S404 -- fixed argv, no shell
+
+    code = (
+        "import json, sys\n"
+        "import bambu_cli.commands.status\n"
+        "loaded = sorted(m for m in sys.modules if m == 'bambu_cli.contracts' or m.startswith('bambu_cli.contracts.'))\n"
+        "print(json.dumps(loaded))\n"
+    )
+    out = subprocess.run(  # noqa: S603 -- fixed argv
+        [sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT
+    )
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == []
+
+
+def test_importing_single_contract_skips_unrelated_submodules():
+    """Accessing one contract via bambu_cli.contracts loads only its own domain submodule."""
+    import subprocess  # noqa: S404 -- fixed argv, no shell
+
+    code = (
+        "import json, sys\n"
+        "from bambu_cli.contracts import Status\n"
+        "loaded = sorted(m for m in sys.modules if m.startswith('bambu_cli.contracts.'))\n"
+        "print(json.dumps(loaded))\n"
+    )
+    out = subprocess.run(  # noqa: S603 -- fixed argv
+        [sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT
+    )
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ["bambu_cli.contracts.base", "bambu_cli.contracts.status"]
+
 # --- generated schemas agree with the models AND with to_payload --------------
 
 @_needs_generator

@@ -5,7 +5,6 @@ import json
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.context import RuntimeContext
-from bambu_cli.contracts import Gcode
 from bambu_cli.download.naming import _has_command_injection_chars
 from bambu_cli.errors import BambuError, CommandUnconfirmed, abort
 from bambu_cli.gcode_limits import heater_problem as _heater_problem
@@ -40,6 +39,8 @@ def cmd_gcode(args, ctx=None):
     if not args.confirm:
         logger.warning("⚠️  This will SEND raw G-code to the printer. Add --confirm to proceed.")
         if bool(_namespace_get(args, "json", False)):
+            from bambu_cli.contracts import Gcode
+
             emit_json(
                 Gcode(
                     status="confirmation_required",
@@ -73,4 +74,6 @@ def cmd_gcode(args, ctx=None):
         )
     logger.info(f"📡 Sent: {gcode}")
     if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import Gcode
+
         emit_json(Gcode(status="sent", command="gcode", gcode=gcode, sent=True))
