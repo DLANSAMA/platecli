@@ -66,6 +66,7 @@ from bambu_cli.job.support import (
 from bambu_cli.jsonio import redact_url_credentials as _redact_url_credentials
 from bambu_cli.logging_utils import logger
 from bambu_cli.mesh import inspect_3mf
+from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
@@ -97,6 +98,7 @@ class _JobState:
     threemf_cache: tuple[str, bool, list[int], str | None] | None = None
     # Every auto-created bambu-job-* dir; ALL are cleaned up in finally, no matter how workdir is reassigned.
     temp_dirs: list[str] = field(default_factory=list)
+    control: OperationControl | None = None
 
 
 def _inspect_source_3mf(state: _JobState) -> tuple[str, bool, list[int], str | None]:
@@ -122,7 +124,7 @@ def _source_would_slice(state: _JobState) -> bool:
     return _inspect_source_3mf(state)[1]
 
 
-def _cmd_job(args, steps):
+def _cmd_job(args, steps, *, control: OperationControl | None = None):
     """Public entry point shim: builds a RuntimeContext and delegates.
 
     ``steps`` is supplied by the caller — ``bambu_cli.commands.cmd_job`` is the
@@ -130,10 +132,16 @@ def _cmd_job(args, steps):
     them (see scripts/check_layers.py).
     """
 
-    return _run_job(RuntimeContext.for_request(args), args, steps)
+    return _run_job(RuntimeContext.for_request(args), args, steps, control=control)
 
 
-def _init_job_state(ctx: RuntimeContext, args: argparse.Namespace, steps: JobSteps | None) -> _JobState:
+def _init_job_state(
+    ctx: RuntimeContext,
+    args: argparse.Namespace,
+    steps: JobSteps | None,
+    *,
+    control: OperationControl | None = None,
+) -> _JobState:
     source_arg = args.source
     source = _normalize_url_input(source_arg)
     reported_source = _redact_url_credentials(source_arg)
@@ -167,6 +175,7 @@ def _init_job_state(ctx: RuntimeContext, args: argparse.Namespace, steps: JobSte
         source_arg=source_arg,
         source=source,
         summary=summary,
+        control=control,
     )
 
 
@@ -691,8 +700,10 @@ def _upload_printable(state: _JobState) -> str:
     cached = state.threemf_cache
     if cached is not None and cached[0] == state.printable_path and not cached[1] and cached[2] and cached[3] is None:
         upload_ns.heater_verified_path = state.printable_path
+    if state.control is not None:
+        state.control.report("Uploading", 0, os.path.basename(state.printable_path or ""))
     try:
-        remote_name = state.steps.get_upload()(upload_ns)
+        remote_name = call_with_control(state.steps.get_upload(), upload_ns, control=state.control)
     except BambuError as exc:
         detail = _last_error_for("upload", state.ctx, exc)
         _emit_job_failure(
@@ -738,6 +749,8 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
         return state.printable_path
 
     summary["would_print"] = True
+    if state.control is not None:
+        state.control.report("Starting the print", None, remote_name)
     try:
         state.steps.get_print()(
             argparse.Namespace(
@@ -779,9 +792,9 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
     return state.printable_path
 
 
-def _run_job(ctx, args, steps=None):
+def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
     """Agent-friendly one-shot workflow: URL/local file -> slice if needed -> upload -> optional print."""
-    state = _init_job_state(ctx, args, steps)
+    state = _init_job_state(ctx, args, steps, control=control)
     _validate_job_inputs(state)
 
     try:

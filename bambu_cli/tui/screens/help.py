@@ -46,7 +46,7 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
             ("enter", "Prepare the model"),
             ("ctrl+o", "See or change how it lies"),
             ("ctrl+s", "Slice settings"),
-            ("escape", "Back to the dashboard"),
+            ("escape", "Cancel run, or go back"),
         ],
     ),
     (
