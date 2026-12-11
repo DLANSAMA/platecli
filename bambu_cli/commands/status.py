@@ -1,12 +1,9 @@
 """Printer status command."""
 
-import dataclasses
-
 from bambu_cli.ams import is_ams_ht, tray_label, unit_label
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import MAX_AMS_SLOT_INDEX
 from bambu_cli.context import RuntimeContext
-from bambu_cli.contracts import PrinterAlert, PrinterState, Status
 from bambu_cli.errors import PrinterConnectionError
 from bambu_cli.fault_catalog import decode_report_alerts, format_alert_line
 from bambu_cli.logging_utils import logger
@@ -20,7 +17,7 @@ DEVELOPER_MODE_OFF_WARNING = (
     "On its screen, turn on LAN Only Mode in the network (WLAN) settings, then Developer Mode below it."
 )
 
-_PRINTER_STATE_FIELDS = {f.name for f in dataclasses.fields(PrinterState)}
+_PRINTER_STATE_FIELDS: frozenset[str] | None = None
 _ACTIVE_STATUS_STATES = frozenset({"RUNNING", "PAUSE", "PREPARE"})
 
 
@@ -29,6 +26,8 @@ def _contract_alerts(data):
     alerts = decode_report_alerts(data)
     if not alerts:
         return None
+    from bambu_cli.contracts import PrinterAlert
+
     return [
         PrinterAlert(
             code=alert.code,
@@ -42,13 +41,27 @@ def _contract_alerts(data):
     ]
 
 
+def _printer_state_fields() -> frozenset[str]:
+    global _PRINTER_STATE_FIELDS
+    if _PRINTER_STATE_FIELDS is None:
+        import dataclasses
+
+        from bambu_cli.contracts import PrinterState
+
+        _PRINTER_STATE_FIELDS = frozenset(f.name for f in dataclasses.fields(PrinterState))
+    return _PRINTER_STATE_FIELDS
+
+
 def _status_payload(data, ams, dev_mode=None):
     """Build the Status contract. Firmware extras stay on ``printer``, never the envelope."""
-    known = {key: data[key] for key in _PRINTER_STATE_FIELDS if key in data and key != "ams"}
+    from bambu_cli.contracts import PrinterState, Status
+
+    fields = _printer_state_fields()
+    known = {key: data[key] for key in fields if key in data and key != "ams"}
     extras = {
         key: value
         for key, value in data.items()
-        if key not in _PRINTER_STATE_FIELDS and key not in {"status", "command", "printer", "ams"}
+        if key not in fields and key not in {"status", "command", "printer", "ams"}
     }
     payload = Status(
         status="ok",
@@ -132,7 +145,9 @@ def cmd_status(args, ctx=None):
     fan = data.get("cooling_fan_speed", "?")
     wifi = str(data.get("wifi_signal", "?")).replace("dBm", "")
 
-    logger.info("🖨️  Bambu Printer Status")
+    printer_name = display_safe(getattr(ctx, "printer_name", None) or "").strip()
+    header = f"🖨️  Bambu Printer Status ({printer_name})" if printer_name else "🖨️  Bambu Printer Status"
+    logger.info(header)
     _show(f"   State: {state}")
     if str(state or "").strip().upper() in _ACTIVE_STATUS_STATES:
         hrs, mins = divmod(remaining, 60)

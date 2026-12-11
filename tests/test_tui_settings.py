@@ -310,7 +310,7 @@ def _deps(steps, **kwargs):
     return TuiDeps(steps=steps, **kwargs)
 
 async def _open_settings(pilot, app, stl=None):
-    await pilot.press("n")
+    await pilot.press("ctrl+n")
     await _settle(pilot)
     prepare = app.screen
     assert isinstance(prepare, PrepareScreen)
@@ -433,7 +433,7 @@ async def test_changing_settings_after_a_preview_forces_a_re_prepare(tmp_path):
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, stl)
@@ -459,7 +459,7 @@ async def test_presliced_source_disables_the_settings_button(tmp_path):
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, presliced)
@@ -495,12 +495,11 @@ async def test_s_key_opens_settings_from_the_prepare_screen(tmp_path):
     app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
-        # Move focus off the source Input, which would otherwise type the "s".
         prepare.query_one("#material-set").focus()
-        await pilot.press("s")
+        await pilot.press("ctrl+s")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 
@@ -582,7 +581,7 @@ async def test_override_buttons_and_enter_key(tmp_path):
     app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#settings-button", Button).press()  # the button, not the action
@@ -691,7 +690,7 @@ async def test_settings_is_refused_while_a_prepare_is_running(tmp_path):
     try:
         async with app.run_test() as pilot:
             await _settle(pilot)
-            await pilot.press("n")
+            await pilot.press("ctrl+n")
             await _settle(pilot)
             prepare = app.screen
             prepare.query_one("#source-input", Input).value = str(stl)
@@ -728,7 +727,7 @@ async def test_s_key_cannot_bypass_the_pre_sliced_settings_gate(tmp_path):
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, presliced)
@@ -738,7 +737,7 @@ async def test_s_key_cannot_bypass_the_pre_sliced_settings_gate(tmp_path):
 
         # The KEY path (focus off the source box, as a keyboard user would be).
         prepare.query_one("#material-set").focus()
-        await pilot.press("s")
+        await pilot.press("ctrl+s")
         await _settle(pilot)
 
         assert isinstance(app.screen, PrepareScreen), "the s key bypassed the pre-sliced gate"
@@ -759,13 +758,13 @@ async def test_settings_lock_reason_is_clear_once_a_sliced_result_exists(tmp_pat
     app = PlateApp(_args(), _deps(steps))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("n")
+        await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare = app.screen
         await _prepare_with(pilot, app, prepare, stl)
         assert prepare.settings_lock_reason() is None
         prepare.query_one("#material-set").focus()
-        await pilot.press("s")
+        await pilot.press("ctrl+s")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 
@@ -1168,6 +1167,114 @@ async def test_form_focus_helpers_handle_edge_cases(tmp_path):
         # Missing target widget ID and missing error box are tolerated cleanly.
         assert apply_form_errors(settings, [("no-such-widget", "Missing target")], "#no-such-box", ()) is True
         assert apply_form_errors(settings, [], "#no-such-box", ()) is False
+
+
+@pytest.mark.parametrize("size", [(80, 24), (120, 40)])
+async def test_settings_error_banner_pinned_in_viewport_across_fields(tmp_path, size):
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=size) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        topbar = settings.query_one("#topbar")
+        error_box = settings.query_one("#settings-error", Static)
+        body = settings.query_one("#settings-body")
+
+        # Hidden by default when valid: occupies zero rows.
+        assert not error_box.has_class("shown")
+        assert error_box.region.height == 0
+        assert body.max_scroll_y > 0
+
+        cases = [
+            ("#set-layer-height", "abc", "apply", "number"),
+            ("#set-nozzle-temp", "999", "apply", "--nozzle-temp must be between"),
+            ("#set-copies", "abc", "apply", "whole number"),
+            ("#override-key", "bad=key", "override", "cannot contain '='"),
+        ]
+        for selector, bad_value, trigger, expected_text in cases:
+            widget = settings.query_one(selector, Input)
+            widget.value = bad_value
+            await pilot.pause()
+
+            if trigger == "apply":
+                apply_btn = settings.query_one("#settings-apply", Button)
+                apply_btn.scroll_visible(animate=False, immediate=True)
+                apply_btn.focus()
+                apply_btn.press()
+            else:
+                add_btn = settings.query_one("#override-add", Button)
+                add_btn.scroll_visible(animate=False, immediate=True)
+                add_btn.focus()
+                add_btn.press()
+            await pilot.pause()
+
+            assert isinstance(app.screen, SettingsScreen)
+            assert error_box.has_class("shown")
+            assert error_box.region.height > 0
+            assert expected_text in _text(error_box)
+            assert settings.region.contains_region(error_box.region)
+            assert error_box.region.y >= topbar.region.bottom
+            assert error_box.region.bottom <= body.region.y
+            assert settings.focused is widget
+            assert widget.has_class("-invalid")
+            assert body.region.y <= widget.region.y
+            assert widget.region.bottom <= body.region.bottom
+            assert body.max_scroll_y > 0
+
+            # Reset the field before testing the next case.
+            widget.value = ""
+            await pilot.pause()
+
+        # Clearing errors via a valid override add hides the banner again.
+        await _add_override(pilot, settings, "spiral_mode", "1")
+        assert not error_box.has_class("shown")
+        assert error_box.region.height == 0
+
+
+async def test_settings_error_banner_caps_height_and_handles_unmapped_problem(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import apply_form_errors
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        error_box = settings.query_one("#settings-error", Static)
+        body = settings.query_one("#settings-body")
+
+        # Trigger many field errors at once on an 80x24 terminal.
+        bad_fields = [field for field in sm.SETTING_FIELDS if field.kind != "choice"][:10]
+        for field in bad_fields:
+            settings.query_one(f"#{field.widget_id}", Input).value = "abc"
+        await pilot.pause()
+
+        settings.action_apply()
+        await pilot.pause()
+
+        assert error_box.has_class("shown")
+        assert settings.region.contains_region(error_box.region)
+        assert 1 <= error_box.region.height <= 5
+        assert body.region.height > 0
+        assert body.max_scroll_y > 0
+
+        # Unmapped problem (widget_id=None) keeps banner visible without moving focus.
+        apply_btn = settings.query_one("#settings-apply", Button)
+        apply_btn.focus()
+        await pilot.pause()
+        assert apply_form_errors(settings, [(None, "Generic refusal")], "#settings-error", ()) is True
+        await pilot.pause()
+        assert error_box.has_class("shown")
+        assert settings.region.contains_region(error_box.region)
+        assert settings.focused is apply_btn
+
+        # Clearing errors removes .shown and collapses the banner back to zero height.
+        assert apply_form_errors(settings, [], "#settings-error", ()) is False
+        await pilot.pause()
+        assert not error_box.has_class("shown")
+        assert error_box.region.height == 0
 
 
 async def test_settings_screen_tab_traversal_skips_scroll_container(tmp_path):

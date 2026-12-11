@@ -9,7 +9,6 @@ import threading
 import time
 
 from bambu_cli.constants import EXIT_NETWORK_ERROR
-from bambu_cli.contracts import PrinterAlert, StatusEvent
 from bambu_cli.errors import PrinterConnectionError
 from bambu_cli.fault_catalog import (
     decode_report_alerts,
@@ -42,6 +41,8 @@ def _coerce_int(value, default=0):
 
 def _status_event(p, event):
     """Build a compact, agent-friendly status event from a raw MQTT print payload."""
+    from bambu_cli.contracts import PrinterAlert, StatusEvent
+
     alerts = decode_report_alerts(p)
     contract_alerts = [
         PrinterAlert(

@@ -46,7 +46,7 @@ def cmd_config(args):
     _cmd_config(args)
 
 
-def cmd_job(args):
+def cmd_job(args, *, control=None):
     """One-shot URL/local file workflow: download, slice, upload, optionally print.
 
     This is the composition root for the job pipeline: the orchestrator in
@@ -63,4 +63,4 @@ def cmd_job(args):
         upload=cmd_upload,
         print_=cmd_print,
     )
-    return _cmd_job(args, steps)
+    return _cmd_job(args, steps, control=control)

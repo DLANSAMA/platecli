@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NoReturn
 
 from bambu_cli.config import get_command_timeout
@@ -157,22 +158,44 @@ def execute_print_command(
 
     if dry_run:
         logger.info(f"🔍 Dry Run: Checking if {basename} exists on printer...")
+
+        def _check_ftp_file():
+            try:
+                with printer.get_ftp_client(timeout=5) as ftp:
+                    model_dir = printer.storage_layout(ftp=ftp)
+                    return model_dir, ftp.nlst(model_dir), None
+            except Exception as exc:
+                return None, None, exc
+
+        def _check_mqtt_status():
+            try:
+                return printer.status(timeout=5, require_complete=False), None
+            except Exception as exc:
+                return None, exc
+
         try:
-            with printer.get_ftp_client(timeout=5) as ftp:
-                model_dir = printer.storage_layout(ftp=ftp)
-                files = ftp.nlst(model_dir)
-                if basename in files or f"{model_dir}{basename}" in files:
-                    logger.info(f"   ✅ File {basename} found on printer.")
-                else:
-                    _abort_print_error(
-                        basename,
-                        f"File {basename} was not found on printer. Upload it first.",
-                        EXIT_FILE_ERROR,
-                        failed_step="dry_run",
-                        log_message=f"   ❌ File {basename} NOT found on printer. Upload it first.",
-                    )
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                ftp_future = pool.submit(_check_ftp_file)
+                mqtt_future = pool.submit(_check_mqtt_status)
+                model_dir, files, ftp_err = ftp_future.result()
+                mqtt_status, mqtt_err = mqtt_future.result()
+
+            if ftp_err is not None:
+                raise ftp_err
+            if files is not None and (basename in files or f"{model_dir}{basename}" in files):
+                logger.info(f"   ✅ File {basename} found on printer.")
+            else:
+                _abort_print_error(
+                    basename,
+                    f"File {basename} was not found on printer. Upload it first.",
+                    EXIT_FILE_ERROR,
+                    failed_step="dry_run",
+                    log_message=f"   ❌ File {basename} NOT found on printer. Upload it first.",
+                )
             logger.info("   ✅ Printer reachable via MQTT (status check)...")
-            if printer.status(timeout=5, require_complete=False):
+            if mqtt_err is not None:
+                raise mqtt_err
+            if mqtt_status:
                 logger.info("   ✅ MQTT connection verified.")
             else:
                 message = "MQTT connection failed."
@@ -206,108 +229,143 @@ def execute_print_command(
         logger.info(f"🤖 [SIM] Print started: {basename}")
         return
 
-    # Unique per-run client ID (<= 23 bytes per MQTT 3.1.1) so concurrent runs
-    # do not kick each other off the printer's broker.
-    client = _factory(printer, f"bambu_print-{secrets.token_hex(5)}")
-
-    print_error = [None]
-    reject_reason: list[str | None] = [None]
-    # command_accepted: the printer answered (ack, reject, error) or the
-    # connection failed. wake: that, or a report that says Developer Mode is off.
-    command_accepted = threading.Event()
-    wake = threading.Event()
-    connect_failed = [False]
-    connect_rc: list[Any] = [None]
-    published = [False]
-    ack_seen = [False]
-    ack_ok = [False]
-    # What the reports say about Developer Mode while we wait. Read-only: no
-    # extra request is sent for it.
-    developer_off = [False]
-    developer_on = [False]
-
-    def on_connect(client, userdata, flags, rc, properties=None):
-        if rc == 0:
-            client.subscribe(f"device/{printer.serial}/report")
-            if not published[0]:
-                published[0] = True
-                client.publish(f"device/{printer.serial}/request", payload, qos=1)
-        else:
-            connect_rc[0] = rc
-            logger.error(display_safe(format_mqtt_connect_error(rc)))
-            connect_failed[0] = True
-            command_accepted.set()
-            wake.set()
-
-    def on_message(client, userdata, msg):
-        try:
-            data = decode_report(msg)
-            if data is not None and isinstance(data.get("print"), dict):
-                p = data["print"]
-                is_ack = p.get("command") == "project_file"
-                if is_ack:
-                    ack_seen[0] = True
-                mode = developer_mode(p)
-                if mode is True:
-                    developer_on[0] = True
-                elif mode is False and not ack_ok[0]:
-                    # Authorization control drops or refuses unsigned print
-                    # starts, but an accepted one can report this just before
-                    # its ack: the main thread waits a short grace for it.
-                    developer_off[0] = True
-                    wake.set()
-                pe = p.get("print_error", 0)
-                stale_snapshot = status_is_complete(normalize_report(p)) and not ack_seen[0] and not is_ack
-                if pe and pe != 0 and not stale_snapshot:
-                    print_error[0] = pe
-                    command_accepted.set()
-                    wake.set()
-                if is_ack:
-                    result = p.get("result")
-                    if isinstance(result, str) and result.strip().lower() not in ("", "success"):
-                        reject_reason[0] = str(p.get("reason") or result)
-                    elif not pe:
-                        ack_ok[0] = True
-                    command_accepted.set()
-                    wake.set()
-        except Exception as e:
-            logger.warning(f"MQTT message handling error: {e}")
-
-    client.on_connect = on_connect
-    client.on_message = on_message
-
     base_timeout = command_timeout if command_timeout is not None else get_command_timeout()
     print_ack_timeout = base_timeout + 5
 
-    try:
-        _connect(printer, client)
-        client.loop_start()
-        started = time.monotonic()
-        accepted = wake.wait(print_ack_timeout)
-        if accepted and developer_off[0] and not command_accepted.is_set():
-            remaining = max(0.0, print_ack_timeout - (time.monotonic() - started))
-            command_accepted.wait(min(DEVELOPER_MODE_ACK_GRACE_S, remaining))
-        if not accepted:
-            if published[0]:
+    connect_rc: list[Any] = [None]
+    session = getattr(printer, "_mqtt_session", None)
+    if session is not None and client_factory is None:
+        result = session.send_print_command(payload, timeout=print_ack_timeout)
+        if result.error is not None:
+            if result.published:
+                _abort_unconfirmed(basename, f"({result.error})", EXIT_NETWORK_ERROR)
+            _abort_print_error(basename, f"Error: {result.error}", EXIT_NETWORK_ERROR)
+        if result.connect_failed:
+            _abort_print_error(
+                basename,
+                display_safe(
+                    f"Failed to connect to printer to start print for {basename}: "
+                    f"{format_mqtt_connect_error(result.connect_rc)}"
+                ),
+                EXIT_NETWORK_ERROR,
+            )
+        if not result.accepted:
+            if result.published:
                 _abort_unconfirmed(
                     basename,
                     f"within {print_ack_timeout:g}s",
                     EXIT_TIMEOUT,
-                    developer_mode_hint=not developer_on[0],
+                    developer_mode_hint=not result.developer_on,
                 )
             _abort_print_error(
                 basename,
                 f"Timed out waiting for printer to acknowledge print start for {basename}",
                 EXIT_TIMEOUT,
             )
-    except BambuError:
-        raise
-    except Exception as e:
-        if published[0]:
-            _abort_unconfirmed(basename, f"({e})", EXIT_NETWORK_ERROR)
-        _abort_print_error(basename, f"Error: {e}", EXIT_NETWORK_ERROR)
-    finally:
-        _teardown_mqtt_client(client)
+        print_error = [result.print_error]
+        reject_reason: list[str | None] = [result.reject_reason]
+        connect_failed = [False]
+        developer_off = [result.developer_off]
+        ack_ok = [result.ack_ok]
+    else:
+        # Unique per-run client ID (<= 23 bytes per MQTT 3.1.1) so concurrent runs
+        # do not kick each other off the printer's broker.
+        client = _factory(printer, f"bambu_print-{secrets.token_hex(5)}")
+
+        print_error = [None]
+        reject_reason = [None]
+        # command_accepted: the printer answered (ack, reject, error) or the
+        # connection failed. wake: that, or a report that says Developer Mode is off.
+        command_accepted = threading.Event()
+        wake = threading.Event()
+        connect_failed = [False]
+        published = [False]
+        ack_seen = [False]
+        ack_ok = [False]
+        # What the reports say about Developer Mode while we wait. Read-only: no
+        # extra request is sent for it.
+        developer_off = [False]
+        developer_on = [False]
+
+        def on_connect(client, userdata, flags, rc, properties=None):
+            if rc == 0:
+                client.subscribe(f"device/{printer.serial}/report")
+                if not published[0]:
+                    published[0] = True
+                    client.publish(f"device/{printer.serial}/request", payload, qos=1)
+            else:
+                connect_rc[0] = rc
+                logger.error(display_safe(format_mqtt_connect_error(rc)))
+                connect_failed[0] = True
+                command_accepted.set()
+                wake.set()
+
+        def on_message(client, userdata, msg):
+            try:
+                data = decode_report(msg)
+                if data is not None and isinstance(data.get("print"), dict):
+                    p = data["print"]
+                    is_ack = p.get("command") == "project_file"
+                    if is_ack:
+                        ack_seen[0] = True
+                    mode = developer_mode(p)
+                    if mode is True:
+                        developer_on[0] = True
+                    elif mode is False and not ack_ok[0]:
+                        # Authorization control drops or refuses unsigned print
+                        # starts, but an accepted one can report this just before
+                        # its ack: the main thread waits a short grace for it.
+                        developer_off[0] = True
+                        wake.set()
+                    pe = p.get("print_error", 0)
+                    stale_snapshot = status_is_complete(normalize_report(p)) and not ack_seen[0] and not is_ack
+                    if pe and pe != 0 and not stale_snapshot:
+                        print_error[0] = pe
+                        command_accepted.set()
+                        wake.set()
+                    if is_ack:
+                        result = p.get("result")
+                        if isinstance(result, str) and result.strip().lower() not in ("", "success"):
+                            reject_reason[0] = str(p.get("reason") or result)
+                        elif not pe:
+                            ack_ok[0] = True
+                        command_accepted.set()
+                        wake.set()
+            except Exception as e:
+                logger.warning(f"MQTT message handling error: {e}")
+
+        client.on_connect = on_connect
+        client.on_message = on_message
+
+        try:
+            _connect(printer, client)
+            client.loop_start()
+            started = time.monotonic()
+            accepted = wake.wait(print_ack_timeout)
+            if accepted and developer_off[0] and not command_accepted.is_set():
+                remaining = max(0.0, print_ack_timeout - (time.monotonic() - started))
+                command_accepted.wait(min(DEVELOPER_MODE_ACK_GRACE_S, remaining))
+            if not accepted:
+                if published[0]:
+                    _abort_unconfirmed(
+                        basename,
+                        f"within {print_ack_timeout:g}s",
+                        EXIT_TIMEOUT,
+                        developer_mode_hint=not developer_on[0],
+                    )
+                _abort_print_error(
+                    basename,
+                    f"Timed out waiting for printer to acknowledge print start for {basename}",
+                    EXIT_TIMEOUT,
+                )
+        except BambuError:
+            raise
+        except Exception as e:
+            if published[0]:
+                _abort_unconfirmed(basename, f"({e})", EXIT_NETWORK_ERROR)
+            _abort_print_error(basename, f"Error: {e}", EXIT_NETWORK_ERROR)
+        finally:
+            _teardown_mqtt_client(client)
 
     if connect_failed[0]:
         _abort_print_error(
