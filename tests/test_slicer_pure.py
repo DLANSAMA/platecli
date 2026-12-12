@@ -782,13 +782,13 @@ def test_sanitize_slicer_line_compacts_windows_home_variants(monkeypatch):
     import os
     from bambu_cli.slicer.output import _sanitize_slicer_line
 
-    win_home = r"C:\Users\runneradmin"
+    win_home = r"C:\Users\user"
     monkeypatch.setattr(os.path, "expanduser", lambda p: win_home if p == "~" else p)
     monkeypatch.setattr(os, "sep", "\\")
 
     assert _sanitize_slicer_line(rf"cannot open {win_home}\secret\model.stl") == r"cannot open ~/secret\model.stl"
     assert _sanitize_slicer_line(f"cannot open {win_home}/secret/model.stl") == "cannot open ~/secret/model.stl"
-    assert _sanitize_slicer_line("cannot open C:/Users/runneradmin/secret/model.stl") == "cannot open ~/secret/model.stl"
+    assert _sanitize_slicer_line("cannot open C:/Users/user/secret/model.stl") == "cannot open ~/secret/model.stl"
     assert _sanitize_slicer_line(win_home) == "~"
 
 

@@ -8,10 +8,19 @@ import time
 from typing import Any
 from urllib.parse import quote
 
-from bambu_cli.constants import FTP_MODEL_DIR, FTP_ROOT_DIR, MODEL_URL_SCHEME, PRINTER_MODEL_DIR, ROOT_URL_SCHEME
+from bambu_cli.constants import (
+    EXIT_NETWORK_ERROR,
+    FTP_MODEL_DIR,
+    FTP_ROOT_DIR,
+    MODEL_URL_SCHEME,
+    PRINTER_MODEL_DIR,
+    ROOT_URL_SCHEME,
+)
 from bambu_cli.context import set_printer_factory
+from bambu_cli.errors import AuthError, BambuError, NetworkError, UploadError
 from bambu_cli.fsutil import _has_command_injection_chars
 from bambu_cli.protocols import mqtt as mqtt_protocol
+from bambu_cli.tlspin import classify_tls_error
 
 logger = logging.getLogger("bambu.printer")
 
@@ -33,6 +42,24 @@ def _ftp_size_errors() -> tuple[type[BaseException], ...]:
     import ftplib
 
     return ftplib.all_errors + (ssl.SSLError, TypeError, ValueError)
+
+
+def _ftps_perm_error(exc: BaseException, *, operation: str, cls: type[BambuError]) -> BambuError:
+    """Translate permanent FTPS replies (530 auth, 550 permission, etc.) into structured errors."""
+    cause = str(exc).strip() or type(exc).__name__
+    if cause.startswith("530"):
+        return AuthError(
+            f"{operation} failed: printer rejected FTPS login ({cause}). "
+            "Check your access code in config.json or run `plate doctor`.",
+            exit_code=EXIT_NETWORK_ERROR,
+            detail={"transport": "ftps", "ftp_code": 530, "cause": cause},
+            next_command=["doctor"],
+        )
+    return cls(
+        f"{operation} failed: {cause}",
+        exit_code=EXIT_NETWORK_ERROR,
+        detail={"transport": "ftps", "cause": cause},
+    )
 
 
 class BambuPrinter:
@@ -69,6 +96,8 @@ class BambuPrinter:
         self._mqtt_hold_lock = threading.Lock()
         # Last FTPS transfer: True if SIZE matched, False if SIZE was missing.
         self.last_size_verified: bool | None = None
+        self.last_upload_error: str | None = None
+        self.last_upload_attempts: int = 0
         # Printer-side storage layout: the X1/P1 family keeps files under
         # "/model/", the A1 generation in the FTP root ("/"). Detected lazily
         # on first use (an NLST probe) and cached for the process lifetime.
@@ -117,6 +146,9 @@ class BambuPrinter:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as session:
                 return probe(session)
         except _ftp_ssl_errors() as e:
+            tls_err = classify_tls_error(e, transport="ftps", during_connect=True)
+            if tls_err is not None:
+                raise tls_err from e
             # Transient failure: answer with the classic layout for this call
             # but leave the cache unset so the next call probes again.
             logger.debug(f"Storage layout probe failed ({e}); assuming {FTP_MODEL_DIR} for this call.")
@@ -248,7 +280,10 @@ class BambuPrinter:
         import ftplib
 
         sleep = sleep or time.sleep
+        self.last_upload_error = None
+        self.last_upload_attempts = 0
         if _has_command_injection_chars(remote_path):
+            self.last_upload_error = f"unsafe remote path {remote_path!r}"
             logger.error(f"Upload failed: unsafe remote path {remote_path!r}")
             return False
         filesize = os.path.getsize(local_path)
@@ -305,18 +340,24 @@ class BambuPrinter:
                         sleep(delay)
                         continue
                     else:
+                        self.last_upload_attempts = attempt + 1
+                        self.last_upload_error = f"size mismatch (remote {remote_size}, expected {filesize})"
                         logger.error(f"Upload failed: size mismatch after {max_retries + 1} attempts")
                         return False
             except ftplib.error_perm as e:
                 # Permanent errors (530 bad access code, 550 permission denied)
-                # will not succeed on retry; fail fast with a clear message.
-                code = str(e)[:3]
-                if code == "530":
-                    logger.error(f"Upload failed: printer rejected login ({e}). Check your access code.")
-                else:
-                    logger.error(f"Upload failed: {e}")
-                return False
+                # will not succeed on retry; fail fast with a structured error.
+                self.last_upload_attempts = attempt + 1
+                self.last_upload_error = str(e)
+                exc = _ftps_perm_error(e, operation="Upload", cls=UploadError)
+                logger.error(str(exc))
+                raise exc from e
             except _ftp_ssl_errors() as e:
+                self.last_upload_attempts = attempt + 1
+                self.last_upload_error = str(e)
+                tls_err = classify_tls_error(e, transport="ftps", during_connect=not attempted_transfer)
+                if tls_err is not None:
+                    raise tls_err from e
                 if attempt < max_retries:
                     logger.warning(f"⚠️ Upload attempt {attempt + 1} failed: {e}")
                     # Probe remote size to decide whether to resume, restart, or shortcut.
@@ -343,8 +384,10 @@ class BambuPrinter:
                                     uploaded_bytes = 0
                                 else:
                                     uploaded_bytes = remote_size
-                    except _ftp_ssl_errors():
-                        pass
+                    except _ftp_ssl_errors() as probe_exc:
+                        probe_tls = classify_tls_error(probe_exc, transport="ftps", during_connect=True)
+                        if probe_tls is not None:
+                            raise probe_tls from probe_exc
                     delay = self._backoff_delay(attempt)
                     logger.info(f"   Retrying in {delay:.1f}s...")
                     sleep(delay)
@@ -398,6 +441,13 @@ class BambuPrinter:
             if remote_size is not None:
                 self.last_size_verified = True
             return True
+        except BambuError:
+            if partial_fd is not None:  # pragma: no cover -- fd not yet transferred
+                with contextlib.suppress(OSError):
+                    os.close(partial_fd)
+            with contextlib.suppress(OSError):
+                os.remove(partial_path)
+            raise
         except _ftp_ssl_os_errors() as e:
             logger.error(f"Download failed: {e}")
             if partial_fd is not None:  # pragma: no cover -- fd not yet transferred
@@ -409,6 +459,8 @@ class BambuPrinter:
 
     def delete_file(self, remote_path: str, timeout: float | None = None) -> bool:
         """Delete a file from the printer via FTPS."""
+        import ftplib
+
         if _has_command_injection_chars(remote_path):
             logger.error(f"Delete failed: unsafe remote path {remote_path!r}")
             return False
@@ -416,19 +468,35 @@ class BambuPrinter:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp:
                 ftp.delete(remote_path)
             return True
+        except ftplib.error_perm as e:
+            exc = _ftps_perm_error(e, operation="Delete", cls=NetworkError)
+            logger.error(str(exc))
+            raise exc from e
         except _ftp_ssl_errors() as e:
+            tls_err = classify_tls_error(e, transport="ftps", during_connect=True)
+            if tls_err is not None:
+                raise tls_err from e
             logger.error(f"Delete failed: {e}")
             return False
 
     def list_files(self, remote_dir: str = PRINTER_MODEL_DIR, timeout: float | None = None) -> list | None:
         """List files in a remote directory via FTPS."""
+        import ftplib
+
         if _has_command_injection_chars(remote_dir):
             logger.error(f"List files failed: unsafe remote directory {remote_dir!r}")
             return None
         try:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp:
                 return ftp.nlst(remote_dir)
+        except ftplib.error_perm as e:
+            exc = _ftps_perm_error(e, operation="List files", cls=NetworkError)
+            logger.error(str(exc))
+            raise exc from e
         except _ftp_ssl_errors() as e:
+            tls_err = classify_tls_error(e, transport="ftps", during_connect=True)
+            if tls_err is not None:
+                raise tls_err from e
             logger.error(f"List files failed: {e}")
             return None
 

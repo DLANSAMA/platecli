@@ -24,6 +24,7 @@ from typing import Any
 
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer
@@ -41,11 +42,12 @@ class DashboardScreen(Screen):
     """Default screen: the job, the two heaters, then the AMS trays."""
 
     BINDINGS = [
-        ("r", "refresh", "Refresh"),
-        ("n", "app.new_print", "New print"),
-        ("m", "app.monitor", "Monitor"),
-        ("question_mark", "app.help", "Help"),
-        ("q", "quit", "Quit"),
+        ("ctrl+r", "refresh", "Refresh"),
+        ("ctrl+p", "app.switch_profile", "Printer"),
+        ("ctrl+n", "app.new_print", "New print"),
+        ("ctrl+m", "app.monitor", "Monitor"),
+        ("f1", "app.help", "Help"),
+        Binding("ctrl+q", "quit", "Quit", priority=True),
     ]
 
     def __init__(self, args: argparse.Namespace, status_provider: Any) -> None:
@@ -54,6 +56,7 @@ class DashboardScreen(Screen):
         self._status_provider = status_provider
         self._timer: Any = None
         self._fetching = False
+        self._profile_epoch = 0
         self._history = TempHistory()
         # Injected by tests that pin the ETA clock; the real screen asks the OS.
         self.clock = datetime.now
@@ -68,9 +71,27 @@ class DashboardScreen(Screen):
             yield AmsStrip(id="ams-panel")
         yield Footer()
 
+    def _needs_profile_selection(self) -> bool:
+        if bool(getattr(self._args, "sim", False)):
+            return False
+        from bambu_cli.config import has_unresolved_multi_printer
+        from bambu_cli.context import current_printer_name, current_raw_config
+
+        return current_printer_name() is None and has_unresolved_multi_printer(current_raw_config())
+
     def on_mount(self) -> None:
         self._arm_timer()
-        self.refresh_status()
+        if not self._needs_profile_selection():
+            self.refresh_status()
+
+    def on_profile_switched(self) -> None:
+        """Reset heater history, refresh TopBar, and fetch status for the newly active profile."""
+        self._profile_epoch += 1
+        self._history = TempHistory()
+        self._fetching = False
+        if self.is_mounted:
+            self.query_one("#topbar", TopBar).refresh_printer()
+            self.refresh_status()
 
     def _arm_timer(self) -> None:
         if self._timer is None:
@@ -105,24 +126,28 @@ class DashboardScreen(Screen):
         if self._fetching:
             return
         self._fetching = True
+        epoch = self._profile_epoch
         self.query_one("#job-hero", JobHero).border_subtitle = "refreshing…"
         # thread=True: fetch blocks on MQTT; exit_on_error=False keeps a worker
         # exception from tearing down the app (the service already never raises,
         # but this is belt-and-braces for the safety-critical "never crash").
         self.run_worker(
-            self._fetch_worker,
+            lambda: self._fetch_worker(epoch),
             thread=True,
             exclusive=True,
             group="status-fetch",
+            name="status-fetch",
             exit_on_error=False,
         )
 
-    def _fetch_worker(self) -> None:
+    def _fetch_worker(self, epoch: int) -> None:
         snapshot = self._status_provider.fetch(self._args)
         # Apply on the main thread; widget mutations must not run off-thread.
-        self.app.call_from_thread(self._apply_snapshot, snapshot)
+        self.app.call_from_thread(self._apply_snapshot, snapshot, epoch)
 
-    def _apply_snapshot(self, snapshot: StatusSnapshot) -> None:
+    def _apply_snapshot(self, snapshot: StatusSnapshot, epoch: int | None = None) -> None:
+        if epoch is not None and epoch != self._profile_epoch:
+            return
         self._fetching = False
         if not self.is_mounted:
             return
@@ -132,7 +157,7 @@ class DashboardScreen(Screen):
         self.query_one("#topbar", TopBar).show_status(view.badge, wifi_text(snapshot))
         hero = self.query_one("#job-hero", JobHero)
         hero.show(view)
-        hero.border_subtitle = Text(f"updated {now:%H:%M:%S}" if snapshot.ok else "press r to retry")
+        hero.border_subtitle = Text(f"updated {now:%H:%M:%S}" if snapshot.ok else "press ctrl+r to retry")
         for key, _title, current_key, target_key, scale in HEATERS:
             card = self.query_one(f"#temp-{key}", TempCard)
             card.show(temp_view(snapshot, current_key, target_key), self._history.series(key), scale)
