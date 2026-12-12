@@ -264,6 +264,17 @@ def _add_job_arguments(parser):
     )
     parser.add_argument("--name", help="Save downloaded URL as filename before slicing/upload")
     parser.add_argument(
+        "--file",
+        metavar="FILE_OR_INDEX",
+        default=None,
+        help="Select a specific file by name, archive path, or 1-based index from a Printables page or ZIP archive",
+    )
+    parser.add_argument(
+        "--list-files",
+        action="store_true",
+        help="List supported model/print files in a Printables page or ZIP archive and exit without slicing or printing",
+    )
+    parser.add_argument(
         "--output",
         help="Working/output directory for downloads, ZIP extraction, and sliced .3mf files (default: private temp dir)",
     )
@@ -626,6 +637,17 @@ def build_parser():
     p_dl = sub.add_parser("download", parents=[get_global_parser()], help="Download model/print file from URL")
     p_dl.add_argument("url", help="Printables page, simple HTML page, direct model/print URL, or ZIP URL")
     p_dl.add_argument("--name", help="Save as filename (default: from URL)")
+    p_dl.add_argument(
+        "--file",
+        metavar="FILE_OR_INDEX",
+        default=None,
+        help="Select a specific file by name, archive path, or 1-based index from a Printables page or ZIP archive",
+    )
+    p_dl.add_argument(
+        "--list-files",
+        action="store_true",
+        help="List supported model/print files in a Printables page or ZIP archive and exit without saving",
+    )
     p_dl.add_argument("--output", help="Output directory (default: system temp dir)")
     p_dl.add_argument(
         "--max-download-mb",

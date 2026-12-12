@@ -38,6 +38,8 @@ from bambu_cli.download import (
     _select_zip_model_member,
     _unsupported_download_message,
     _validate_http_url_or_exit,
+    emit_file_catalog,
+    inspect_source_catalog,
 )
 from bambu_cli.errors import BambuError
 from bambu_cli.gcode_limits import archive_heater_problem, file_heater_problem, zip_member_heater_problem
@@ -360,19 +362,23 @@ def _download_url_source(state: _JobState) -> None:
     args = state.args
     summary = state.summary
     workdir = _ensure_workdir(state, allow_temp=True)
+    ephemeral_output = bool(workdir and workdir in state.temp_dirs)
     logger.info("🚦 Job source is a URL; downloading first.")
     summary["would_download"] = True
+    download_ns = argparse.Namespace(
+        url=state.source,
+        output=workdir,
+        name=getattr(args, "name", None),
+        max_download_mb=getattr(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
+        json=False,
+        progress=not getattr(args, "json", False),
+        ephemeral_output=ephemeral_output,
+    )
+    selected_file = _namespace_get(args, "file", None)
+    if selected_file is not None:
+        download_ns.file = selected_file
     try:
-        download_result = state.steps.get_download()(
-            argparse.Namespace(
-                url=state.source,
-                output=workdir,
-                name=getattr(args, "name", None),
-                max_download_mb=getattr(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
-                json=False,
-                progress=not getattr(args, "json", False),
-            )
-        )
+        download_result = state.steps.get_download()(download_ns)
     except BambuError as exc:
         detail = _last_error_for("download", state.ctx, exc)
         _emit_job_failure(
@@ -423,11 +429,14 @@ def _resolve_source_path(state: _JobState) -> None:
 
 
 def _inspect_zip_member(state: _JobState) -> tuple[zipfile.ZipInfo, str]:
+    file_selector = _namespace_get(state.args, "file", None)
     try:
         with zipfile.ZipFile(state.source_path) as archive:
-            info, member_filename = _select_zip_model_member(archive)
+            info, member_filename = _select_zip_model_member(archive, file_selector=file_selector)
     except zipfile.BadZipFile:
         _job_fail(state.args, state.summary, "extract", EXIT_FILE_ERROR, "ZIP archive is invalid or corrupt.")
+    except ValueError as exc:
+        _job_fail(state.args, state.summary, "extract", EXIT_FILE_ERROR, str(exc))
     except OSError as exc:
         # An unreadable/permission-denied/IO-erroring zip must stay inside
         # the structured job-failure contract (failed_step="extract"), not
@@ -545,7 +554,11 @@ def _handle_zip_source(state: _JobState) -> bool:
         extracted_path, _extracted_filename, archive_entry, _ = _extract_zip_model(
             state.source_path,
             state.workdir,
-            argparse.Namespace(name=None, max_download_mb=getattr(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)),
+            argparse.Namespace(
+                name=None,
+                max_download_mb=getattr(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
+                file=_namespace_get(args, "file", None),
+            ),
         )
     except ValueError as exc:
         _job_fail(args, summary, "extract", EXIT_FILE_ERROR, str(exc))
@@ -792,9 +805,42 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
     return state.printable_path
 
 
+def _handle_list_files(state: _JobState) -> None:
+    """List supported files in a Printables URL or ZIP archive and exit without slicing/printing."""
+    args = state.args
+    summary = state.summary
+    if state.source_arg.startswith("-"):
+        _job_fail(args, summary, "validate", EXIT_FILE_ERROR, f"Invalid source: {state.source_arg}")
+    if _looks_like_url(state.source) or _is_http_url(state.source):
+        _validate_url_source(state)
+        max_download_mb_error = _max_download_mb_error(args)
+        if max_download_mb_error:
+            _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, max_download_mb_error)
+    try:
+        catalog = inspect_source_catalog(
+            state.source,
+            max_download_mb=int(_namespace_get(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)),
+        )
+    except BambuError as exc:
+        _emit_job_failure(
+            args,
+            summary,
+            getattr(exc, "failed_step", None) or "resolve",
+            _exit_code_from_error(exc),
+            error=str(exc),
+        )
+        raise
+    except (ValueError, OSError) as exc:
+        _job_fail(args, summary, "extract", EXIT_FILE_ERROR, str(exc))
+    emit_file_catalog(args, summary["command"], catalog)
+
+
 def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
     """Agent-friendly one-shot workflow: URL/local file -> slice if needed -> upload -> optional print."""
     state = _init_job_state(ctx, args, steps, control=control)
+    if _namespace_get(args, "list_files", False):
+        _handle_list_files(state)
+        return None
     _validate_job_inputs(state)
 
     held_printer = None

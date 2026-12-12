@@ -752,6 +752,15 @@ class PipelineService:
 
         return GoSteps()
 
+    def inspect_files(self, source: str) -> Any:
+        """Return a :class:`FileCatalog` when *source* has >1 supported file, else ``None``. Never raises."""
+        from bambu_cli.interactive.core import inspect_source_files
+
+        try:
+            return inspect_source_files(self._get_steps(), source)
+        except Exception:  # noqa: BLE001 -- runs in a thread worker: never crash the UI
+            return None
+
     def _invalidate_stale_caches(self, key: tuple[str, int, int] | None, *, path: str | None = None) -> None:
         """Drop cached entries that no longer match ``key`` and remove any stale STEP temp dir."""
         import os
@@ -847,6 +856,7 @@ class PipelineService:
         selected_external_spool: bool = False,
         orientation: Any = None,
         model_path: str | None = None,
+        selected_file: str | None = None,
         control: Any = None,
     ) -> PrepareResult:
         """Download/slice ``source`` with the chosen presets and preview it.
@@ -882,6 +892,7 @@ class PipelineService:
             supports=supports,
             detected_ams_material=detected_material,
             detected_ams_slot=detected_slot,
+            selected_file=selected_file,
             selected_ams_slot=selected_ams_slot,
             selected_ams_material=selected_ams_material,
             selected_external_spool=selected_external_spool,
@@ -947,7 +958,15 @@ class PipelineService:
             return PrepareResult(ok=False, state=state, error=_prepare_error(exc))
         return PrepareResult(ok=True, state=state, rows=rows, model_path=model_path)
 
-    def fetch(self, args: argparse.Namespace, *, source: str, workdir: str, control: Any = None) -> FetchResult:
+    def fetch(
+        self,
+        args: argparse.Namespace,
+        *,
+        source: str,
+        workdir: str,
+        selected_file: str | None = None,
+        control: Any = None,
+    ) -> FetchResult:
         """Download (and unzip) ``source`` into ``workdir`` without slicing, so it can be posed first.
 
         Never raises. A failure leaves ``workdir`` for the caller, who owns it.
@@ -959,7 +978,12 @@ class PipelineService:
         try:
             return FetchResult(
                 ok=True,
-                model_path=fetch_model(self._get_steps(), WizardState(source=source), workdir, control=control),
+                model_path=fetch_model(
+                    self._get_steps(),
+                    WizardState(source=source, selected_file=selected_file),
+                    workdir,
+                    control=control,
+                ),
             )
         except OperationCancelled:
             return FetchResult(ok=False, error="Cancelled.", cancelled=True)

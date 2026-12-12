@@ -112,6 +112,7 @@ form when looking a code up; the human-readable log line shows both.
 | [`preflight.json`](schemas/preflight.json) | `preflight` |
 | [`config_cmd.json`](schemas/config_cmd.json) | `config show` / `config validate` |
 | [`download.json`](schemas/download.json) | `download` success |
+| [`file_list.json`](schemas/file_list.json) | `download` / `job` / `send --list-files` catalog |
 | [`slice.json`](schemas/slice.json) | `slice` success |
 | [`slice_list_settings.json`](schemas/slice_list_settings.json) | `slice --list-settings` |
 | [`orient.json`](schemas/orient.json) | `orient` (ranked faces, selected pose) |

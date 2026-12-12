@@ -27,22 +27,26 @@ The names below are what the rest of the codebase may use:
 
 from __future__ import annotations
 
-from bambu_cli.printables.adapter import PrintablesAdapter, PrintablesResolution
+from bambu_cli.printables.adapter import PrintablesAdapter, PrintablesCatalogResult, PrintablesResolution
 from bambu_cli.printables.errors import (
     PrintablesContractChanged,
     PrintablesError,
+    PrintablesFileNotFound,
     PrintablesModelUnavailable,
     PrintablesUnavailable,
 )
 
 __all__ = [
     "PrintablesAdapter",
+    "PrintablesCatalogResult",
     "PrintablesContractChanged",
     "PrintablesError",
+    "PrintablesFileNotFound",
     "PrintablesModelUnavailable",
     "PrintablesResolution",
     "PrintablesUnavailable",
     "is_printables_url",
+    "list_printables_files",
     "resolve_printables",
     "resolve_printables_url",
 ]
@@ -53,16 +57,21 @@ def is_printables_url(url):
     return PrintablesAdapter.handles(url)
 
 
-def resolve_printables(url, adapter=None):
+def list_printables_files(url, adapter=None):
+    """List supported files on a Printables model page, returning :class:`PrintablesCatalogResult`."""
+    return (adapter or PrintablesAdapter()).list_files(url)
+
+
+def resolve_printables(url, adapter=None, *, file_selector=None):
     """Resolve *url*, returning a :class:`PrintablesResolution` with failure detail."""
-    return (adapter or PrintablesAdapter()).resolve(url)
+    return (adapter or PrintablesAdapter()).resolve(url, file_selector=file_selector)
 
 
-def resolve_printables_url(url, adapter=None):
+def resolve_printables_url(url, adapter=None, *, file_selector=None):
     """Resolve *url* to ``(download_url, filename)``, or ``(None, None)``.
 
     Kept as the default entry point because every existing caller branches on
     ``if not resolved_url``. Use :func:`resolve_printables` when you want to
     report *why* it failed.
     """
-    return resolve_printables(url, adapter=adapter).as_tuple()
+    return resolve_printables(url, adapter=adapter, file_selector=file_selector).as_tuple()

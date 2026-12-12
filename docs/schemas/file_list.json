@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://platecli.local/schemas/file_list.json",
+  "title": "platecli --list-files catalog envelope",
+  "type": "object",
+  "description": "Lists all supported model/print files inside a Printables model page or ZIP archive. Pass any entry's name, archive_path, or 1-based index to --file.",
+  "required": [
+    "status",
+    "command",
+    "action",
+    "source",
+    "source_kind",
+    "count",
+    "files"
+  ],
+  "properties": {
+    "status": {
+      "const": "ok",
+      "type": "string"
+    },
+    "command": {
+      "enum": [
+        "download",
+        "job",
+        "send"
+      ],
+      "type": "string"
+    },
+    "action": {
+      "const": "list_files",
+      "type": "string"
+    },
+    "source": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "source_kind": {
+      "enum": [
+        "printables",
+        "zip",
+        "file"
+      ],
+      "type": "string"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "files": {
+      "items": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "format": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "archive_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "name",
+          "format",
+          "size_bytes"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "type": "array"
+    }
+  },
+  "additionalProperties": true
+}

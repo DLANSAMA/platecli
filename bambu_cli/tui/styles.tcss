@@ -830,3 +830,47 @@ ProfileSwitchModal {
 #pose-line.warning {
     color: $warning;
 }
+
+#file-summary {
+    height: auto;
+    color: $text-muted;
+}
+
+/* --- file picker modal -------------------------------------------------- */
+
+FilePickerModal {
+    align: center middle;
+    background: $background 70%;
+}
+
+#file-picker-body {
+    width: 72;
+    max-width: 92%;
+    max-height: 85%;
+    padding: 1 2;
+    background: $surface;
+    border: round $primary;
+    border-title-color: $primary;
+    border-title-style: bold;
+}
+
+#file-picker-title {
+    height: auto;
+    text-style: bold;
+    padding: 0 0 1 0;
+}
+
+#file-picker-set {
+    height: auto;
+    max-height: 16;
+    margin: 0 0 1 0;
+}
+
+#file-picker-buttons {
+    height: auto;
+    align: left middle;
+}
+
+#file-picker-buttons Button {
+    margin: 0 1 0 0;
+}

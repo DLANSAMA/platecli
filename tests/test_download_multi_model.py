@@ -244,3 +244,170 @@ def test_printables_default_resolver_failure_surfaces_reason_and_remedy(tmp_path
         assert payload["remedy"] == "Pass the local file instead."
     finally:
         utils._LAST_ERROR_PAYLOAD = None
+
+
+def test_zip_list_files_and_extract_with_selector(tmp_path):
+    from bambu_cli.download.extract import _extract_zip_model, list_zip_files
+
+    zpath = tmp_path / "parts.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("sub/body.stl", b"solid body\n" + b"a" * 200 + b"\nendsolid body\n")
+        zf.writestr("sub/lid.stl", b"solid lid\nendsolid lid\n")
+        zf.writestr("readme.txt", b"docs")
+
+    catalog = list_zip_files(str(zpath))
+    assert catalog.source_kind == "zip"
+    assert [e.name for e in catalog.entries] == ["body.stl", "lid.stl"]
+    assert catalog.entries[0].is_default is True
+    assert catalog.entries[0].archive_path == "sub/body.stl"
+
+    args = argparse.Namespace(max_download_mb=100, json=False)
+    out_by_name = tmp_path / "by_name"
+    out_by_name.mkdir()
+    extracted, filename, _entry, _size = _extract_zip_model(str(zpath), str(out_by_name), args, file_selector="lid.stl")
+    assert filename == "lid.stl"
+    assert extracted.endswith("lid.stl")
+
+    out_by_idx = tmp_path / "by_idx"
+    out_by_idx.mkdir()
+    extracted_idx, filename_idx, _, _ = _extract_zip_model(str(zpath), str(out_by_idx), args, file_selector="2")
+    assert filename_idx == "lid.stl"
+    assert extracted_idx.endswith("lid.stl")
+
+    out_by_path = tmp_path / "by_path"
+    out_by_path.mkdir()
+    extracted_path, filename_path, _, _ = _extract_zip_model(
+        str(zpath), str(out_by_path), args, file_selector="sub/lid.stl"
+    )
+    assert filename_path == "lid.stl"
+    assert extracted_path.endswith("lid.stl")
+
+
+def test_download_list_files_zip_json_and_text(tmp_path, capsys, caplog):
+    import json
+    import logging
+
+    from tests.contracts.test_schema_validation import _load_schema, _validate
+
+    zip_bytes = io.BytesIO()
+    with zipfile.ZipFile(zip_bytes, "w") as zf:
+        zf.writestr("body.stl", b"solid body\n" + b"a" * 200 + b"\nendsolid body\n")
+        zf.writestr("lid.stl", b"solid lid\nendsolid lid\n")
+
+    args_json = argparse.Namespace(
+        url="https://example.com/parts.zip",
+        output=str(tmp_path),
+        name=None,
+        file=None,
+        list_files=True,
+        max_download_mb=100,
+        allow_private_ips=False,
+        json=True,
+    )
+    with patch("bambu_cli.download.downloader.polite_open", return_value=FakeResp(zip_bytes.getvalue())):
+        cmd_download(args_json)
+
+    payload = json.loads(capsys.readouterr().out)
+    _validate(payload, _load_schema("file_list.json"))
+    assert payload["command"] == "download"
+    assert payload["count"] == 2
+    assert [f["name"] for f in payload["files"]] == ["body.stl", "lid.stl"]
+
+    args_text = argparse.Namespace(
+        url="https://example.com/parts.zip",
+        output=str(tmp_path),
+        name=None,
+        file=None,
+        list_files=True,
+        max_download_mb=100,
+        allow_private_ips=False,
+        json=False,
+    )
+    with (
+        caplog.at_level(logging.INFO, logger="bambu"),
+        patch("bambu_cli.download.downloader.polite_open", return_value=FakeResp(zip_bytes.getvalue())),
+    ):
+        cmd_download(args_text)
+    assert "body.stl" in caplog.text
+    assert "lid.stl" in caplog.text
+    assert "[default]" in caplog.text
+
+
+def test_download_zip_with_file_selector_and_unknown_selector(tmp_path):
+    import pytest
+
+    from bambu_cli.errors import BambuError
+
+    zip_bytes = io.BytesIO()
+    with zipfile.ZipFile(zip_bytes, "w") as zf:
+        zf.writestr("body.stl", b"solid body\n" + b"a" * 200 + b"\nendsolid body\n")
+        zf.writestr("lid.stl", b"solid lid\nendsolid lid\n")
+
+    outdir = tmp_path / "models"
+    outdir.mkdir()
+    args = argparse.Namespace(
+        url="https://example.com/parts.zip",
+        output=str(outdir),
+        name=None,
+        file="lid.stl",
+        list_files=False,
+        max_download_mb=100,
+        allow_private_ips=False,
+        json=False,
+    )
+    with patch("bambu_cli.download.downloader.polite_open", return_value=FakeResp(zip_bytes.getvalue())):
+        cmd_download(args)
+    assert (outdir / "lid.stl").exists()
+
+    bad_args = argparse.Namespace(
+        url="https://example.com/parts.zip",
+        output=str(outdir),
+        name=None,
+        file="nope.stl",
+        list_files=False,
+        max_download_mb=100,
+        allow_private_ips=False,
+        json=False,
+    )
+    with (
+        patch("bambu_cli.download.downloader.polite_open", return_value=FakeResp(zip_bytes.getvalue())),
+        pytest.raises(BambuError) as exc_info,
+    ):
+        cmd_download(bad_args)
+    msg = str(exc_info.value)
+    assert "nope.stl" in msg
+    assert "body.stl" in msg
+    assert "lid.stl" in msg
+
+
+def test_download_ephemeral_output_does_not_preserve_zip_and_logs_guidance(tmp_path):
+    zip_bytes = io.BytesIO()
+    with zipfile.ZipFile(zip_bytes, "w") as zf:
+        zf.writestr("body.stl", b"solid body\n" + b"a" * 200 + b"\nendsolid body\n")
+        zf.writestr("lid.stl", b"solid lid\nendsolid lid\n")
+
+    outdir = tmp_path / "ephemeral"
+    outdir.mkdir()
+    args = argparse.Namespace(
+        url="https://example.com/parts.zip",
+        output=str(outdir),
+        name=None,
+        file=None,
+        list_files=False,
+        max_download_mb=100,
+        allow_private_ips=False,
+        json=False,
+        ephemeral_output=True,
+    )
+    with (
+        patch("bambu_cli.download.downloader.polite_open", return_value=FakeResp(zip_bytes.getvalue())),
+        patch("bambu_cli.logging_utils._BACKEND") as mock_log,
+    ):
+        cmd_download(args)
+
+    assert (outdir / "body.stl").exists()
+    assert not (outdir / "parts.zip").exists()
+    info_msgs = [c.args[0] for c in mock_log.info.call_args_list if c.args]
+    assert not any("preserved" in m.lower() for m in info_msgs), info_msgs
+    assert any("2 model files" in m and "--file" in m and "--output" in m for m in info_msgs), info_msgs
+

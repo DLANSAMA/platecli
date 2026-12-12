@@ -139,7 +139,10 @@ def _requires_printer_dns_check(args):
         return False
     if args.cmd not in PRINTER_NETWORK_COMMANDS:
         return False
-    return not (args.cmd in ("job", "send") and bool(getattr(args, "dry_run", False)))
+    return not (
+        args.cmd in ("job", "send")
+        and (bool(_namespace_get(args, "dry_run", False)) or bool(_namespace_get(args, "list_files", False)))
+    )
 
 
 def _json_setup_should_be_noninteractive(args):

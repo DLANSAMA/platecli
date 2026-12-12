@@ -83,12 +83,12 @@ _COMMAND_SCHEMAS = {
     "config": ["config_cmd.json"],
     "delete": ["delete.json"],
     "doctor": ["doctor.json"],
-    "download": ["download.json"],
+    "download": ["download.json", "file_list.json"],
     "files": ["files.json"],
     "gcode": ["gcode.json"],
     # `go` is interactive-only: `--json` always emits the error envelope in go.json.
     "go": ["go.json"],
-    "job": ["job_ok.json", "job_error.json"],
+    "job": ["job_ok.json", "job_error.json", "file_list.json"],
     "light": ["light.json"],
     "orient": ["orient.json"],
     "pause": ["pause.json"],
@@ -97,7 +97,7 @@ _COMMAND_SCHEMAS = {
     "print": ["print.json"],
     "resume": ["resume.json"],
     # `send` is first-class but emits the same envelopes as `job`.
-    "send": ["job_ok.json", "job_error.json"],
+    "send": ["job_ok.json", "job_error.json", "file_list.json"],
     "setup": ["setup.json"],
     "slice": ["slice.json", "slice_list_settings.json"],
     "snapshot": ["snapshot.json"],
