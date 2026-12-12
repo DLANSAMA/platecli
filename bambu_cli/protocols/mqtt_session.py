@@ -23,9 +23,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from bambu_cli.errors import BambuError, PrinterStatusIncomplete
+from bambu_cli.fault_catalog import format_mqtt_connect_error
 from bambu_cli.logging_utils import logger
 from bambu_cli.protocols.mqtt_cmd import _REQUIRED_STATUS_KEYS, _teardown_mqtt_client, decode_report, status_is_complete
 from bambu_cli.report_compat import developer_mode, normalize_report
+from bambu_cli.textsafe import display_safe
 from bambu_cli.tlspin import classify_tls_error
 from bambu_cli.utils import get_sequence_id
 
@@ -39,6 +41,7 @@ class PrintCommandResult:
     accepted: bool = False
     published: bool = False
     connect_failed: bool = False
+    connect_rc: Any = None
     reject_reason: str | None = None
     print_error: Any = None
     developer_off: bool = False
@@ -117,6 +120,7 @@ class MqttSession:
         self._version_event = threading.Event()
         self._print_ack_collector: _PrintAckCollector | None = None
         self._connect_failed = False
+        self._connect_rc: Any = None
         self._closed: bool = False
         self._close_event = threading.Event()
         self._connected_event = threading.Event()
@@ -185,6 +189,7 @@ class MqttSession:
         self._client = None
         self._live = False
         self._connect_failed = False
+        self._connect_rc = None
         with self._state_lock:
             self._print_state = {}
             self._pending_mid = None
@@ -216,11 +221,13 @@ class MqttSession:
             else:
                 self._live = True
                 self._connect_failed = False
+                self._connect_rc = None
                 self._issue_pending()
         else:
             self._live = False
             self._connect_failed = True
-            logger.error(f"Connection failed: rc={rc}")
+            self._connect_rc = rc
+            logger.error(display_safe(format_mqtt_connect_error(rc)))
         self._connected_event.set()
 
     def _on_disconnect(
@@ -602,11 +609,13 @@ class MqttSession:
             try:
                 if not self.ensure_connected(timeout):
                     failed_broker = getattr(self, "_connect_failed", False)
+                    failed_rc = getattr(self, "_connect_rc", None)
                     self._reset_client()
                     return PrintCommandResult(
                         accepted=False,
                         published=False,
                         connect_failed=failed_broker,
+                        connect_rc=failed_rc,
                     )
                 client = self._client
                 if client is None or not self._live:

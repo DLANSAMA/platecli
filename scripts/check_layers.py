@@ -50,6 +50,7 @@ RANKS: dict[str, int] = {
     # functions, stdlib only, so every layer can ask what a model supports.
     "printer_models": 10,
     "report_compat": 10,
+    "fault_catalog": 10,
     # Typed --json payload shapes. Pure data: stdlib only, imports nothing from
     # the package, and generates docs/schemas/. Any layer may build one.
     "contracts": 10,

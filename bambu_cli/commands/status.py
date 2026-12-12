@@ -5,6 +5,7 @@ from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import MAX_AMS_SLOT_INDEX
 from bambu_cli.context import RuntimeContext
 from bambu_cli.errors import PrinterConnectionError
+from bambu_cli.fault_catalog import decode_report_alerts, format_alert_line
 from bambu_cli.logging_utils import logger
 from bambu_cli.report_compat import developer_mode
 from bambu_cli.textsafe import display_safe
@@ -18,6 +19,26 @@ DEVELOPER_MODE_OFF_WARNING = (
 
 _PRINTER_STATE_FIELDS: frozenset[str] | None = None
 _ACTIVE_STATUS_STATES = frozenset({"RUNNING", "PAUSE", "PREPARE"})
+
+
+def _contract_alerts(data):
+    """Build optional PrinterAlert contract entries from raw printer status."""
+    alerts = decode_report_alerts(data)
+    if not alerts:
+        return None
+    from bambu_cli.contracts import PrinterAlert
+
+    return [
+        PrinterAlert(
+            code=alert.code,
+            source=alert.source,
+            severity=alert.severity,
+            summary=alert.summary,
+            hint=alert.hint,
+            known=alert.known,
+        )
+        for alert in alerts
+    ]
 
 
 def _printer_state_fields() -> frozenset[str]:
@@ -43,7 +64,12 @@ def _status_payload(data, ams, dev_mode=None):
         if key not in fields and key not in {"status", "command", "printer", "ams"}
     }
     payload = Status(
-        status="ok", command="status", printer=PrinterState(**known), ams=ams, developer_mode=dev_mode
+        status="ok",
+        command="status",
+        printer=PrinterState(**known),
+        ams=ams,
+        developer_mode=dev_mode,
+        alerts=_contract_alerts(data),
     ).to_payload()
     if extras:
         printer = dict(payload["printer"])
@@ -131,6 +157,12 @@ def cmd_status(args, ctx=None):
     _show(f"   Bed: {bed_temp}°C / {bed_target}°C")
     _show(f"   Nozzle: {nozzle_temp}°C / {nozzle_target}°C")
     _show(f"   Fan: {fan} | WiFi: {wifi}dBm")
+
+    alerts = decode_report_alerts(data)
+    if alerts:
+        logger.warning("   Alerts:")
+        for alert in alerts:
+            logger.warning(display_safe(f"     {format_alert_line(alert)}"))
 
     if developer_mode(data) is False:
         logger.warning(DEVELOPER_MODE_OFF_WARNING)

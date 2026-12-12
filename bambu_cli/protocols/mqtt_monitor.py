@@ -10,6 +10,11 @@ import time
 
 from bambu_cli.constants import EXIT_NETWORK_ERROR
 from bambu_cli.errors import PrinterConnectionError
+from bambu_cli.fault_catalog import (
+    decode_report_alerts,
+    format_alert_line,
+    format_mqtt_connect_error,
+)
 from bambu_cli.logging_utils import logger
 from bambu_cli.protocols.mqtt_cmd import (
     TERMINAL_GCODE_STATES,
@@ -36,13 +41,26 @@ def _coerce_int(value, default=0):
 
 def _status_event(p, event):
     """Build a compact, agent-friendly status event from a raw MQTT print payload."""
-    from bambu_cli.contracts import StatusEvent
+    from bambu_cli.contracts import PrinterAlert, StatusEvent
 
+    alerts = decode_report_alerts(p)
+    contract_alerts = [
+        PrinterAlert(
+            code=alert.code,
+            source=alert.source,
+            severity=alert.severity,
+            summary=alert.summary,
+            hint=alert.hint,
+            known=alert.known,
+        )
+        for alert in alerts
+    ] or None
     return StatusEvent(
         event=event,
         command="status",
         gcode_state=p.get("gcode_state", "UNKNOWN"),
         mc_percent=_coerce_int(p.get("mc_percent", 0)),
+        alerts=contract_alerts,
     ).to_payload(
         layer_num=_coerce_int(p.get("layer_num", 0)),
         total_layer_num=_coerce_int(p.get("total_layer_num", 0)),
@@ -99,12 +117,13 @@ def monitor_status(args, printer):
             push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
             client.publish(f"device/{printer.serial}/request", push)
         else:
-            logger.error(f"Connection failed: rc={rc}")
+            logger.error(display_safe(format_mqtt_connect_error(rc)))
             refused_rc[0] = rc
             received_terminal.set()
 
     last_state = [None]
     last_pct = [None]
+    last_alerts: list[tuple[tuple[str, str], ...] | None] = [None]
     merged: dict = {}
 
     def on_message(client, userdata, msg):
@@ -118,43 +137,54 @@ def monitor_status(args, printer):
                 p = merged
                 state = p.get("gcode_state", "UNKNOWN")
                 pct = _coerce_int(p.get("mc_percent", 0))
+                alerts = decode_report_alerts(p)
+                alert_key = tuple((alert.source, alert.code) for alert in alerts)
 
-                if state != last_state[0] or pct != last_pct[0]:
-                    if "progress" not in userdata and not show_progress_bar:
-                        userdata["progress"] = None
-                    if "progress" not in userdata:
-                        try:  # pragma: no cover -- rich TTY progress UI
-                            from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
+                progress_changed = state != last_state[0] or pct != last_pct[0]
+                alerts_changed = alert_key != last_alerts[0]
 
-                            progress = Progress(
-                                TextColumn("[bold blue]Print Status"),
-                                BarColumn(),
-                                "[progress.percentage]{task.percentage:>3.1f}%",
-                                "•",
-                                TextColumn("{task.description}"),
-                                "•",
-                                TimeElapsedColumn(),
-                                transient=True,
-                            )
-                            progress.start()
-                            userdata["progress"] = progress
-                            userdata["task_id"] = progress.add_task(
-                                display_safe(f"State: {state}"), total=100, completed=pct
-                            )
-                        except ImportError:
+                if progress_changed or alerts_changed:
+                    if progress_changed:
+                        if "progress" not in userdata and not show_progress_bar:
                             userdata["progress"] = None
+                        if "progress" not in userdata:
+                            try:  # pragma: no cover -- rich TTY progress UI
+                                from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 
-                    if userdata.get("progress"):
-                        userdata["progress"].update(
-                            userdata["task_id"], completed=pct, description=display_safe(f"State: {state}")
-                        )
-                    elif json_mode:
+                                progress = Progress(
+                                    TextColumn("[bold blue]Print Status"),
+                                    BarColumn(),
+                                    "[progress.percentage]{task.percentage:>3.1f}%",
+                                    "•",
+                                    TextColumn("{task.description}"),
+                                    "•",
+                                    TimeElapsedColumn(),
+                                    transient=True,
+                                )
+                                progress.start()
+                                userdata["progress"] = progress
+                                userdata["task_id"] = progress.add_task(
+                                    display_safe(f"State: {state}"), total=100, completed=pct
+                                )
+                            except ImportError:
+                                userdata["progress"] = None
+
+                        if userdata.get("progress"):
+                            userdata["progress"].update(
+                                userdata["task_id"], completed=pct, description=display_safe(f"State: {state}")
+                            )
+                        elif not json_mode:
+                            logger.info(display_safe(f"⏳ Status: State={state}, Progress={pct}%"))
+
+                    if json_mode:
                         emit_json_line(_status_event(p, "update"))
-                    else:
-                        logger.info(display_safe(f"⏳ Status: State={state}, Progress={pct}%"))
+                    elif alerts_changed and alerts:
+                        for alert in alerts:
+                            logger.warning(display_safe(f"⚠️  Alert: {format_alert_line(alert)}"))
 
                     last_state[0] = state
                     last_pct[0] = pct
+                    last_alerts[0] = alert_key
 
                 if state in terminal_states:
                     if json_mode:
@@ -201,8 +231,7 @@ def monitor_status(args, printer):
     if refused_rc[0] is not None:
         # Exit 0 with no events here used to be indistinguishable from success.
         raise PrinterConnectionError(
-            f"The printer refused the MQTT connection (rc={refused_rc[0]}); check the access code "
-            "and that LAN mode is on.",
+            display_safe(format_mqtt_connect_error(refused_rc[0])),
             exit_code=EXIT_NETWORK_ERROR,
             failed_step="mqtt",
         )

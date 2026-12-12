@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from bambu_cli.fault_catalog import decode_report_alerts, format_compact_alert
 from bambu_cli.textsafe import display_safe
 
 
@@ -587,14 +588,24 @@ def job_view(snapshot: StatusSnapshot, now: datetime) -> JobView:
             first = "Finished"
         else:
             first = "This print failed"
+        alerts = decode_report_alerts(raw)
         lines = [first]
         if layer:
             lines.append(layer)
         if key == "FAILED":
-            lines.append("The printer's screen says why")
+            if alerts:
+                lines.append(display_safe(format_compact_alert(alerts)))
+                if len(lines) < 3 and alerts[0].hint:
+                    lines.append(display_safe(alerts[0].hint))
+            else:
+                lines.append("No fault code reported — check the printer screen")
+        elif key == "PAUSE" and alerts:
+            lines.append(display_safe(format_compact_alert(alerts)))
+            if len(lines) < 3 and alerts[0].hint:
+                lines.append(display_safe(alerts[0].hint))
         elif feed:
             lines.append(feed)
-        return JobView(badge, name, progress_percent(snapshot), tuple(lines))
+        return JobView(badge, name, progress_percent(snapshot), tuple(lines[:3]))
 
     if badge.tone == "busy":
         headline = {"SLICING": "Slicing on the printer", "INIT": "The printer is starting up"}.get(
