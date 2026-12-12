@@ -157,3 +157,97 @@ def test_setup_logging_json_mode_skips_rich():
         mock_logging.Formatter.assert_called_once_with("%(levelname)s: %(message)s")
         mock_logger.setLevel.assert_called_once_with(mock_logging.INFO)
         assert mock_logger.propagate is False
+
+
+def test_sim_status_human_skips_rich_traceback_and_pygments():
+    with tempfile.TemporaryDirectory() as td:
+        _, modules, _ = _run_cli_and_collect_modules(["--sim", "status"], td)
+
+    _assert_not_loaded(
+        modules,
+        [
+            "rich.traceback",
+            "pygments",
+        ],
+    )
+
+
+def test_setup_logging_installs_lazy_rich_excepthook(monkeypatch):
+    import bambu_cli.cli as cli_mod
+
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)
+    monkeypatch.delitem(sys.modules, "rich.traceback", raising=False)
+    try:
+        cli_mod.setup_logging(verbose=False)
+        assert sys.excepthook is cli_mod._lazy_rich_excepthook
+        assert "rich.traceback" not in sys.modules
+    finally:
+        for h in list(cli_mod.logger.handlers):
+            cli_mod.logger.removeHandler(h)
+
+
+def test_lazy_rich_excepthook_installs_rich_and_writes_to_capsys_stderr(monkeypatch, capsys):
+    import rich.traceback as rich_tb
+
+    import bambu_cli.cli as cli_mod
+
+    monkeypatch.setattr(sys, "excepthook", cli_mod._lazy_rich_excepthook)
+
+    real_install = rich_tb.install
+    install_calls: list[dict[str, object]] = []
+
+    def _spy_install(*args, **kwargs):
+        install_calls.append(kwargs)
+        return real_install(*args, **kwargs)
+
+    monkeypatch.setattr(rich_tb, "install", _spy_install)
+
+    def _boom():
+        secret_local = "SHOULD_NOT_" + "APPEAR_IN_TRACEBACK"  # noqa: F841
+        raise RuntimeError("lazy boom")
+
+    try:
+        _boom()
+    except RuntimeError:
+        exc_type, exc_value, exc_tb = sys.exc_info()
+        assert exc_type is not None and exc_value is not None
+        cli_mod._lazy_rich_excepthook(exc_type, exc_value, exc_tb)
+
+    assert install_calls == [{"show_locals": False}]
+    assert sys.excepthook is not cli_mod._lazy_rich_excepthook
+    err = capsys.readouterr().err
+    assert "RuntimeError" in err
+    assert "lazy boom" in err
+    assert "SHOULD_NOT_APPEAR_IN_TRACEBACK" not in err
+
+
+def test_lazy_rich_excepthook_falls_back_on_import_error(monkeypatch):
+    import bambu_cli.cli as cli_mod
+
+    monkeypatch.setattr(sys, "excepthook", cli_mod._lazy_rich_excepthook)
+    mock_default = MagicMock()
+    monkeypatch.setattr(sys, "__excepthook__", mock_default)
+
+    exc = RuntimeError("import fallback")
+    with patch.dict("sys.modules", {"rich.traceback": None}):
+        cli_mod._lazy_rich_excepthook(RuntimeError, exc, None)
+
+    mock_default.assert_called_once_with(RuntimeError, exc, None)
+
+
+def test_lazy_rich_excepthook_falls_back_when_install_leaves_hook_unchanged(monkeypatch):
+    import rich.traceback as rich_tb
+
+    import bambu_cli.cli as cli_mod
+
+    monkeypatch.setattr(sys, "excepthook", cli_mod._lazy_rich_excepthook)
+    mock_default = MagicMock()
+    monkeypatch.setattr(sys, "__excepthook__", mock_default)
+    mock_install = MagicMock()
+    monkeypatch.setattr(rich_tb, "install", mock_install)
+
+    exc = RuntimeError("noop install fallback")
+    cli_mod._lazy_rich_excepthook(RuntimeError, exc, None)
+
+    mock_install.assert_called_once_with(show_locals=False)
+    mock_default.assert_called_once_with(RuntimeError, exc, None)
