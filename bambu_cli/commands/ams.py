@@ -26,9 +26,9 @@ disagreement is a one-line fix.
 import json
 import time
 
-from bambu_cli.ams import is_ams_ht, parse_ams
+from bambu_cli.ams import parse_ams, parse_tray_address, tray_label
 from bambu_cli.argutils import namespace_get as _namespace_get
-from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR, MAX_AMS_SLOT_INDEX
+from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.context import RuntimeContext
 from bambu_cli.errors import CommandUnconfirmed, PrinterConnectionError, abort
 from bambu_cli.logging_utils import logger, safe_log_error
@@ -42,34 +42,21 @@ _WIRE_COLOR_WIDTH = 8
 AMS_POLL_INTERVAL = 1.0
 
 
-def _validate_unit(unit: int) -> None:
-    """A unit argument: 0-15 for standard AMS units; AMS HT is refused."""
-    if is_ams_ht(unit):
+def _resolve_ams_target(args) -> tuple[int, int, int]:
+    """Resolve ``--slot`` and optional ``--unit`` to ``(unit, local_slot, absolute_index)``."""
+    raw_unit = _namespace_get(args, "unit", None)
+    raw_slot = args.slot
+    try:
+        return parse_tray_address(raw_slot, unit=raw_unit)
+    except ValueError as exc:
+        extra: dict[str, object] = {"slot": raw_slot}
+        if raw_unit is not None:
+            extra["unit"] = raw_unit
         abort(
-            "AMS HT units (128-135) are not supported by ams set/change yet: platecli does not know how "
-            "those commands number an AMS HT tray. Use the printer's screen or Bambu Studio instead.",
+            str(exc),
             exit_code=EXIT_COMMAND_ERROR,
             failed_step="config",
-            extra={"unit": unit},
-        )
-    if not 0 <= unit <= MAX_AMS_SLOT_INDEX:
-        abort(
-            f"Invalid AMS unit {unit}: must be between 0 and {MAX_AMS_SLOT_INDEX}.",
-            exit_code=EXIT_COMMAND_ERROR,
-            failed_step="config",
-            extra={"unit": unit},
-        )
-
-
-def _validate_slot(slot: int) -> None:
-    """A slot argument: 0-15 (4 slots per unit, up to 4 units)."""
-    if not 0 <= slot <= MAX_AMS_SLOT_INDEX:
-        abort(
-            f"Invalid AMS slot {slot}: must be between 0 and {MAX_AMS_SLOT_INDEX} "
-            "(4 slots per AMS unit, up to 4 units).",
-            exit_code=EXIT_COMMAND_ERROR,
-            failed_step="config",
-            extra={"slot": slot},
+            extra=extra,
         )
 
 
@@ -196,11 +183,9 @@ def cmd_ams_status(args, ctx=None):
 def cmd_ams_set(args, ctx=None):
     """Edit a slot's filament identity (type, colour, nozzle temps)."""
     ctx = ctx or RuntimeContext.for_request(args)
-    unit = int(getattr(args, "unit", 0) or 0)
-    slot = int(args.slot)
+    unit, slot, tray_key = _resolve_ams_target(args)
+    label = tray_label(unit, slot)
     tray_type = str(args.tray_type).strip().upper()
-    _validate_unit(unit)
-    _validate_slot(slot)
 
     payload = {
         "sequence_id": get_sequence_id(),
@@ -234,8 +219,6 @@ def cmd_ams_set(args, ctx=None):
 
     # The firmware usually does not ack ams_filament_setting; the change shows
     # up in the next report. Verify by reading the tray record back.
-    tray_key = unit * 4 + slot
-
     def _applied(parsed):
         for unit_view in parsed.get("units") or []:
             for tray in unit_view.get("trays") or []:
@@ -246,10 +229,10 @@ def cmd_ams_set(args, ctx=None):
 
     applied = _observe_tray(printer, _applied) is not None
     if applied:
-        logger.info(f"🏷️  AMS {unit}·{slot + 1} set to {tray_type} (verified in the printer's report)")
+        logger.info(f"🏷️  AMS {label} set to {tray_type} (verified in the printer's report)")
     else:
         logger.warning(
-            f"🏷️  Sent the filament setting for AMS {unit}·{slot + 1} ({tray_type}), "
+            f"🏷️  Sent the filament setting for AMS {label} ({tray_type}), "
             "but the printer's report did not show it applied yet. Check plate ams status."
         )
     if bool(_namespace_get(args, "json", False)):
@@ -271,22 +254,24 @@ def cmd_ams_set(args, ctx=None):
 def cmd_ams_change(args, ctx=None):
     """Switch the printer to another AMS slot (feeds filament; needs --confirm)."""
     ctx = ctx or RuntimeContext.for_request(args)
-    unit = int(getattr(args, "unit", 0) or 0)
-    slot = int(args.slot)
-    _validate_unit(unit)
-    _validate_slot(slot)
+    unit, slot, tray_key = _resolve_ams_target(args)
+    label = tray_label(unit, slot)
 
     if not getattr(args, "confirm", False):
-        logger.warning("⚠️  This will FEED filament from AMS slot %s. Add --confirm to proceed.", slot + 1)
+        logger.warning("⚠️  This will FEED filament from AMS %s. Add --confirm to proceed.", label)
         if bool(_namespace_get(args, "json", False)):
             from bambu_cli.contracts import AmsChange
 
+            next_command = ["ams", "change"]
+            if unit:
+                next_command.extend(["--unit", str(unit)])
+            next_command.extend(["--slot", str(slot), "--confirm", "--json"])
             emit_json(
                 AmsChange(
                     status="confirmation_required",
                     command="ams",
                     changed=False,
-                    next_command=["ams", "change", "--slot", str(slot), "--confirm", "--json"],
+                    next_command=next_command,
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
@@ -314,7 +299,7 @@ def cmd_ams_change(args, ctx=None):
         "ams_id": unit,
         # ``target`` is the absolute tray id (unit * 4 + slot); upstream sends
         # the unit id itself when that computes to 0, which is the same value.
-        "target": unit * 4 + slot,
+        "target": tray_key,
         "slot_id": slot,
         "curr_temp": curr_temp,
         "tar_temp": tar_temp,
@@ -329,13 +314,12 @@ def cmd_ams_change(args, ctx=None):
     )
 
     # Verify the switch took: the report's active tray moves to the target.
-    tray_key = unit * 4 + slot
     applied = _observe_tray(printer, lambda parsed: parsed.get("active_tray") == tray_key) is not None
     if applied:
-        logger.info(f"🔄 Switched to AMS {unit}·{slot + 1} (active tray confirmed in the printer's report)")
+        logger.info(f"🔄 Switched to AMS {label} (active tray confirmed in the printer's report)")
     else:
         logger.warning(
-            f"🔄 Sent the switch to AMS {unit}·{slot + 1}, but the printer's report did not show it active yet. "
+            f"🔄 Sent the switch to AMS {label}, but the printer's report did not show it active yet. "
             "Feeding can take a while; check plate ams status."
         )
     if bool(_namespace_get(args, "json", False)):

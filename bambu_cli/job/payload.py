@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shlex
 from collections.abc import Sequence
 from urllib.parse import quote
@@ -111,37 +110,51 @@ def generate_print_payload(
 
 def _parse_print_options(args):
     """Validate print-only options and return the parsed AMS mapping."""
-    from bambu_cli.ams import is_ams_ht
+    from bambu_cli.ams import TrayAddressError, parse_tray_address
     from bambu_cli.constants import MAX_AMS_SLOT_INDEX
 
     raw_mapping = getattr(args, "ams_mapping", None)
     use_ams = getattr(args, "use_ams", False)
     if use_ams and not raw_mapping:
         # Do not silently omit ams_mapping and let firmware pick a default tray.
-        return None, "--use-ams requires --ams-mapping (comma-separated slot indexes, e.g. '0' or '0,1,2')"
+        return (
+            None,
+            "--use-ams requires --ams-mapping (comma-separated tray labels like 'A1,B2' or slot indexes like '0,5')",
+        )
     if not raw_mapping:
         return None, None
     if not use_ams:
         return None, "--ams-mapping requires --use-ams"
     parts = [x.strip() for x in str(raw_mapping).strip("[]").split(",")]
-    if any(re.fullmatch(r"-[0-9]+", part) for part in parts):
-        return None, "Invalid AMS mapping format. Slot indexes must be zero or positive integers like '0' or '0,1,2'"
-    # ASCII digits only: int() alone reads "1_0" as 10 and a fullwidth "１" as 1,
-    # so a typo would silently select a different tray (and material).
-    if not all(re.fullmatch(r"[0-9]+", part) for part in parts):
-        return None, "Invalid AMS mapping format. Use comma-separated integers like '0' or '0,1,2'"
-    mapping = [int(part) for part in parts]
-    if any(is_ams_ht(slot) for slot in mapping):
-        return (
-            None,
-            "AMS HT trays (128-135) can't be used in --ams-mapping yet: platecli does not know how a print "
-            "command numbers them. Start this print from the printer's screen or Bambu Studio, or load the "
-            "filament in an AMS slot (0-15) or the external spool.",
-        )
-    if any(slot > MAX_AMS_SLOT_INDEX for slot in mapping):
-        return (
-            None,
-            f"Invalid AMS mapping: slot indexes must be between 0 and {MAX_AMS_SLOT_INDEX} "
-            f"(4 slots per AMS unit, up to 4 units; got {mapping})",
-        )
+    mapping: list[int] = []
+    for part in parts:
+        try:
+            _, _, absolute_index = parse_tray_address(part)
+        except TrayAddressError as exc:
+            if exc.kind == "ht":
+                return (
+                    None,
+                    "AMS HT trays (128-135) and labels (HT-A-HT-H) can't be used in --ams-mapping yet: "
+                    "platecli does not know how a print command numbers them. Start this print from the "
+                    "printer's screen or Bambu Studio, or load the filament in an AMS slot (A1-D4 / 0-15) "
+                    "or the external spool.",
+                )
+            if exc.kind == "negative":
+                return (
+                    None,
+                    "Invalid AMS mapping format. Slot indexes must be zero or positive integers "
+                    f"(0-{MAX_AMS_SLOT_INDEX}) or tray labels (A1-D4), e.g., 'A1,B2' or '0,5'",
+                )
+            if exc.kind == "range":
+                return (
+                    None,
+                    f"Invalid AMS mapping: slot indexes must be between 0 and {MAX_AMS_SLOT_INDEX} "
+                    f"(4 slots per AMS unit, up to 4 units; got {part!r})",
+                )
+            return (
+                None,
+                "Invalid AMS mapping format. Use comma-separated tray labels (A1-D4) or "
+                f"integers (0-{MAX_AMS_SLOT_INDEX}), e.g., 'A1,B2' or '0,5'",
+            )
+        mapping.append(absolute_index)
     return mapping, None

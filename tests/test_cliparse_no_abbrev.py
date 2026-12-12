@@ -76,15 +76,15 @@ def test_full_confirm_still_parses():
         (["ams", "status", "--printer", "studio"], {"cmd": "ams", "ams_action": "status", "printer": "studio"}),
         (
             ["ams", "set", "--slot", "0", "--type", "PLA", "--sim"],
-            {"cmd": "ams", "ams_action": "set", "slot": 0, "tray_type": "PLA", "sim": True},
+            {"cmd": "ams", "ams_action": "set", "slot": "0", "tray_type": "PLA", "sim": True},
         ),
         (
             ["ams", "set", "--slot", "0", "--type", "PLA", "--printer", "studio", "--json"],
-            {"cmd": "ams", "ams_action": "set", "slot": 0, "tray_type": "PLA", "printer": "studio", "json": True},
+            {"cmd": "ams", "ams_action": "set", "slot": "0", "tray_type": "PLA", "printer": "studio", "json": True},
         ),
         (
             ["ams", "change", "--slot", "0", "--confirm", "--sim"],
-            {"cmd": "ams", "ams_action": "change", "slot": 0, "confirm": True, "sim": True},
+            {"cmd": "ams", "ams_action": "change", "slot": "0", "confirm": True, "sim": True},
         ),
         (
             ["ams", "retry-load", "--confirm", "--sim"],
