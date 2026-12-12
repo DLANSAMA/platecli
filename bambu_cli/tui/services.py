@@ -695,6 +695,23 @@ class FetchResult:
     cancelled: bool = False
 
 
+def _file_stat_key(path: str) -> tuple[str, int, int] | None:
+    """Return ``(realpath, size, mtime_ns)`` for ``path``, or None if it cannot be stat'd."""
+    import os
+
+    try:
+        stat = os.stat(path)
+        return (os.path.realpath(path), stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _is_step_path(path: str) -> bool:
+    import os
+
+    return os.path.splitext(path)[1].lower() in (".step", ".stp")
+
+
 class PipelineService:
     """Run the wizard's prepare pipeline for the TUI, without any prompts.
 
@@ -716,10 +733,16 @@ class PipelineService:
 
         self._steps = steps
         self._convert_step = convert_step
-        # The last model read for posing, keyed on (path, size, mtime): the
-        # orientation screen and the prepare screen's picture of the sliced
-        # pose both ask for it, and a big mesh takes a second to read and rank.
-        self._pose_cache: tuple[tuple, Any] | None = None
+        # Single-entry caches keyed on (realpath, size, mtime_ns):
+        # - _preview_cache holds the validated mesh without face ranking so the
+        #   prepare screen's post-slice pose preview skips Analyzer.rank().
+        # - _pose_cache holds the ranked LoadedPoseModel for OrientScreen,
+        #   upgraded on demand from _preview_cache.
+        # - _step_cache holds (key, stl_path, tmpdir) for the last converted
+        #   STEP/STP file so prepare, preview, and OrientScreen convert once.
+        self._preview_cache: tuple[tuple[str, int, int], Any] | None = None
+        self._pose_cache: tuple[tuple[str, int, int], Any] | None = None
+        self._step_cache: tuple[tuple[str, int, int], str, str] | None = None
         self._pose_lock = threading.Lock()
 
     def _get_steps(self) -> Any:
@@ -737,6 +760,84 @@ class PipelineService:
             return inspect_source_files(self._get_steps(), source)
         except Exception:  # noqa: BLE001 -- runs in a thread worker: never crash the UI
             return None
+
+    def _invalidate_stale_caches(self, key: tuple[str, int, int] | None, *, path: str | None = None) -> None:
+        """Drop cached entries that no longer match ``key`` and remove any stale STEP temp dir."""
+        import os
+        import shutil
+
+        stale_step_dir: str | None = None
+        real_path = os.path.realpath(path) if path is not None and key is None else None
+        with self._pose_lock:
+            if key is not None:
+                if self._preview_cache is not None and self._preview_cache[0] != key:
+                    self._preview_cache = None
+                if self._pose_cache is not None and self._pose_cache[0] != key:
+                    self._pose_cache = None
+                if self._step_cache is not None and self._step_cache[0] != key:
+                    stale_step_dir = self._step_cache[2]
+                    self._step_cache = None
+            elif real_path is not None:
+                if self._preview_cache is not None and self._preview_cache[0][0] == real_path:
+                    self._preview_cache = None
+                if self._pose_cache is not None and self._pose_cache[0][0] == real_path:
+                    self._pose_cache = None
+                if self._step_cache is not None and self._step_cache[0][0] == real_path:
+                    stale_step_dir = self._step_cache[2]
+                    self._step_cache = None
+        if stale_step_dir:
+            shutil.rmtree(stale_step_dir, ignore_errors=True)
+
+    def _ensure_step_stl(self, path: str) -> tuple[str | None, str | None, str | None]:
+        """Return ``(stl_path, error, uncached_dir)`` for a STEP/STP file, reusing the cache when unchanged.
+
+        When ``uncached_dir`` is not None (only when ``path`` could not be
+        stat'd), the caller owns deleting that directory once done.
+        """
+        import os
+        import shutil
+
+        key = _file_stat_key(path)
+        self._invalidate_stale_caches(key, path=path)
+
+        stale_dir: str | None = None
+        if key is not None:
+            with self._pose_lock:
+                cached = self._step_cache
+                if cached is not None and cached[0] == key:
+                    if os.path.isfile(cached[1]):
+                        return cached[1], None, None
+                    stale_dir = cached[2]
+                    self._step_cache = None
+        if stale_dir:
+            shutil.rmtree(stale_dir, ignore_errors=True)
+
+        converted, ok = self._step_converter()(path)
+        if not ok or not converted:
+            return None, "Converting the STEP file failed; it can still be sliced as it is.", None
+
+        converted_dir = os.path.dirname(converted)
+        if key is None:
+            return converted, None, converted_dir
+
+        dir_to_remove: str | None = None
+        result_path = converted
+        with self._pose_lock:
+            existing = self._step_cache
+            if existing is not None:
+                if existing[0] == key and os.path.isfile(existing[1]):
+                    result_path = existing[1]
+                    if converted_dir != existing[2]:
+                        dir_to_remove = converted_dir
+                else:
+                    if existing[2] != converted_dir:
+                        dir_to_remove = existing[2]
+                    self._step_cache = (key, converted, converted_dir)
+            else:
+                self._step_cache = (key, converted, converted_dir)
+        if dir_to_remove:
+            shutil.rmtree(dir_to_remove, ignore_errors=True)
+        return result_path, None, None
 
     def prepare(
         self,
@@ -767,13 +868,19 @@ class PipelineService:
         (a re-slice in a new pose), which is kept so the next try needs no
         second download.
         """
-        from bambu_cli.errors import BambuError
+        import os
+
+        from bambu_cli.constants import EXIT_COMMAND_ERROR
+        from bambu_cli.context import current_settings
+        from bambu_cli.errors import BambuError, abort
         from bambu_cli.interactive.core import (
             WizardState,
             cleanup_workdir,
+            fetch_model,
             make_workdir,
             preview_rows,
-            run_prepare_pipeline,
+            slice_fetched_model,
+            slicer_preflight_problem,
             under_workdir,
         )
         from bambu_cli.operation import OperationCancelled
@@ -799,11 +906,38 @@ class PipelineService:
         state.workdir = workdir if workdir is not None else make_workdir(prefix="bambu-tui-")
         keep_fetched = model_path is not None and workdir is not None and under_workdir(model_path, workdir)
         try:
-            model_path = run_prepare_pipeline(
-                self._get_steps(),
+            if control is not None:
+                control.check_cancelled()
+            steps = self._get_steps()
+            if model_path is None:
+                model_path = fetch_model(steps, state, state.workdir, control=control)
+            if control is not None:
+                control.check_cancelled()
+            self._invalidate_stale_caches(_file_stat_key(model_path), path=model_path)
+            converted_step_stl: str | None = None
+            if (
+                _is_step_path(model_path)
+                and os.path.isfile(model_path)
+                and not slicer_preflight_problem(current_settings())
+            ):
+                if control is not None:
+                    control.check_cancelled()
+                    control.report("Converting STEP", None, os.path.basename(model_path))
+                converted_step_stl, _step_err, _uncached = self._ensure_step_stl(model_path)
+                if not converted_step_stl:
+                    abort(
+                        "STEP/STP conversion failed.",
+                        exit_code=EXIT_COMMAND_ERROR,
+                        failed_step="convert",
+                    )
+            if control is not None:
+                control.check_cancelled()
+            model_path = slice_fetched_model(
+                steps,
                 state,
                 state.workdir,
-                model_path=model_path,
+                model_path,
+                converted_step_stl=converted_step_stl,
                 control=control,
             )
             rows = preview_rows(state, model_path)
@@ -858,63 +992,93 @@ class PipelineService:
         except Exception as exc:  # noqa: BLE001 -- runs in a thread worker: never crash the UI
             return FetchResult(ok=False, error=_prepare_error(exc))
 
-    def load_pose_model(self, path: str) -> tuple[Any, str | None]:
-        """Read and rank ``path`` for posing: ``(model, None)`` or ``(None, why not)``; cached. Never raises."""
-        import os
+    def _load_preview_model(self, path: str) -> tuple[Any, str | None]:
+        """Read and validate ``path`` without face ranking: ``(LoadedPreviewModel, None)`` or ``(None, error)``; cached.
 
-        try:
-            stat = os.stat(path)
-            key: tuple | None = (os.path.realpath(path), stat.st_size, stat.st_mtime_ns)
-        except OSError:
-            key = None
-        with self._pose_lock:
-            cached = self._pose_cache
-        if key is not None and cached is not None and cached[0] == key:
-            return cached[1], None
-        loaded, error = self._load_pose_model(path)
-        if loaded is not None and key is not None:
-            with self._pose_lock:
-                self._pose_cache = (key, loaded)
-        return loaded, error
-
-    def _load_pose_model(self, path: str) -> tuple[Any, str | None]:
-        """Read and rank ``path`` for the orientation screen: ``(model, None)`` or ``(None, why not)``.
-
-        A STEP file is converted to STL first, as ``slice`` does, so the faces
-        offered are the faces the slicer will see; the converted copy is
-        deleted once the mesh is in memory. Never raises.
+        A STEP file is converted to STL through the shared single-entry STEP
+        cache so ``prepare``, ``load_preview_mesh``, and ``load_pose_model``
+        convert each unchanged STEP file at most once. Never raises.
         """
         import os
         import shutil
+        from dataclasses import replace
 
         from bambu_cli.mesh import MeshError
-        from bambu_cli.tui.orient_model import load_pose_model
+        from bambu_cli.textsafe import display_safe
+        from bambu_cli.tui.orient_model import load_preview_model
 
-        converted_dir = None
+        key = _file_stat_key(path)
+        self._invalidate_stale_caches(key, path=path)
+
+        if key is not None:
+            with self._pose_lock:
+                cached = self._preview_cache
+            if cached is not None and cached[0] == key:
+                return cached[1], None
+
+        uncached_dir: str | None = None
         try:
+            is_step = _is_step_path(path)
             load_path = path
-            if os.path.splitext(path)[1].lower() in (".step", ".stp"):
-                converted, ok = self._step_converter()(path)
-                if not ok or not converted:
-                    return None, "Converting the STEP file failed; it can still be sliced as it is."
-                converted_dir = os.path.dirname(converted)
+            if is_step:
+                converted, error, uncached_dir = self._ensure_step_stl(path)
+                if error is not None or not converted:
+                    return None, error or "Converting the STEP file failed; it can still be sliced as it is."
                 load_path = converted
-            loaded = load_pose_model(load_path)
-            if converted_dir:
+            preview = load_preview_model(load_path)
+            if is_step:
                 # Name it after the user's file, not the temporary STL.
-                from dataclasses import replace
-
-                from bambu_cli.textsafe import display_safe
-
-                loaded = replace(loaded, name=display_safe(os.path.basename(path)))
-            return loaded, None
+                preview = replace(preview, name=display_safe(os.path.basename(path)))
+            if key is not None:
+                with self._pose_lock:
+                    self._preview_cache = (key, preview)
+                    if self._pose_cache is not None and self._pose_cache[0] != key:
+                        self._pose_cache = None
+            return preview, None
         except MeshError as exc:
             return None, str(exc)
         except Exception as exc:  # noqa: BLE001 -- runs in a thread worker: never crash the UI
             return None, _prepare_error(exc)
         finally:
-            if converted_dir:
-                shutil.rmtree(converted_dir, ignore_errors=True)
+            if uncached_dir:
+                shutil.rmtree(uncached_dir, ignore_errors=True)
+
+    def load_preview_mesh(self, path: str) -> tuple[Any, str | None]:
+        """Read and validate ``path`` for preview drawing without ranking faces: ``(Mesh, None)`` or ``(None, error)``. Never raises."""
+        preview, error = self._load_preview_model(path)
+        if preview is None:
+            return None, error
+        return preview.mesh, None
+
+    def load_pose_model(self, path: str) -> tuple[Any, str | None]:
+        """Read and rank ``path`` for posing: ``(model, None)`` or ``(None, why not)``; cached. Never raises."""
+        from bambu_cli.mesh import MeshError
+        from bambu_cli.tui.orient_model import analyze_pose_model
+
+        key = _file_stat_key(path)
+        self._invalidate_stale_caches(key, path=path)
+
+        if key is not None:
+            with self._pose_lock:
+                cached = self._pose_cache
+            if cached is not None and cached[0] == key:
+                return cached[1], None
+
+        preview, error = self._load_preview_model(path)
+        if preview is None:
+            return None, error
+
+        try:
+            loaded = analyze_pose_model(preview)
+        except MeshError as exc:
+            return None, str(exc)
+        except Exception as exc:  # noqa: BLE001 -- runs in a thread worker: never crash the UI
+            return None, _prepare_error(exc)
+
+        if key is not None:
+            with self._pose_lock:
+                self._pose_cache = (key, loaded)
+        return loaded, None
 
     def _step_converter(self) -> Any:
         if self._convert_step is not None:
@@ -922,6 +1086,18 @@ class PipelineService:
         from bambu_cli.slicer.step_convert import _convert_step_to_stl
 
         return _convert_step_to_stl
+
+    def close(self) -> None:
+        """Clear cached models and delete any cached STEP conversion directory. Idempotent."""
+        import shutil
+
+        with self._pose_lock:
+            self._preview_cache = None
+            self._pose_cache = None
+            step_entry = self._step_cache
+            self._step_cache = None
+        if step_entry is not None:
+            shutil.rmtree(step_entry[2], ignore_errors=True)
 
     def cleanup(self, state: Any) -> None:
         """Delete the temp workdir a prepare run created (safe to call twice)."""

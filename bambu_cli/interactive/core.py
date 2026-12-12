@@ -697,6 +697,7 @@ def run_prepare_pipeline(
     workdir: str,
     *,
     model_path: str | None = None,
+    converted_step_stl: str | None = None,
     control: OperationControl | None = None,
 ) -> str:
     """Download (if needed), extract a zip member (if needed), then slice.
@@ -715,7 +716,14 @@ def run_prepare_pipeline(
         model_path = fetch_model(steps, state, workdir, control=control)
     if control is not None:
         control.check_cancelled()
-    return slice_fetched_model(steps, state, workdir, model_path, control=control)
+    return slice_fetched_model(
+        steps,
+        state,
+        workdir,
+        model_path,
+        converted_step_stl=converted_step_stl,
+        control=control,
+    )
 
 
 def needs_catalog_inspection(source: str) -> bool:
@@ -845,6 +853,7 @@ def slice_fetched_model(
     workdir: str,
     model_path: str,
     *,
+    converted_step_stl: str | None = None,
     control: OperationControl | None = None,
 ) -> str:
     """Slice a fetched model with the state's presets, overrides and pose (or pass a printable through)."""
@@ -875,6 +884,8 @@ def slice_fetched_model(
         try:
             slice_ns = _slice_args_for_job(model_path, preset_ns, workdir)
             slice_ns.orient_preview = state.orient_preview
+            if converted_step_stl is not None:
+                slice_ns._converted_step_stl = converted_step_stl
             if orientation is not None:
                 slice_ns.orient = orientation.mode if orientation.face is None else None
                 slice_ns.face = orientation.face

@@ -925,11 +925,11 @@ class PrepareScreen(Screen):
         )
 
     def _pose_worker(self, ticket: int, model_path: str, rotation: Any, columns: int, rows: int, backdrop: RGB) -> None:
-        loaded, _error = self._deps.get_pipeline().load_pose_model(model_path)
-        if loaded is None:
+        mesh, _error = self._deps.get_pipeline().load_preview_mesh(model_path)
+        if mesh is None:
             return  # the line still says how it lies
         (a, b, c), (d, e, f), (g, h, i) = ([float(v) for v in row] for row in rotation)
-        picture = draw_views(loaded.mesh, ((a, b, c), (d, e, f), (g, h, i)), columns, rows, background=backdrop)
+        picture = draw_views(mesh, ((a, b, c), (d, e, f), (g, h, i)), columns, rows, background=backdrop)
         self.app.call_from_thread(self._pose_drawn, ticket, picture)
 
     def _pose_drawn(self, ticket: int, picture: Any) -> None:
