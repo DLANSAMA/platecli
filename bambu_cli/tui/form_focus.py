@@ -11,16 +11,51 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from textual.containers import VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Static
 
 INVALID_CLASS = "-invalid"
+HAS_ERRORS_CLASS = "shown"
+
+
+class FormScroll(VerticalScroll):
+    """Scrollable container for interactive forms and modals.
+
+    Prevents the scroll container itself from becoming an invisible keyboard
+    tab stop (WCAG 2.2 SC 2.4.7 / SC 2.4.3) while allowing child controls to
+    receive focus and scroll into view automatically.
+    """
+
+    can_focus = False
+    can_focus_children = True
 
 
 def _selector(widget_id: str) -> str:
     return widget_id if widget_id.startswith("#") else f"#{widget_id}"
+
+
+def restore_focus_to_enabled(screen: Screen[Any], *selectors: str) -> bool:
+    """Move focus to the first mounted, enabled, visible control matching ``selectors``.
+
+    Returns ``True`` when focus was moved to a matching widget, ``False`` otherwise.
+    """
+    if not screen.is_mounted:
+        return False
+
+    for selector in selectors:
+        try:
+            widget = screen.query_one(_selector(selector))
+        except NoMatches:
+            continue
+        if widget.disabled or not widget.display or not widget.visible or not widget.focusable:
+            continue
+        widget.focus()
+        return True
+
+    return False
 
 
 def focus_initial_control(screen: Screen[Any], selector: str) -> None:
@@ -77,11 +112,13 @@ def apply_form_errors(
     if not errors:
         if error_box is not None:
             error_box.update("")
+            error_box.remove_class(HAS_ERRORS_CLASS)
         return False
 
     messages = [message for _widget_id, message in errors if message]
     if error_box is not None:
         error_box.update("\n".join(messages))
+        error_box.set_class(bool(messages), HAS_ERRORS_CLASS)
         error_box.scroll_visible(animate=False, immediate=True)
 
     first_widget: Widget | None = None

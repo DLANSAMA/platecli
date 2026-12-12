@@ -159,7 +159,9 @@ def _as_payload(data):
     pass below — that is the whole reason these are dataclasses and not pydantic
     models (see bambu_cli/contracts/base.py).
     """
-    from bambu_cli.contracts import Contract
+    if isinstance(data, dict):
+        return data
+    from bambu_cli.contracts.base import Contract
 
     return data.to_payload() if isinstance(data, Contract) else data
 

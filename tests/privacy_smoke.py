@@ -37,6 +37,7 @@ GENERIC_LOCAL_NAMES = {
     "github",
     "noreply",
     "runner",
+    "runneradmin",
     "root",
     "test",
     "user",
