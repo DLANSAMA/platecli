@@ -186,56 +186,117 @@ def _rasterize_tri(
                     pixels[o + 2] = cb
         return
 
+    if y1 < y0:
+        x0, x1 = x1, x0
+        y0, y1 = y1, y0
+        d0, d1 = d1, d0
+        area = -area
+    if y2 < y1:
+        x1, x2 = x2, x1
+        y1, y2 = y2, y1
+        d1, d2 = d2, d1
+        area = -area
+        if y1 < y0:
+            x0, x1 = x1, x0
+            y0, y1 = y1, y0
+            d0, d1 = d1, d0
+            area = -area
+
+    ceil = math.ceil
+    floor = math.floor
+    y_start = ceil(y0 - 0.5)
+    if y_start < by0:
+        y_start = by0
+    y_end = floor(y2 - 0.5)
+    if y_end > by1:
+        y_end = by1
+    if y_start > y_end:
+        return
+
     inv = 1.0 / area
-    if area > 0.0:
-        de0_dx = y1 - y2
-        de0_dy = x2 - x1
-        de1_dx = y2 - y0
-        de1_dy = x0 - x2
-        de2_dx = y0 - y1
-        de2_dy = x1 - x0
-        fx0 = bx0 + 0.5
-        fy0 = by0 + 0.5
-        e0_row = (x1 - fx0) * (y2 - fy0) - (x2 - fx0) * (y1 - fy0)
-        e1_row = (x2 - fx0) * (y0 - fy0) - (x0 - fx0) * (y2 - fy0)
-        e2_row = (x0 - fx0) * (y1 - fy0) - (x1 - fx0) * (y0 - fy0)
-        d0_2_inv = (d0 - d2) * inv
-        d1_2_inv = (d1 - d2) * inv
-    else:
-        de0_dx = y2 - y1
-        de0_dy = x1 - x2
-        de1_dx = y0 - y2
-        de1_dy = x2 - x0
-        de2_dx = y1 - y0
-        de2_dy = x0 - x1
-        fx0 = bx0 + 0.5
-        fy0 = by0 + 0.5
-        e0_row = (x2 - fx0) * (y1 - fy0) - (x1 - fx0) * (y2 - fy0)
-        e1_row = (x0 - fx0) * (y2 - fy0) - (x2 - fx0) * (y0 - fy0)
-        e2_row = (x1 - fx0) * (y0 - fy0) - (x0 - fx0) * (y1 - fy0)
-        d0_2_inv = (d2 - d0) * inv
-        d1_2_inv = (d2 - d1) * inv
-    row = by0 * width
-    for _py in range(by0, by1 + 1):
-        e0 = e0_row
-        e1 = e1_row
-        e2 = e2_row
-        for idx in range(row + bx0, row + bx1 + 1):
-            if e0 >= 0.0 and e1 >= 0.0 and e2 >= 0.0:
-                depth = d2 + e0 * d0_2_inv + e1 * d1_2_inv
-                if depth > zbuf[idx]:
-                    zbuf[idx] = depth
-                    o = idx * 3
-                    pixels[o] = cr
-                    pixels[o + 1] = cg
-                    pixels[o + 2] = cb
-            e0 += de0_dx
-            e1 += de1_dx
-            e2 += de2_dx
-        e0_row += de0_dy
-        e1_row += de1_dy
-        e2_row += de2_dy
-        row += width
+    dz_dx = ((y1 - y2) * (d0 - d2) + (y2 - y0) * (d1 - d2)) * inv
+    dz_dy = ((x2 - x1) * (d0 - d2) + (x0 - x2) * (d1 - d2)) * inv
+    dx02 = (x2 - x0) / (y2 - y0)
+    y_mid = floor(y1 - 0.5)
+    max_x_px = width - 1
+
+    if y1 > y0 and y_start <= y_mid:
+        top_end = y_mid if y_mid < y_end else y_end
+        dx01 = (x1 - x0) / (y1 - y0)
+        dy_init = y_start + 0.5 - y0
+        if area > 0.0:
+            xl = x0 + dy_init * dx02
+            dxl = dx02
+            xr = x0 + dy_init * dx01
+            dxr = dx01
+        else:
+            xl = x0 + dy_init * dx01
+            dxl = dx01
+            xr = x0 + dy_init * dx02
+            dxr = dx02
+        z_row_0 = d0 + (0.5 - x0) * dz_dx + dy_init * dz_dy
+        row = y_start * width
+        for _py in range(y_start, top_end + 1):
+            px0 = ceil(xl - 0.5)
+            if px0 < 0:
+                px0 = 0
+            px1 = floor(xr - 0.5)
+            if px1 > max_x_px:
+                px1 = max_x_px
+            if px0 <= px1:
+                depth = z_row_0 + px0 * dz_dx
+                for idx in range(row + px0, row + px1 + 1):
+                    if depth > zbuf[idx]:
+                        zbuf[idx] = depth
+                        o = idx * 3
+                        pixels[o] = cr
+                        pixels[o + 1] = cg
+                        pixels[o + 2] = cb
+                    depth += dz_dx
+            xl += dxl
+            xr += dxr
+            z_row_0 += dz_dy
+            row += width
+
+    if y2 > y1:
+        bot_start = y_start if y1 == y0 else (y_mid + 1 if y_mid + 1 > y_start else y_start)
+        if bot_start <= y_end:
+            dx12 = (x2 - x1) / (y2 - y1)
+            dy_long = bot_start + 0.5 - y0
+            dy_short = bot_start + 0.5 - y1
+            if area > 0.0:
+                xl = x0 + dy_long * dx02
+                dxl = dx02
+                xr = x1 + dy_short * dx12
+                dxr = dx12
+            else:
+                xl = x1 + dy_short * dx12
+                dxl = dx12
+                xr = x0 + dy_long * dx02
+                dxr = dx02
+            z_row_0 = d0 + (0.5 - x0) * dz_dx + dy_long * dz_dy
+            row = bot_start * width
+            for _py in range(bot_start, y_end + 1):
+                px0 = ceil(xl - 0.5)
+                if px0 < 0:
+                    px0 = 0
+                px1 = floor(xr - 0.5)
+                if px1 > max_x_px:
+                    px1 = max_x_px
+                if px0 <= px1:
+                    depth = z_row_0 + px0 * dz_dx
+                    for idx in range(row + px0, row + px1 + 1):
+                        if depth > zbuf[idx]:
+                            zbuf[idx] = depth
+                            o = idx * 3
+                            pixels[o] = cr
+                            pixels[o + 1] = cg
+                            pixels[o + 2] = cb
+                        depth += dz_dx
+                xl += dxl
+                xr += dxr
+                z_row_0 += dz_dy
+                row += width
 
 
 def render(
@@ -259,7 +320,7 @@ def render(
         return img
     view_m = _view_matrix(view)
     full = matmul(view_m, pose)
-    xs, ys, zs = mesh.xs, mesh.ys, mesh.zs
+    xs, ys, zs, tris = mesh.render_buffers()
 
     p00, p01, p02 = pose[0]
     p10, p11, p12 = pose[1]
@@ -269,46 +330,35 @@ def render(
     r20, r21, r22 = full[2]
     v0, v1, v2 = view_m
 
-    # Single vertex pass: compute pose-frame z and bounds, plus view-frame coordinates and bounds.
-    pz: list[float] = []
-    sx: list[float] = []
-    sy: list[float] = []
-    sz: list[float] = []
-    pz_append = pz.append
-    sx_append = sx.append
-    sy_append = sy.append
-    sz_append = sz.append
-    px_min = py_min = zmin = sx_min = sy_min = math.inf
-    px_max = py_max = sx_max = sy_max = -math.inf
-    for x, y, z in zip(xs, ys, zs, strict=True):
-        px_v = p00 * x + p01 * y + p02 * z
-        py_v = p10 * x + p11 * y + p12 * z
-        pz_v = p20 * x + p21 * y + p22 * z
-        pz_append(pz_v)
-        if px_v < px_min:
-            px_min = px_v
-        if px_v > px_max:
-            px_max = px_v
-        if py_v < py_min:
-            py_min = py_v
-        if py_v > py_max:
-            py_max = py_v
-        if pz_v < zmin:
-            zmin = pz_v
-        vx_v = r00 * x + r01 * y + r02 * z
-        vy_v = r10 * x + r11 * y + r12 * z
-        vz_v = r20 * x + r21 * y + r22 * z
-        sx_append(vx_v)
-        sy_append(vy_v)
-        sz_append(vz_v)
-        if vx_v < sx_min:
-            sx_min = vx_v
-        if vx_v > sx_max:
-            sx_max = vx_v
-        if vy_v < sy_min:
-            sy_min = vy_v
-        if vy_v > sy_max:
-            sy_max = vy_v
+    # Compute pose-frame coordinates/bounds and view-frame coordinates/bounds.
+    px: tuple[float, ...] | list[float]
+    if p01 == 0.0 and p02 == 0.0 and p00 == 1.0:
+        px = xs
+    else:
+        px = [p00 * x + p01 * y + p02 * z for x, y, z in zip(xs, ys, zs, strict=True)]
+    py: tuple[float, ...] | list[float]
+    if p10 == 0.0 and p12 == 0.0 and p11 == 1.0:
+        py = ys
+    else:
+        py = [p10 * x + p11 * y + p12 * z for x, y, z in zip(xs, ys, zs, strict=True)]
+    pz: tuple[float, ...] | list[float]
+    if p20 == 0.0 and p21 == 0.0 and p22 == 1.0:
+        pz = zs
+    else:
+        pz = [p20 * x + p21 * y + p22 * z for x, y, z in zip(xs, ys, zs, strict=True)]
+    px_min = min(px)
+    px_max = max(px)
+    py_min = min(py)
+    py_max = max(py)
+    zmin = min(pz)
+
+    sx = [r00 * x + r01 * y + r02 * z for x, y, z in zip(xs, ys, zs, strict=True)]
+    sy = [r10 * x + r11 * y + r12 * z for x, y, z in zip(xs, ys, zs, strict=True)]
+    sz = [r20 * x + r21 * y + r22 * z for x, y, z in zip(xs, ys, zs, strict=True)]
+    sx_min = min(sx)
+    sx_max = max(sx)
+    sy_min = min(sy)
+    sy_max = max(sy)
 
     cx = (px_min + px_max) * 0.5
     cy = (py_min + py_max) * 0.5
@@ -337,6 +387,8 @@ def render(
 
     x_off = hw - (ox + mid_x) * scale
     y_off = hh + (oy + mid_y) * scale
+    screen_x = [x_off + v * scale for v in sx]
+    screen_y = [y_off - v * scale for v in sy]
 
     zbuf = [-math.inf] * (width * height)
     pixels = img.pixels
@@ -395,11 +447,13 @@ def render(
             g += step
 
     facets = mesh.facets()
-    nxs, nys, nzs = facets.nx, facets.ny, facets.nz
+    nxs, nys, nzs = facets.normal_tuples()
     lx, ly, lz = _LIGHT
     ll = math.sqrt(lx * lx + ly * ly + lz * lz)
     lx, ly, lz = lx / ll, ly / ll, lz / ll
-    tris = mesh.tris
+    olx = r00 * lx + r10 * ly + r20 * lz
+    oly = r01 * lx + r11 * ly + r21 * lz
+    olz = r02 * lx + r12 * ly + r22 * lz
     cull = facets.closed
     mr, mg, mb = MODEL
     ohr, ohg, ohb = OVERHANG
@@ -407,6 +461,8 @@ def render(
     contact_thresh = zmin + CONTACT_EPS_MM
     max_x_px = width - 1
     max_y_px = height - 1
+    ceil = math.ceil
+    floor = math.floor
     t3 = 0
     for t in range(mesh.triangle_count):
         nx = nxs[t]
@@ -422,12 +478,12 @@ def render(
         k = tris[t3 + 2]
         t3 += 3
 
-        x0 = x_off + sx[i] * scale
-        y0 = y_off - sy[i] * scale
-        x1 = x_off + sx[j] * scale
-        y1 = y_off - sy[j] * scale
-        x2 = x_off + sx[k] * scale
-        y2 = y_off - sy[k] * scale
+        x0 = screen_x[i]
+        y0 = screen_y[i]
+        x1 = screen_x[j]
+        y1 = screen_y[j]
+        x2 = screen_x[k]
+        y2 = screen_y[k]
 
         min_tx = x0 if x0 < x1 else x1
         if x2 < min_tx:
@@ -457,14 +513,9 @@ def render(
         if bx1 < bx0 or by1 < by0:
             continue
 
-        vx = r00 * nx + r01 * ny + r02 * nz
-        vy = r10 * nx + r11 * ny + r12 * nz
+        light = nx * olx + ny * oly + nz * olz
         if vz < 0.0:
-            vx = -vx
-            vy = -vy
-            vz = -vz
-
-        light = vx * lx + vy * ly + vz * lz
+            light = -light
         lk = 0.32 + 0.68 * light if light > 0.0 else 0.32
         # The analyzer's rule: steep and down-facing, unless it lies on the bed.
         if p20 * nx + p21 * ny + p22 * nz < overhang_thresh and (
@@ -477,12 +528,6 @@ def render(
             cr = int(mr * lk)
             cg = int(mg * lk)
             cb = int(mb * lk)
-        if cr > 255:
-            cr = 255
-        if cg > 255:
-            cg = 255
-        if cb > 255:
-            cb = 255
 
         d0 = sz[i]
         d1 = sz[j]
@@ -532,56 +577,114 @@ def render(
                         pixels[o + 2] = cb
             continue
 
+        if y1 < y0:
+            x0, x1 = x1, x0
+            y0, y1 = y1, y0
+            d0, d1 = d1, d0
+            area = -area
+        if y2 < y1:
+            x1, x2 = x2, x1
+            y1, y2 = y2, y1
+            d1, d2 = d2, d1
+            area = -area
+            if y1 < y0:
+                x0, x1 = x1, x0
+                y0, y1 = y1, y0
+                d0, d1 = d1, d0
+                area = -area
+
+        y_start = ceil(y0 - 0.5)
+        if y_start < by0:
+            y_start = by0
+        y_end = floor(y2 - 0.5)
+        if y_end > by1:
+            y_end = by1
+        if y_start > y_end:
+            continue
+
         inv = 1.0 / area
-        if area > 0.0:
-            de0_dx = y1 - y2
-            de0_dy = x2 - x1
-            de1_dx = y2 - y0
-            de1_dy = x0 - x2
-            de2_dx = y0 - y1
-            de2_dy = x1 - x0
-            fx0 = bx0 + 0.5
-            fy0 = by0 + 0.5
-            e0_row = (x1 - fx0) * (y2 - fy0) - (x2 - fx0) * (y1 - fy0)
-            e1_row = (x2 - fx0) * (y0 - fy0) - (x0 - fx0) * (y2 - fy0)
-            e2_row = (x0 - fx0) * (y1 - fy0) - (x1 - fx0) * (y0 - fy0)
-            d0_2_inv = (d0 - d2) * inv
-            d1_2_inv = (d1 - d2) * inv
-        else:
-            de0_dx = y2 - y1
-            de0_dy = x1 - x2
-            de1_dx = y0 - y2
-            de1_dy = x2 - x0
-            de2_dx = y1 - y0
-            de2_dy = x0 - x1
-            fx0 = bx0 + 0.5
-            fy0 = by0 + 0.5
-            e0_row = (x2 - fx0) * (y1 - fy0) - (x1 - fx0) * (y2 - fy0)
-            e1_row = (x0 - fx0) * (y2 - fy0) - (x2 - fx0) * (y0 - fy0)
-            e2_row = (x1 - fx0) * (y0 - fy0) - (x0 - fx0) * (y1 - fy0)
-            d0_2_inv = (d2 - d0) * inv
-            d1_2_inv = (d2 - d1) * inv
-        row = by0 * width
-        for _py in range(by0, by1 + 1):
-            e0 = e0_row
-            e1 = e1_row
-            e2 = e2_row
-            for idx in range(row + bx0, row + bx1 + 1):
-                if e0 >= 0.0 and e1 >= 0.0 and e2 >= 0.0:
-                    depth = d2 + e0 * d0_2_inv + e1 * d1_2_inv
-                    if depth > zbuf[idx]:
-                        zbuf[idx] = depth
-                        o = idx * 3
-                        pixels[o] = cr
-                        pixels[o + 1] = cg
-                        pixels[o + 2] = cb
-                e0 += de0_dx
-                e1 += de1_dx
-                e2 += de2_dx
-            e0_row += de0_dy
-            e1_row += de1_dy
-            e2_row += de2_dy
-            row += width
+        dz_dx = ((y1 - y2) * (d0 - d2) + (y2 - y0) * (d1 - d2)) * inv
+        dz_dy = ((x2 - x1) * (d0 - d2) + (x0 - x2) * (d1 - d2)) * inv
+        dx02 = (x2 - x0) / (y2 - y0)
+        y_mid = floor(y1 - 0.5)
+
+        if y1 > y0 and y_start <= y_mid:
+            top_end = y_mid if y_mid < y_end else y_end
+            dx01 = (x1 - x0) / (y1 - y0)
+            dy_init = y_start + 0.5 - y0
+            if area > 0.0:
+                xl = x0 + dy_init * dx02
+                dxl = dx02
+                xr = x0 + dy_init * dx01
+                dxr = dx01
+            else:
+                xl = x0 + dy_init * dx01
+                dxl = dx01
+                xr = x0 + dy_init * dx02
+                dxr = dx02
+            z_row_0 = d0 + (0.5 - x0) * dz_dx + dy_init * dz_dy
+            row = y_start * width
+            for _py in range(y_start, top_end + 1):
+                px0 = ceil(xl - 0.5)
+                if px0 < 0:
+                    px0 = 0
+                px1 = floor(xr - 0.5)
+                if px1 > max_x_px:
+                    px1 = max_x_px
+                if px0 <= px1:
+                    depth = z_row_0 + px0 * dz_dx
+                    for idx in range(row + px0, row + px1 + 1):
+                        if depth > zbuf[idx]:
+                            zbuf[idx] = depth
+                            o = idx * 3
+                            pixels[o] = cr
+                            pixels[o + 1] = cg
+                            pixels[o + 2] = cb
+                        depth += dz_dx
+                xl += dxl
+                xr += dxr
+                z_row_0 += dz_dy
+                row += width
+
+        if y2 > y1:
+            bot_start = y_start if y1 == y0 else (y_mid + 1 if y_mid + 1 > y_start else y_start)
+            if bot_start <= y_end:
+                dx12 = (x2 - x1) / (y2 - y1)
+                dy_long = bot_start + 0.5 - y0
+                dy_short = bot_start + 0.5 - y1
+                if area > 0.0:
+                    xl = x0 + dy_long * dx02
+                    dxl = dx02
+                    xr = x1 + dy_short * dx12
+                    dxr = dx12
+                else:
+                    xl = x1 + dy_short * dx12
+                    dxl = dx12
+                    xr = x0 + dy_long * dx02
+                    dxr = dx02
+                z_row_0 = d0 + (0.5 - x0) * dz_dx + dy_long * dz_dy
+                row = bot_start * width
+                for _py in range(bot_start, y_end + 1):
+                    px0 = ceil(xl - 0.5)
+                    if px0 < 0:
+                        px0 = 0
+                    px1 = floor(xr - 0.5)
+                    if px1 > max_x_px:
+                        px1 = max_x_px
+                    if px0 <= px1:
+                        depth = z_row_0 + px0 * dz_dx
+                        for idx in range(row + px0, row + px1 + 1):
+                            if depth > zbuf[idx]:
+                                zbuf[idx] = depth
+                                o = idx * 3
+                                pixels[o] = cr
+                                pixels[o + 1] = cg
+                                pixels[o + 2] = cb
+                            depth += dz_dx
+                    xl += dxl
+                    xr += dxr
+                    z_row_0 += dz_dy
+                    row += width
     return img
 
 
