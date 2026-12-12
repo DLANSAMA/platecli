@@ -230,7 +230,10 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
             if self.is_mounted:
                 for button in self.query(Button):
                     button.disabled = False
-                self.query_one("#confirm-status", Static).update(error)
+                status = self.query_one("#confirm-status", Static)
+                status.update(error)
+                status.scroll_visible(animate=False, immediate=True)
+                focus_initial_control(self, "#confirm-print" if confirm else "#confirm-upload")
             return
         # The file is on the printer now; the temp copy has done its job.
         cleanup_workdir(self._state)

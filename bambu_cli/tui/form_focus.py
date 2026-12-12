@@ -63,17 +63,20 @@ def focus_initial_control(screen: Screen[Any], selector: str) -> None:
 
     Running ``focus()`` after refresh ensures terminal screen readers announce
     the focused control reliably and avoids losing focus to an outer scroll
-    container during mount. Guards against unmounted screens.
+    container during mount. Guards against unmounted or inactive screens and
+    disabled controls.
     """
     if not screen.is_attached:
         return
 
     def _apply() -> None:
-        if not screen.is_mounted:
+        if not screen.is_mounted or screen.app.screen is not screen:
             return
         try:
             widget = screen.query_one(_selector(selector))
         except NoMatches:
+            return
+        if widget.disabled:
             return
         widget.focus()
 
