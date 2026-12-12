@@ -178,7 +178,7 @@ plate job 3dbenchy.stl --json --confirm --expect-plan <fingerprint>  # exits 5 i
 
 ## Quality
 
-3,306 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 95.21% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules also get nightly mutation testing.
+3,701 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 93.26% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules also get nightly mutation testing.
 
 ## How it compares
 

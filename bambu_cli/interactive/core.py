@@ -33,6 +33,7 @@ from bambu_cli.constants import (
 )
 from bambu_cli.errors import BambuError, abort
 from bambu_cli.interactive.presets import parse_args_or_abort, preset_to_job_args
+from bambu_cli.operation import OperationCancelled, OperationControl, call_with_control
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.slicer.estimate import format_estimate, read_3mf_estimate
@@ -679,7 +680,14 @@ def make_workdir(prefix: str = "bambu-go-") -> str:
     return tempfile.mkdtemp(prefix=prefix)
 
 
-def run_prepare_pipeline(steps: Any, state: WizardState, workdir: str, *, model_path: str | None = None) -> str:
+def run_prepare_pipeline(
+    steps: Any,
+    state: WizardState,
+    workdir: str,
+    *,
+    model_path: str | None = None,
+    control: OperationControl | None = None,
+) -> str:
     """Download (if needed), extract a zip member (if needed), then slice.
 
     Mutates ``state.printable_path`` / ``state.sliced`` and returns the path of
@@ -690,12 +698,22 @@ def run_prepare_pipeline(steps: Any, state: WizardState, workdir: str, *, model_
     ``workdir`` for this source; passing it slices that file again (a new pose,
     new settings) without downloading it a second time.
     """
+    if control is not None:
+        control.check_cancelled()
     if model_path is None:
-        model_path = fetch_model(steps, state, workdir)
-    return slice_fetched_model(steps, state, workdir, model_path)
+        model_path = fetch_model(steps, state, workdir, control=control)
+    if control is not None:
+        control.check_cancelled()
+    return slice_fetched_model(steps, state, workdir, model_path, control=control)
 
 
-def fetch_model(steps: Any, state: WizardState, workdir: str) -> str:
+def fetch_model(
+    steps: Any,
+    state: WizardState,
+    workdir: str,
+    *,
+    control: OperationControl | None = None,
+) -> str:
     """Download ``state.source`` (or take the local path) and unpack a zip: the model to slice."""
     from bambu_cli.download import _extract_zip_model, _is_http_url
     from bambu_cli.download.naming import _file_extension
@@ -703,19 +721,29 @@ def fetch_model(steps: Any, state: WizardState, workdir: str) -> str:
     assert state.source is not None  # set by the source step  # noqa: S101
     source = state.source
 
+    if control is not None:
+        control.check_cancelled()
+
     if _is_http_url(source):
-        model_path = steps.get_download()(
+        if control is not None:
+            control.report("Downloading", None, source)
+        model_path = call_with_control(
+            steps.get_download(),
             argparse.Namespace(
                 url=source,
                 output=workdir,
                 name=None,
                 max_download_mb=DEFAULT_MAX_DOWNLOAD_MB,
                 json=False,
-                progress=True,
-            )
+                progress=(control is None),
+            ),
+            control=control,
         )
     else:
         model_path = _expand_path(source)
+
+    if control is not None:
+        control.check_cancelled()
 
     if not model_path or not isinstance(model_path, str):
         abort(
@@ -732,6 +760,9 @@ def fetch_model(steps: Any, state: WizardState, workdir: str) -> str:
     # "printer-ready" branch and later be sliced by cmd_job at PLA defaults,
     # silently discarding the chosen material (see plan §11 Q3).
     if _file_extension(model_path) in ARCHIVE_DOWNLOAD_EXTENSIONS:
+        if control is not None:
+            control.check_cancelled()
+            control.report("Extracting", None, os.path.basename(model_path))
         try:
             extracted_path, _filename, _entry, _size = _extract_zip_model(
                 model_path,
@@ -749,10 +780,19 @@ def fetch_model(steps: Any, state: WizardState, workdir: str) -> str:
                 failed_step="extract",
             )
         model_path = extracted_path
+        if control is not None:
+            control.check_cancelled()
     return model_path
 
 
-def slice_fetched_model(steps: Any, state: WizardState, workdir: str, model_path: str) -> str:
+def slice_fetched_model(
+    steps: Any,
+    state: WizardState,
+    workdir: str,
+    model_path: str,
+    *,
+    control: OperationControl | None = None,
+) -> str:
     """Slice a fetched model with the state's presets, overrides and pose (or pass a printable through)."""
     from bambu_cli.download.naming import _file_extension
     from bambu_cli.job.predict import _path_would_slice, _slice_args_for_job
@@ -760,6 +800,8 @@ def slice_fetched_model(steps: Any, state: WizardState, workdir: str, model_path
     from bambu_cli.slicer.output import SliceResult
 
     assert state.source is not None  # set by the source step  # noqa: S101
+    if control is not None:
+        control.check_cancelled()
     ext = _file_extension(model_path)
     preset_ns = preset_to_job_args(state.material, state.quality, state.supports, state.source)
     state.orientation_summary = None
@@ -773,6 +815,9 @@ def slice_fetched_model(steps: Any, state: WizardState, workdir: str, model_path
         problem = slicer_preflight_problem(current_settings())
         if problem:
             abort(problem, exit_code=EXIT_CONFIG_ERROR, failed_step="config")
+        if control is not None:
+            control.check_cancelled()
+            control.report("Slicing", None, os.path.basename(model_path))
         try:
             slice_ns = _slice_args_for_job(model_path, preset_ns, workdir)
             slice_ns.orient_preview = state.orient_preview
@@ -781,7 +826,9 @@ def slice_fetched_model(steps: Any, state: WizardState, workdir: str, model_path
                 slice_ns.face = orientation.face
                 slice_ns.rotate = list(orientation.rotations) or None
             slice_ns = apply_overrides(slice_ns, state.overrides)
-            slice_result = steps.get_slice()(slice_ns)
+            slice_result = call_with_control(steps.get_slice(), slice_ns, control=control)
+        except OperationCancelled:
+            raise
         except BambuError as exc:
             if not exc.next_command:
                 exc.next_command = ["slice", model_path, "-v"]
@@ -853,13 +900,20 @@ def preview_rows(state: WizardState, model_path: str) -> list[tuple[str, str]]:
     the G-code heats), so the person confirming sees it before anything moves.
     """
     from bambu_cli.config import MODEL_MAPPING
-    from bambu_cli.context import current_settings
+    from bambu_cli.context import current_printer_name, current_settings
     from bambu_cli.download.naming import _file_extension
     from bambu_cli.fsutil import _portable_basename
 
     settings = current_settings()
     model_info = MODEL_MAPPING.get(settings.printer_model, {})
     full_name = model_info.get("full_name", settings.printer_model or "printer")
+    profile_name = display_safe(current_printer_name() or "").strip()
+    printer_ip = display_safe(settings.printer_ip or "").strip()
+    ip_part = f" at {printer_ip}" if printer_ip and printer_ip != "0.0.0.0" else ""
+    if profile_name:
+        printer_line = f"{profile_name} ({full_name}{ip_part}, {settings.nozzle_size}mm nozzle)"
+    else:
+        printer_line = f"{full_name}{ip_part}, {settings.nozzle_size}mm nozzle"
     quality_layer = QUALITY_LAYER_HEIGHTS.get(state.quality, "")
 
     name = display_safe(_portable_basename(model_path))
@@ -885,7 +939,7 @@ def preview_rows(state: WizardState, model_path: str) -> list[tuple[str, str]]:
 
     rows = [
         ("Model", name),
-        ("Printer", f"{full_name}, {settings.nozzle_size}mm nozzle"),
+        ("Printer", printer_line),
         ("Material", material_line),
         ("Feed", _feed_line(state)),
         ("Temperatures", _temperatures_line(state.printable_path or model_path)),

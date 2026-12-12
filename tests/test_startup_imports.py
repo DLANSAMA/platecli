@@ -75,6 +75,24 @@ def test_version_skips_heavy_startup_imports():
     )
 
 
+def test_sim_status_human_skips_contract_models():
+    with tempfile.TemporaryDirectory() as td:
+        _, modules, _ = _run_cli_and_collect_modules(["--sim", "status"], td)
+
+    _assert_not_loaded(
+        modules,
+        [
+            "bambu_cli.contracts",
+            "paho",
+            "ftplib",
+            "bambu_cli.setup_cmd",
+            "bambu_cli.slicer",
+            "bambu_cli.mesh",
+            "bambu_cli.job",
+        ],
+    )
+
+
 def test_sim_status_json_skips_unused_imports():
     with tempfile.TemporaryDirectory() as td:
         _, modules, cli_stdout = _run_cli_and_collect_modules(["--sim", "status", "--json"], td)
@@ -82,6 +100,7 @@ def test_sim_status_json_skips_unused_imports():
     payload = json.loads(cli_stdout)
     assert payload["status"] == "ok"
     assert payload["command"] == "status"
+    assert "bambu_cli.contracts.status" in modules
     _assert_not_loaded(
         modules,
         [
@@ -93,6 +112,13 @@ def test_sim_status_json_skips_unused_imports():
             "bambu_cli.mesh",
             "bambu_cli.job",
             "bambu_cli.commands.files",
+            "bambu_cli.contracts.ams",
+            "bambu_cli.contracts.device",
+            "bambu_cli.contracts.envelopes",
+            "bambu_cli.contracts.files",
+            "bambu_cli.contracts.job",
+            "bambu_cli.contracts.setup",
+            "bambu_cli.contracts.slicer",
         ],
     )
 
