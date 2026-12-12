@@ -248,21 +248,50 @@ class Mesh:
     def rotated(self, m: Matrix) -> Mesh:
         """A copy with every vertex rotated by ``m`` about the origin."""
         r0, r1, r2 = m
+        r00, r01, r02 = r0
+        r10, r11, r12 = r1
+        r20, r21, r22 = r2
         xs, ys, zs = self.xs, self.ys, self.zs
+        facets = self._facets
+        if facets is not None and m != IDENTITY:
+            nx, ny, nz = facets.nx, facets.ny, facets.nz
+            facets = Facets(
+                array("d", [r00 * x + r01 * y + r02 * z for x, y, z in zip(nx, ny, nz, strict=True)]),
+                array("d", [r10 * x + r11 * y + r12 * z for x, y, z in zip(nx, ny, nz, strict=True)]),
+                array("d", [r20 * x + r21 * y + r22 * z for x, y, z in zip(nx, ny, nz, strict=True)]),
+                facets.area,
+                facets.total_area,
+                apply(m, facets.centroid),
+                facets.closed,
+            )
         return Mesh(
-            array("d", [r0[0] * x + r0[1] * y + r0[2] * z for x, y, z in zip(xs, ys, zs, strict=True)]),
-            array("d", [r1[0] * x + r1[1] * y + r1[2] * z for x, y, z in zip(xs, ys, zs, strict=True)]),
-            array("d", [r2[0] * x + r2[1] * y + r2[2] * z for x, y, z in zip(xs, ys, zs, strict=True)]),
+            array("d", [r00 * x + r01 * y + r02 * z for x, y, z in zip(xs, ys, zs, strict=True)]),
+            array("d", [r10 * x + r11 * y + r12 * z for x, y, z in zip(xs, ys, zs, strict=True)]),
+            array("d", [r20 * x + r21 * y + r22 * z for x, y, z in zip(xs, ys, zs, strict=True)]),
             self.tris,
+            _facets=facets,
         )
 
     def translated(self, t: Vec3) -> Mesh:
         tx, ty, tz = t
+        facets = self._facets
+        if facets is not None:
+            cx, cy, cz = facets.centroid
+            facets = Facets(
+                facets.nx,
+                facets.ny,
+                facets.nz,
+                facets.area,
+                facets.total_area,
+                (cx + tx, cy + ty, cz + tz),
+                facets.closed,
+            )
         return Mesh(
             array("d", [x + tx for x in self.xs]),
             array("d", [y + ty for y in self.ys]),
             array("d", [z + tz for z in self.zs]),
             self.tris,
+            _facets=facets,
         )
 
     def facets(self) -> Facets:

@@ -10,6 +10,7 @@ from bambu_cli.mesh.geometry import MAX_TRIANGLES, Mesh, MeshError
 
 _STL_RECORD = struct.Struct("<12fH")
 _STL_VERTS = struct.Struct("<12x9f2x")  # skip the stored normal and attribute
+_STL_WRITE_CHUNK_TRIS = 4096
 # A text model this large is not a printable part; refuse before reading it.
 MAX_MODEL_FILE_BYTES = 1024 * 1024 * 1024
 
@@ -79,14 +80,50 @@ def load_stl(path: str) -> Mesh:
 
 
 def _binary_stl_mesh(data: bytes, count: int) -> Mesh:
-    pool = _VertexPool()
-    add = pool.add
-    tris = array("l")
-    for rec in _STL_VERTS.iter_unpack(data[: 50 * count]):
-        tris.append(add(rec[0], rec[1], rec[2]))
-        tris.append(add(rec[3], rec[4], rec[5]))
-        tris.append(add(rec[6], rec[7], rec[8]))
-    return pool.mesh(tris)
+    index: dict[tuple[float, float, float], int] = {}
+    index_get = index.get
+    xs: list[float] = []
+    ys: list[float] = []
+    zs: list[float] = []
+    xs_append = xs.append
+    ys_append = ys.append
+    zs_append = zs.append
+    tris: list[int] = []
+    tris_append = tris.append
+    next_idx = 0
+    with memoryview(data)[: 50 * count] as view:
+        for x0, y0, z0, x1, y1, z1, x2, y2, z2 in _STL_VERTS.iter_unpack(view):
+            k0 = (x0, y0, z0)
+            i0 = index_get(k0)
+            if i0 is None:
+                i0 = next_idx
+                next_idx += 1
+                index[k0] = i0
+                xs_append(x0)
+                ys_append(y0)
+                zs_append(z0)
+            k1 = (x1, y1, z1)
+            i1 = index_get(k1)
+            if i1 is None:
+                i1 = next_idx
+                next_idx += 1
+                index[k1] = i1
+                xs_append(x1)
+                ys_append(y1)
+                zs_append(z1)
+            k2 = (x2, y2, z2)
+            i2 = index_get(k2)
+            if i2 is None:
+                i2 = next_idx
+                next_idx += 1
+                index[k2] = i2
+                xs_append(x2)
+                ys_append(y2)
+                zs_append(z2)
+            tris_append(i0)
+            tris_append(i1)
+            tris_append(i2)
+    return Mesh(array("d", xs), array("d", ys), array("d", zs), array("l", tris))
 
 
 def _ascii_stl_mesh(path: str, name: str) -> Mesh:
@@ -122,40 +159,75 @@ def load_obj(path: str) -> Mesh:
     """Wavefront OBJ: ``v`` vertices and ``f`` faces (polygons are fanned)."""
     name = os.path.basename(path)
     _check_size(path)
-    xs = array("d")
-    ys = array("d")
-    zs = array("d")
-    tris = array("l")
+    max_triangles = MAX_TRIANGLES
+    xs: list[float] = []
+    ys: list[float] = []
+    zs: list[float] = []
+    tris: list[int] = []
+    xs_append = xs.append
+    ys_append = ys.append
+    zs_append = zs.append
+    tris_append = tris.append
+    vert_count = 0
+    tri_count = 0
     with open(path, encoding="utf-8", errors="replace") as fh:
         for lineno, line in enumerate(fh, 1):
-            if line.startswith("v "):
+            prefix = line[:2]
+            if prefix == "v ":
                 parts = line.split()
                 try:
-                    xs.append(float(parts[1]))
-                    ys.append(float(parts[2]))
-                    zs.append(float(parts[3]))
+                    x = float(parts[1])
+                    y = float(parts[2])
+                    z = float(parts[3])
                 except (IndexError, ValueError) as exc:
                     raise MeshError(f"{name}:{lineno}: malformed vertex.") from exc
-            elif line.startswith("f "):
-                refs = []
-                count = len(xs)
-                for token in line.split()[1:]:
-                    head = token.split("/", 1)[0]
+                xs_append(x)
+                ys_append(y)
+                zs_append(z)
+                vert_count += 1
+            elif prefix == "f ":
+                parts = line.split()
+                if len(parts) == 4 and "/" not in line:
+                    try:
+                        r0 = int(parts[1])
+                        r1 = int(parts[2])
+                        r2 = int(parts[3])
+                    except ValueError:
+                        pass
+                    else:
+                        if 0 < r0 <= vert_count and 0 < r1 <= vert_count and 0 < r2 <= vert_count:
+                            tris_append(r0 - 1)
+                            tris_append(r1 - 1)
+                            tris_append(r2 - 1)
+                            tri_count += 1
+                            if tri_count > max_triangles:
+                                raise _too_many(name)
+                            continue
+                refs: list[int] = []
+                for token in parts[1:]:
+                    slash = token.find("/")
+                    head = token if slash < 0 else token[:slash]
                     try:
                         ref = int(head)
                     except ValueError as exc:
                         raise MeshError(f"{name}:{lineno}: malformed face.") from exc
-                    idx = ref - 1 if ref > 0 else count + ref
-                    if ref == 0 or not 0 <= idx < count:
+                    idx = ref - 1 if ref > 0 else vert_count + ref
+                    if ref == 0 or not 0 <= idx < vert_count:
                         raise MeshError(f"{name}:{lineno}: face refers to vertex {ref}, which does not exist.")
                     refs.append(idx)
-                for k in range(1, len(refs) - 1):
-                    tris.extend((refs[0], refs[k], refs[k + 1]))
-                if len(tris) // 3 > MAX_TRIANGLES:
-                    raise _too_many(name)
+                n_refs = len(refs)
+                if n_refs >= 3:
+                    first = refs[0]
+                    for k in range(1, n_refs - 1):
+                        tris_append(first)
+                        tris_append(refs[k])
+                        tris_append(refs[k + 1])
+                    tri_count += n_refs - 2
+                    if tri_count > max_triangles:
+                        raise _too_many(name)
     if not tris:
         raise MeshError(f"{name} has no faces.")
-    return Mesh(xs, ys, zs, tris)
+    return Mesh(array("d", xs), array("d", ys), array("d", zs), array("l", tris))
 
 
 def write_stl(path: str, mesh: Mesh, header: bytes = b"platecli oriented mesh") -> None:
@@ -163,10 +235,40 @@ def write_stl(path: str, mesh: Mesh, header: bytes = b"platecli oriented mesh") 
     facets = mesh.facets()
     xs, ys, zs, tris = mesh.xs, mesh.ys, mesh.zs, mesh.tris
     nx, ny, nz = facets.nx, facets.ny, facets.nz
-    pack = _STL_RECORD.pack
-    with open(path, "wb") as fh:
+    count = mesh.triangle_count
+    pack_into = _STL_RECORD.pack_into
+    chunk_tris = min(count, _STL_WRITE_CHUNK_TRIS)
+    buf = bytearray(50 * chunk_tris)
+    with memoryview(buf) as view, open(path, "wb") as fh:
         fh.write(header[:80].ljust(80, b"\0"))
-        fh.write(struct.pack("<I", mesh.triangle_count))
-        for t in range(mesh.triangle_count):
-            i, j, k = tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]
-            fh.write(pack(nx[t], ny[t], nz[t], xs[i], ys[i], zs[i], xs[j], ys[j], zs[j], xs[k], ys[k], zs[k], 0))
+        fh.write(struct.pack("<I", count))
+        t = 0
+        while t < count:
+            end = min(t + chunk_tris, count)
+            offset = 0
+            tri_idx = 3 * t
+            for idx in range(t, end):
+                i = tris[tri_idx]
+                j = tris[tri_idx + 1]
+                k = tris[tri_idx + 2]
+                pack_into(
+                    buf,
+                    offset,
+                    nx[idx],
+                    ny[idx],
+                    nz[idx],
+                    xs[i],
+                    ys[i],
+                    zs[i],
+                    xs[j],
+                    ys[j],
+                    zs[j],
+                    xs[k],
+                    ys[k],
+                    zs[k],
+                    0,
+                )
+                offset += 50
+                tri_idx += 3
+            fh.write(view[:offset])
+            t = end
