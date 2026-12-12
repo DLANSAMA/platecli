@@ -8,10 +8,11 @@ and the preview rows come from ``interactive.core.preview_rows`` — so the TUI
 and ``plate go`` cannot drift apart (in particular the pre-sliced caveat, which
 must never imply the chosen material was applied to a file we did not slice).
 
-Both blocking calls (AMS status read, prepare pipeline) run in Textual *thread*
-workers and post their result back through ``App.call_from_thread``; neither can
-raise into the UI (``PipelineService.prepare`` returns failures as values), so a
-download or slicer failure renders inline instead of crashing the app.
+Blocking calls (slicer preflight check, AMS status read, prepare pipeline) run in
+Textual *thread* workers and post their result back through
+``App.call_from_thread``; none can raise into the UI (``PipelineService.prepare``
+returns failures as values), so a download or slicer failure renders inline
+instead of crashing the app.
 
 A prepare slices the model in the default pose (auto: its best face) and the
 results column draws that pose, with a line saying when auto turned the model
@@ -290,11 +291,18 @@ class PrepareScreen(Screen):
         self.query_one("#prepare-output").border_title = _RESULTS_TITLE
         from bambu_cli.context import current_settings
 
-        if slicer_preflight_problem(current_settings()):
-            notice = self.query_one("#slicer-notice", Static)
-            notice.update(_SLICER_MISSING_NOTICE)
-            notice.set_class(True, "shown")
+        settings = current_settings()
         focus_initial_control(self, "#source-input")
+        # Slicer preflight probes the filesystem and can unpack OrcaSlicer's
+        # packed .opc profile cache on first run; keep it off the UI thread so
+        # the screen mounts and accepts input immediately.
+        self.run_worker(
+            partial(self._slicer_preflight_worker, settings),
+            thread=True,
+            exclusive=True,
+            group="slicer-preflight",
+            exit_on_error=False,
+        )
         # The AMS read blocks on MQTT; do it off the UI thread and apply the
         # pre-selection when (and only when) it comes back with a known material.
         self.run_worker(
@@ -401,6 +409,19 @@ class PrepareScreen(Screen):
         self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
         if had_focus:
             restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+
+    # --- slicer preflight ---------------------------------------------------
+
+    def _slicer_preflight_worker(self, settings: Any) -> None:
+        problem = slicer_preflight_problem(settings)
+        self.app.call_from_thread(self._apply_slicer_preflight, problem)
+
+    def _apply_slicer_preflight(self, problem: str | None) -> None:
+        if self._left_screen or not problem:
+            return
+        notice = self.query_one("#slicer-notice", Static)
+        notice.update(_SLICER_MISSING_NOTICE)
+        notice.set_class(True, "shown")
 
     # --- AMS detection ------------------------------------------------------
 

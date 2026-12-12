@@ -460,12 +460,16 @@ def build_parser():
     )
     ams_sub = p_ams.add_subparsers(dest="ams_action", required=True)
 
-    p_ams_status = ams_sub.add_parser("status", help="Show AMS trays: filament, colour, remaining, active")
+    p_ams_status = ams_sub.add_parser(
+        "status", parents=[get_global_parser()], help="Show AMS trays: filament, colour, remaining, active"
+    )
     p_ams_status.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
     )
 
-    p_ams_set = ams_sub.add_parser("set", help="Edit a slot's filament type, colour and nozzle temps")
+    p_ams_set = ams_sub.add_parser(
+        "set", parents=[get_global_parser()], help="Edit a slot's filament type, colour and nozzle temps"
+    )
     p_ams_set.add_argument(
         "--unit",
         type=int,
@@ -494,7 +498,9 @@ def build_parser():
         "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
     )
 
-    p_ams_change = ams_sub.add_parser("change", help="Switch to another AMS slot (feeds filament)")
+    p_ams_change = ams_sub.add_parser(
+        "change", parents=[get_global_parser()], help="Switch to another AMS slot (feeds filament)"
+    )
     p_ams_change.add_argument(
         "--unit",
         type=int,
@@ -515,6 +521,7 @@ def build_parser():
 
     p_ams_retry = ams_sub.add_parser(
         "retry-load",
+        parents=[get_global_parser()],
         help="After a runout pause: retry the load; the printer auto-matches a backup spool",
     )
     p_ams_retry.add_argument("--confirm", action="store_true", help="Confirm feeding filament")
