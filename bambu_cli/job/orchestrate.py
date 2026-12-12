@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
+from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import (
     ARCHIVE_DOWNLOAD_EXTENSIONS,
@@ -728,23 +729,23 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
     summary = state.summary
     if getattr(args, "upload_only", False):
         next_cmd = _format_plate_command(
-            _print_next_command(args, remote_name, plate=summary.get("plate"), include_json=False)
+            _print_next_command(args, remote_name, plate=summary.get("plate"), include_json=False, ctx=state.ctx)
         )
         logger.info(f"✅ Job uploaded {remote_name}; print not started because --upload-only was set. Run: {next_cmd}")
         if getattr(args, "json", False):
             summary["status"] = "uploaded"
-            summary["next_command"] = _print_next_command(args, remote_name, plate=summary.get("plate"))
+            summary["next_command"] = _print_next_command(args, remote_name, plate=summary.get("plate"), ctx=state.ctx)
             _emit_job_ok(summary)
         return state.printable_path
 
     if not getattr(args, "confirm", False):
         next_cmd = _format_plate_command(
-            _print_next_command(args, remote_name, plate=summary.get("plate"), include_json=False)
+            _print_next_command(args, remote_name, plate=summary.get("plate"), include_json=False, ctx=state.ctx)
         )
         logger.warning(f"⚠️  Job uploaded {remote_name}, but print was not started. To print it now, run: {next_cmd}")
         if getattr(args, "json", False):
             summary["status"] = "uploaded_not_printed"
-            summary["next_command"] = _print_next_command(args, remote_name, plate=summary.get("plate"))
+            summary["next_command"] = _print_next_command(args, remote_name, plate=summary.get("plate"), ctx=state.ctx)
             _emit_job_ok(summary)
         return state.printable_path
 
@@ -763,6 +764,7 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
                 skip_bed_leveling=getattr(args, "skip_bed_leveling", False),
                 skip_flow_cali=getattr(args, "skip_flow_cali", False),
                 plate=summary.get("plate") or getattr(args, "plate", None),
+                printer=_namespace_get(args, "printer"),
                 json=False,
             )
         )
@@ -772,7 +774,7 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
             # The print command went out unacknowledged: it may be printing,
             # so "printed: false" would invite a retry and a second print.
             summary["printed"] = None
-        summary["next_command"] = ["status", "--json"]
+        summary["next_command"] = build_next_command(["status", "--json"], args=args, ctx=state.ctx)
         summary["recovery_hint"] = (
             "Upload succeeded but print start was not confirmed. Check printer status before retrying."
         )
