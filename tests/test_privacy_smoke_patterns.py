@@ -120,6 +120,16 @@ class NoreplyEmailPatternTests(unittest.TestCase):
         self.assertTrue(account.search(f"contact {self.NOREPLY} today"))
 
 
+class GenericLocalNameTests(unittest.TestCase):
+    def setUp(self):
+        self.module = _load_smoke()
+
+    def test_windows_ci_runneradmin_is_generic(self):
+        patterns = _patterns_for(self.module, email="", username="runneradmin")
+        self.assertNotIn("local account name", patterns)
+        self.assertNotIn("absolute local home path", patterns)
+
+
 if __name__ == "__main__":  # pragma: no cover
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
