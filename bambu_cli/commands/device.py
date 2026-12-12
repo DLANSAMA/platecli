@@ -10,13 +10,10 @@ from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.utils import emit_json, get_sequence_id
 
 
-def cmd_light(args, ctx=None):
-    """Control chamber light."""
-
-    ctx = ctx or RuntimeContext.for_request(args)
-    action = args.action  # on or off
-    val = "on" if action == "on" else "off"
-    payload = json.dumps(
+def build_chamber_light_payload(mode: str) -> str:
+    """Build the MQTT JSON payload to turn the chamber light on or off."""
+    val = "on" if mode == "on" else "off"
+    return json.dumps(
         {
             "system": {
                 "sequence_id": get_sequence_id(),
@@ -28,6 +25,29 @@ def cmd_light(args, ctx=None):
             }
         }
     )
+
+
+def build_pause_payload() -> str:
+    """Build the MQTT JSON payload to pause the current print."""
+    return json.dumps({"print": {"sequence_id": get_sequence_id(), "command": "pause"}})
+
+
+def build_resume_payload() -> str:
+    """Build the MQTT JSON payload to resume a paused print."""
+    return json.dumps({"print": {"sequence_id": get_sequence_id(), "command": "resume"}})
+
+
+def build_stop_payload() -> str:
+    """Build the MQTT JSON payload to stop the current print."""
+    return json.dumps({"print": {"sequence_id": get_sequence_id(), "command": "stop"}})
+
+
+def cmd_light(args, ctx=None):
+    """Control chamber light."""
+
+    ctx = ctx or RuntimeContext.for_request(args)
+    action = args.action  # on or off
+    payload = build_chamber_light_payload(action)
     printer = ctx.printer()
     try:
         sent = printer.send_command(payload)
@@ -69,7 +89,7 @@ def cmd_pause(args, ctx=None):
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
-    payload = json.dumps({"print": {"sequence_id": get_sequence_id(), "command": "pause"}})
+    payload = build_pause_payload()
     printer = ctx.printer()
     try:
         sent = printer.send_command(payload)
@@ -111,7 +131,7 @@ def cmd_resume(args, ctx=None):
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
-    payload = json.dumps({"print": {"sequence_id": get_sequence_id(), "command": "resume"}})
+    payload = build_resume_payload()
     printer = ctx.printer()
     try:
         sent = printer.send_command(payload)
@@ -153,7 +173,7 @@ def cmd_stop(args, ctx=None):
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
-    payload = json.dumps({"print": {"sequence_id": get_sequence_id(), "command": "stop"}})
+    payload = build_stop_payload()
     printer = ctx.printer()
     try:
         sent = printer.send_command(payload)

@@ -38,6 +38,9 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
             ("ctrl+p", "Switch printer"),
             ("ctrl+n", "New print"),
             ("ctrl+m", "Watch the running job"),
+            ("alt+p", "Pause/resume (monitor too)"),
+            ("alt+x", "Stop print (monitor too)"),
+            ("alt+l", "Light on/off (monitor too)"),
         ],
     ),
     (
@@ -71,8 +74,8 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
 ]
 
 _FOOTNOTE = (
-    "Printing only ever starts from the confirm dialog. Declining keeps the "
-    "sliced file and tells you where. Leaving the monitor never stops a print."
+    "Printing, pause, resume, and stop always require a confirm dialog. "
+    "Declining keeps the sliced file. Leaving the monitor never stops a print."
 )
 
 

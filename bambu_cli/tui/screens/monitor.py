@@ -33,13 +33,19 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
+from bambu_cli.tui.screens.control_confirm import ControlConfirmModal
 from bambu_cli.tui.services import (
     HEATERS,
+    ControlResult,
     MonitorWatchState,
     StatusSnapshot,
     TempHistory,
     WatchPhase,
+    _short_error,
+    can_stop_job,
+    job_name,
     job_view,
+    pause_or_resume_action,
     temp_view,
     wifi_text,
 )
@@ -53,6 +59,9 @@ class MonitorScreen(Screen):
 
     BINDINGS = [
         ("ctrl+r", "refresh", "Refresh"),
+        ("alt+p", "pause_resume", "Pause/Resume"),
+        ("alt+x", "stop_print", "Stop"),
+        ("alt+l", "toggle_light", "Light"),
         ("escape", "detach", "Back (keeps printing)"),
         ("f1", "app.help", "Help"),
         Binding("ctrl+q", "app.quit", "Quit", priority=True),
@@ -71,6 +80,7 @@ class MonitorScreen(Screen):
         self._deps = deps
         self._title = title or "Watching the current job live."
         self._service = deps.get_monitor_service()
+        self._control_service = deps.get_control_service()
         self._interval = float(deps.get_poll_interval())
         self._watch = MonitorWatchState(
             expect_start=expect_start,
@@ -80,6 +90,8 @@ class MonitorScreen(Screen):
         self._stop: threading.Event | None = None
         self._wake_requested = False
         self._left_screen = False
+        self._light_busy = False
+        self._latest_snapshot: StatusSnapshot | None = None
         self._history = TempHistory()
         self.clock = datetime.now
         self.polls = 0
@@ -190,6 +202,7 @@ class MonitorScreen(Screen):
         self.polls += 1
         if self._left_screen:
             return
+        self._latest_snapshot = snapshot
         now = self.clock()
         self._history.add(snapshot)
         view = job_view(snapshot, now)
@@ -221,7 +234,7 @@ class MonitorScreen(Screen):
         else:
             self.finished = False
             if snapshot.ok:
-                hint.update("Esc goes back — the print keeps going; nothing here can stop it")
+                hint.update("Esc detaches without stopping the print · alt+p pause/resume · alt+x stop · alt+l light")
             else:
                 hint.update("Status unavailable — still watching · Esc goes back")
 
@@ -230,6 +243,67 @@ class MonitorScreen(Screen):
     def action_refresh(self) -> None:
         """Poll immediately, or restart polling after the monitor has stopped."""
         self.refresh_status()
+
+    def action_pause_resume(self) -> None:
+        action, reason = pause_or_resume_action(self._latest_snapshot)
+        if action is None:
+            self.notify(reason or "No active or paused print.", severity="warning")
+            return
+        label = job_name(self._latest_snapshot) if self._latest_snapshot is not None else ""
+        self.app.push_screen(
+            ControlConfirmModal(self._args, self._control_service, action, job_label=label),
+            callback=self._on_control_result,
+        )
+
+    def action_stop_print(self) -> None:
+        allowed, reason = can_stop_job(self._latest_snapshot)
+        if not allowed:
+            self.notify(reason or "No active or paused print to stop.", severity="warning")
+            return
+        label = job_name(self._latest_snapshot) if self._latest_snapshot is not None else ""
+        self.app.push_screen(
+            ControlConfirmModal(self._args, self._control_service, "stop", job_label=label),
+            callback=self._on_control_result,
+        )
+
+    def action_toggle_light(self) -> None:
+        if self._light_busy:
+            return
+        self._light_busy = True
+        snapshot = self._latest_snapshot
+        self.run_worker(
+            partial(self._light_worker, snapshot),
+            thread=True,
+            exclusive=True,
+            group="device-light",
+            exit_on_error=False,
+        )
+
+    def _light_worker(self, snapshot: StatusSnapshot | None) -> None:
+        try:
+            result = self._control_service.toggle_chamber_light(self._args, snapshot)
+        except Exception as exc:  # noqa: BLE001 -- never crash the UI
+            result = ControlResult(ok=False, action="light", message=_short_error(exc))
+        self.app.call_from_thread(self._on_light_done, result)
+
+    def _on_light_done(self, result: ControlResult) -> None:
+        self._light_busy = False
+        if self._left_screen or not self.is_mounted:
+            return
+        if result.ok:
+            self.notify(result.message)
+            self.refresh_status()
+        else:
+            self.notify(result.message, severity="warning")
+
+    def _on_control_result(self, result: ControlResult | None) -> None:
+        if result is None or self._left_screen or not self.is_mounted:
+            return
+        if result.ok:
+            self.notify(result.message)
+            self.refresh_status()
+        else:
+            self.notify(result.message, severity="warning")
 
     def action_detach(self) -> None:
         """Leave the monitor. Detaching never cancels the print or the job."""
