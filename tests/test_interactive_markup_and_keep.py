@@ -52,7 +52,7 @@ def test_job_failure_keeps_sliced_file(tmp_path):
     sliced = _sliced_3mf(tmp_path, "keep.gcode.3mf")
     job = Recorder(raises=BambuError("printer offline"))
     steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job)
-    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "print"])
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     old = os.getcwd()

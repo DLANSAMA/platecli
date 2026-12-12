@@ -288,6 +288,39 @@ def test_render_sheet_tipping_pose_label_path():
     assert shown == len(plan.faces)
 
 
+def test_render_sheet_reuses_matching_pick_tile_and_renders_rotated_pick_separately(monkeypatch):
+    import bambu_cli.mesh.sheet as sheet_mod
+
+    m = thin_plate()
+    calls: list[tuple[object, str]] = []
+    orig_render = sheet_mod.render
+
+    def counted_render(mesh, pose=IDENTITY, width=320, height=240, *, view="iso", **kwargs):
+        calls.append((pose, view))
+        return orig_render(mesh, pose, width, height, view=view, **kwargs)
+
+    monkeypatch.setattr(sheet_mod, "render", counted_render)
+
+    # PICK matches FACE 1 (mode="auto"): iso picture is rendered once and reused.
+    auto_req = OrientRequest(mode="auto")
+    auto_plan = plan_orientation(m, auto_req)
+    sheet, shown = render_sheet(m, auto_plan, auto_req, "plate.stl")
+    assert shown == len(auto_plan.faces)
+    assert len(calls) == len(auto_plan.faces) + 1
+    assert calls.count((auto_plan.pose.rotation, "iso")) == 1
+    assert calls.count((auto_plan.pose.rotation, "front")) == 1
+    assert _count(sheet, MODEL) > 0
+
+    # Extra rotation changes PICK away from every ranked face: both tiles render.
+    calls.clear()
+    rot_req = OrientRequest(face=1, rotations=(("z", 30.0),))
+    rot_plan = plan_orientation(m, rot_req)
+    render_sheet(m, rot_plan, rot_req, "plate.stl")
+    assert len(calls) == len(rot_plan.faces) + 2
+    assert calls.count((rot_plan.pose.rotation, "iso")) == 1
+    assert calls.count((rot_plan.faces[0].rotation, "iso")) == 1
+
+
 # ---------------------------------------------------------------- __init__
 
 
@@ -465,6 +498,52 @@ def test_analyzer_placement_matches_standalone_for_cached_and_uncached(monkeypat
     monkeypatch.undo()
     extra = rotation_about("y", 37.0)
     assert analyzer.placement(extra) == pytest.approx(placement(m, extra))
+
+
+def test_orient_streaming_extrema_avoids_full_projection_lists_and_matches_reference(monkeypatch):
+    # Tilt the mesh so both candidate scoring and pose materialization exercise
+    # general non-axis rotation rows.
+    m = flared_on_stem().rotated(rotation_about("x", 27.0)).rotated(rotation_about("y", 19.0))
+    m.facets()
+
+    orig_projection = Mesh.projection
+    monkeypatch.setattr(
+        Mesh,
+        "_project_readonly",
+        lambda self, d: pytest.fail("orientation should stream extrema instead of allocating projection lists"),
+    )
+    monkeypatch.setattr(
+        Mesh,
+        "projection",
+        lambda self, d: pytest.fail("orientation should not call Mesh.projection"),
+    )
+
+    analyzer = Analyzer(m)
+    plan = plan_orientation(m, OrientRequest(mode="auto"), analyzer)
+    extra = orient.matmul(rotation_about("z", 33.0), rotation_about("x", 21.0))
+    extra_pose = analyzer.pose(extra)
+    extra_place = placement(m, extra)
+
+    monkeypatch.undo()
+    # Cross-check every materialized pose's height, size, and placement against
+    # full-list projections.
+    lo, hi = m.bounds()
+    cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
+    for pose in [*plan.faces, plan.pose, extra_pose]:
+        px = orig_projection(m, pose.rotation[0])
+        py = orig_projection(m, pose.rotation[1])
+        pz = orig_projection(m, pose.rotation[2])
+        assert pose.height == pytest.approx(max(pz) - min(pz), abs=1e-12)
+        assert pose.size == pytest.approx((max(px) - min(px), max(py) - min(py), max(pz) - min(pz)), abs=1e-12)
+        expected_place = (cx - (min(px) + max(px)) / 2.0, cy - (min(py) + max(py)) / 2.0, -min(pz))
+        assert analyzer.placement(pose.rotation) == pytest.approx(expected_place, abs=1e-12)
+    px = orig_projection(m, extra[0])
+    py = orig_projection(m, extra[1])
+    pz = orig_projection(m, extra[2])
+    assert extra_place == pytest.approx(
+        (cx - (min(px) + max(px)) / 2.0, cy - (min(py) + max(py)) / 2.0, -min(pz)),
+        abs=1e-12,
+    )
 
 
 def test_render_without_grid_draws_a_plain_bed():

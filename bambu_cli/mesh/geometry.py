@@ -148,6 +148,15 @@ class Facets:
     total_area: float
     centroid: Vec3  # centre of mass for a closed mesh, area centroid otherwise
     closed: bool  # encloses a volume (so back faces can be skipped when drawing)
+    _normal_tuples: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def normal_tuples(self) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]:
+        """Cached Python tuples of per-triangle unit normals to avoid repeated array boxing."""
+        if self._normal_tuples is None:
+            self._normal_tuples = (tuple(self.nx), tuple(self.ny), tuple(self.nz))
+        return self._normal_tuples
 
 
 @dataclass
@@ -162,10 +171,32 @@ class Mesh:
     _facets: Facets | None = field(default=None, repr=False, compare=False)
     _bounds: tuple[Vec3, Vec3] | None = field(default=None, repr=False, compare=False)
     _bounds_len: int = field(default=-1, repr=False, compare=False)
+    _vertices: list[Vec3] | None = field(default=None, repr=False, compare=False)
+    _vertices_len: tuple[int, int, int] = field(default=(-1, -1, -1), repr=False, compare=False)
+    _render_xyz: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _render_xyz_len: int = field(default=-1, repr=False, compare=False)
+    _render_tris: tuple[int, ...] | None = field(default=None, repr=False, compare=False)
+    _render_tris_len: int = field(default=-1, repr=False, compare=False)
 
     @classmethod
     def empty(cls) -> Mesh:
         return cls(array("d"), array("d"), array("d"), array("l"))
+
+    def render_buffers(
+        self,
+    ) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...], tuple[int, ...]]:
+        """Cached Python tuples of vertex coordinates and triangle indices for rendering."""
+        n_verts = len(self.xs)
+        if self._render_xyz is None or self._render_xyz_len != n_verts:
+            self._render_xyz = (tuple(self.xs), tuple(self.ys), tuple(self.zs))
+            self._render_xyz_len = n_verts
+        n_tris = len(self.tris)
+        if self._render_tris is None or self._render_tris_len != n_tris:
+            self._render_tris = tuple(self.tris)
+            self._render_tris_len = n_tris
+        return self._render_xyz[0], self._render_xyz[1], self._render_xyz[2], self._render_tris
 
     @property
     def vertex_count(self) -> int:
@@ -191,6 +222,53 @@ class Mesh:
         lo, hi = self.bounds()
         return (hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
 
+    def _vertex_tuples(self) -> list[Vec3]:
+        """Cached boxed ``(x, y, z)`` tuples, invalidated when vertex array lengths change."""
+        key = (len(self.xs), len(self.ys), len(self.zs))
+        if self._vertices is None or self._vertices_len != key:
+            self._vertices = list(zip(self.xs.tolist(), self.ys.tolist(), self.zs.tolist(), strict=True))
+            self._vertices_len = key
+        return self._vertices
+
+    def _project_extents(self, d: Vec3) -> tuple[float, float]:
+        """Return ``(min, max)`` of ``v . d`` in one streaming pass without a list allocation."""
+        verts = self._vertex_tuples()
+        if not verts:
+            raise MeshError("The model has no vertices.")
+        a, b, c = d
+        x0, y0, z0 = verts[0]
+        lo = hi = a * x0 + b * y0 + c * z0
+        for x, y, z in verts:
+            v = a * x + b * y + c * z
+            if v < lo:
+                lo = v
+            elif v > hi:
+                hi = v
+        return lo, hi
+
+    def _project_extents_pair(self, d0: Vec3, d1: Vec3) -> tuple[float, float, float, float]:
+        """Return ``(min0, max0, min1, max1)`` along ``d0`` and ``d1`` in one streaming pass."""
+        verts = self._vertex_tuples()
+        if not verts:
+            raise MeshError("The model has no vertices.")
+        a0, b0, c0 = d0
+        a1, b1, c1 = d1
+        x0, y0, z0 = verts[0]
+        lo0 = hi0 = a0 * x0 + b0 * y0 + c0 * z0
+        lo1 = hi1 = a1 * x0 + b1 * y0 + c1 * z0
+        for x, y, z in verts:
+            v0 = a0 * x + b0 * y + c0 * z
+            if v0 < lo0:
+                lo0 = v0
+            elif v0 > hi0:
+                hi0 = v0
+            v1 = a1 * x + b1 * y + c1 * z
+            if v1 < lo1:
+                lo1 = v1
+            elif v1 > hi1:
+                hi1 = v1
+        return lo0, hi0, lo1, hi1
+
     def _project_readonly(self, d: Vec3) -> Sequence[float]:
         """Read-only vertex coordinates along ``d``, avoiding copies on unit axes."""
         a, b, c = d
@@ -209,7 +287,7 @@ class Mesh:
                 return self.zs
             if c == -1.0:
                 return [-z for z in self.zs]
-        return [a * x + b * y + c * z for x, y, z in zip(self.xs, self.ys, self.zs, strict=True)]
+        return [a * x + b * y + c * z for x, y, z in self._vertex_tuples()]
 
     def projection(self, d: Vec3) -> list[float]:
         """``v . d`` for every vertex (the coordinate along ``d``)."""
@@ -219,88 +297,147 @@ class Mesh:
     def rotated(self, m: Matrix) -> Mesh:
         """A copy with every vertex rotated by ``m`` about the origin."""
         r0, r1, r2 = m
+        r00, r01, r02 = r0
+        r10, r11, r12 = r1
+        r20, r21, r22 = r2
         xs, ys, zs = self.xs, self.ys, self.zs
+        facets = self._facets
+        if facets is not None and m != IDENTITY:
+            nx, ny, nz = facets.nx, facets.ny, facets.nz
+            facets = Facets(
+                array("d", [r00 * x + r01 * y + r02 * z for x, y, z in zip(nx, ny, nz, strict=True)]),
+                array("d", [r10 * x + r11 * y + r12 * z for x, y, z in zip(nx, ny, nz, strict=True)]),
+                array("d", [r20 * x + r21 * y + r22 * z for x, y, z in zip(nx, ny, nz, strict=True)]),
+                facets.area,
+                facets.total_area,
+                apply(m, facets.centroid),
+                facets.closed,
+            )
         return Mesh(
-            array("d", [r0[0] * x + r0[1] * y + r0[2] * z for x, y, z in zip(xs, ys, zs, strict=True)]),
-            array("d", [r1[0] * x + r1[1] * y + r1[2] * z for x, y, z in zip(xs, ys, zs, strict=True)]),
-            array("d", [r2[0] * x + r2[1] * y + r2[2] * z for x, y, z in zip(xs, ys, zs, strict=True)]),
+            array("d", [r00 * x + r01 * y + r02 * z for x, y, z in zip(xs, ys, zs, strict=True)]),
+            array("d", [r10 * x + r11 * y + r12 * z for x, y, z in zip(xs, ys, zs, strict=True)]),
+            array("d", [r20 * x + r21 * y + r22 * z for x, y, z in zip(xs, ys, zs, strict=True)]),
             self.tris,
+            _facets=facets,
         )
 
     def translated(self, t: Vec3) -> Mesh:
         tx, ty, tz = t
+        facets = self._facets
+        if facets is not None:
+            cx, cy, cz = facets.centroid
+            facets = Facets(
+                facets.nx,
+                facets.ny,
+                facets.nz,
+                facets.area,
+                facets.total_area,
+                (cx + tx, cy + ty, cz + tz),
+                facets.closed,
+            )
         return Mesh(
             array("d", [x + tx for x in self.xs]),
             array("d", [y + ty for y in self.ys]),
             array("d", [z + tz for z in self.zs]),
             self.tris,
+            _facets=facets,
         )
 
     def facets(self) -> Facets:
         """Normals, areas and centroid, computed once and cached."""
         if self._facets is not None:
             return self._facets
-        xs, ys, zs, tris = self.xs, self.ys, self.zs, self.tris
-        nx = array("d")
-        ny = array("d")
-        nz = array("d")
-        area = array("d")
+        if not self.tris:
+            raise MeshError("The model has no surface (every triangle is degenerate).")
+        xs = self.xs.tolist()
+        ys = self.ys.tolist()
+        zs = self.zs.tolist()
+        tris = self.tris.tolist()
+        n_tris = len(tris) // 3
+        nx_list = [0.0] * n_tris
+        ny_list = [0.0] * n_tris
+        nz_list = [0.0] * n_tris
+        area_list = [0.0] * n_tris
+        sqrt = math.sqrt
         total = 0.0
         vol6 = 0.0
-        cvx = cvy = cvz = 0.0  # volume-weighted centroid accumulators
-        cax = cay = caz = 0.0  # area-weighted centroid accumulators
-        if not tris:
-            raise MeshError("The model has no surface (every triangle is degenerate).")
+        cvx = cvy = cvz = 0.0  # volume-weighted centroid accumulators (scaled by 4)
+        cax = cay = caz = 0.0  # area-weighted centroid accumulators (scaled by 3)
         ox, oy, oz = xs[tris[0]], ys[tris[0]], zs[tris[0]]
-        for t in range(0, len(tris), 3):
-            i, j, k = tris[t], tris[t + 1], tris[t + 2]
-            ax, ay, az = xs[i], ys[i], zs[i]
-            ux, uy, uz = xs[j] - ax, ys[j] - ay, zs[j] - az
-            vx, vy, vz = xs[k] - ax, ys[k] - ay, zs[k] - az
+        t3 = 0
+        for idx in range(n_tris):
+            i = tris[t3]
+            j = tris[t3 + 1]
+            k = tris[t3 + 2]
+            t3 += 3
+            ax = xs[i]
+            ay = ys[i]
+            az = zs[i]
+            bx = xs[j]
+            by = ys[j]
+            bz = zs[j]
+            dx = xs[k]
+            dy = ys[k]
+            dz = zs[k]
+            ux = bx - ax
+            uy = by - ay
+            uz = bz - az
+            vx = dx - ax
+            vy = dy - ay
+            vz = dz - az
             cx = uy * vz - uz * vy
             cy = uz * vx - ux * vz
             cz = ux * vy - uy * vx
-            length = math.sqrt(cx * cx + cy * cy + cz * cz)
+            length = sqrt(cx * cx + cy * cy + cz * cz)
             if length > 0.0:
-                nx.append(cx / length)
-                ny.append(cy / length)
-                nz.append(cz / length)
-            else:
-                nx.append(0.0)
-                ny.append(0.0)
-                nz.append(0.0)
-            a = 0.5 * length
-            area.append(a)
-            total += a
-            mx = (ax + xs[j] + xs[k]) / 3.0
-            my = (ay + ys[j] + ys[k]) / 3.0
-            mz = (az + zs[j] + zs[k]) / 3.0
-            cax += a * mx
-            cay += a * my
-            caz += a * mz
-            # Signed volume of the tetrahedron (ref_origin, a, b, c), times 6.
-            # Shifting to a vertex on the mesh keeps open planar meshes at zero
-            # volume regardless of translation and avoids far-origin cancellation.
-            v6 = (ax - ox) * cx + (ay - oy) * cy + (az - oz) * cz
-            vol6 += v6
-            # Tetra centroid relative to ref_origin is 0.75 * (tri_centroid - ref_origin).
-            cvx += v6 * 0.75 * (mx - ox)
-            cvy += v6 * 0.75 * (my - oy)
-            cvz += v6 * 0.75 * (mz - oz)
+                inv_len = 1.0 / length
+                nx_list[idx] = cx * inv_len
+                ny_list[idx] = cy * inv_len
+                nz_list[idx] = cz * inv_len
+                a = 0.5 * length
+                area_list[idx] = a
+                total += a
+                cax += a * (ax + bx + dx)
+                cay += a * (ay + by + dy)
+                caz += a * (az + bz + dz)
+                # Signed volume of the tetrahedron (ref_origin, a, b, c), times 6.
+                # Shifting to a vertex on the mesh keeps open planar meshes at zero
+                # volume regardless of translation and avoids far-origin cancellation.
+                rx = ax - ox
+                ry = ay - oy
+                rz = az - oz
+                v6 = rx * cx + ry * cy + rz * cz
+                vol6 += v6
+                # Tetra centroid relative to ref_origin is 0.75 * (tri_centroid - ref_origin)
+                # = 0.25 * (3 * (a - ref_origin) + u + v); factor 0.25 is hoisted outside the loop.
+                cvx += v6 * (3.0 * rx + ux + vx)
+                cvy += v6 * (3.0 * ry + uy + vy)
+                cvz += v6 * (3.0 * rz + uz + vz)
         if total <= 0.0:
             raise MeshError("The model has no surface (every triangle is degenerate).")
         # A closed, consistently wound mesh has a real volume; an open or
         # inconsistent one does not, and its surface centroid is the best guess.
         closed = abs(vol6) > 1e-9 * max(total, 1.0) ** 1.5
-        centroid = (
-            (ox + cvx / vol6, oy + cvy / vol6, oz + cvz / vol6) if closed else (cax / total, cay / total, caz / total)
-        )
+        if closed:
+            inv_vol24 = 0.25 / vol6
+            centroid = (ox + cvx * inv_vol24, oy + cvy * inv_vol24, oz + cvz * inv_vol24)
+        else:
+            inv_total3 = 1.0 / (3.0 * total)
+            centroid = (cax * inv_total3, cay * inv_total3, caz * inv_total3)
         if closed and vol6 < 0.0:
             # Closed mesh wound inside out (normals point inward): flip them
             # so every "down-facing" test sees outward normals. Never flip an
             # open mesh whose tiny residual signed volume happens to be negative.
-            for arr in (nx, ny, nz):
-                for idx in range(len(arr)):
-                    arr[idx] = -arr[idx]
-        self._facets = Facets(nx, ny, nz, area, total, centroid, closed)
+            nx_list = [-v for v in nx_list]
+            ny_list = [-v for v in ny_list]
+            nz_list = [-v for v in nz_list]
+        self._facets = Facets(
+            array("d", nx_list),
+            array("d", ny_list),
+            array("d", nz_list),
+            array("d", area_list),
+            total,
+            centroid,
+            closed,
+        )
         return self._facets

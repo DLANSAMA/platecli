@@ -582,3 +582,68 @@ def test_inline_comment_and_bom_valid_and_unreadable_edge_cases(tmp_path):
     semicolon_comment.write_bytes(b"; M104 S999\nG28 ; M140 S999\nM104 S220 ; Set nozzle B9999\n")
     assert file_heater_problem(semicolon_comment) is None
     assert peak_heater_targets(semicolon_comment) == {"nozzle": 220.0}
+
+
+# --- parenthesized inline comment bypass regression tests ---------------------
+
+
+_PAREN_BYPASS_LINES = [
+    pytest.param(b"M104 (g) S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="nozzle_paren_g"),
+    pytest.param(b"M140 (m) S200\n", {"bed": 200.0}, "above the 150 °C limit", id="bed_paren_m"),
+    pytest.param(b"M141 (g) S100\n", {}, "above the 65 °C limit", id="chamber_paren_g"),
+    pytest.param(b"M104 (M106) S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="nozzle_paren_m106"),
+    pytest.param(b"M104(g)S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="nozzle_adjacent_paren"),
+    pytest.param(b"M104 G S400\n", {"nozzle": 400.0}, "above the 350 °C limit", id="nozzle_bare_g"),
+    pytest.param(b"M104 (g S400\n", None, "Unbalanced parentheses", id="unclosed_paren"),
+    pytest.param(b"M104 ) S400\n", None, "Unbalanced parentheses", id="stray_close_paren"),
+    pytest.param(b"M104 ((g)) S400\n", None, "Nested parentheses", id="nested_paren"),
+]
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(("raw_line", "expected_peaks", "expected_error"), _PAREN_BYPASS_LINES)
+def test_paren_comment_bypass_rejected_in_gcode_3mf_and_job_dry_run(
+    tmp_path, capsys, raw_line, expected_peaks, expected_error
+):
+    import json
+
+    from bambu_cli.cli import build_parser
+    from bambu_cli.context import RuntimeContext
+    from bambu_cli.gcode_limits import peak_heater_targets
+    from bambu_cli.job import JobSteps, _run_job
+
+    gcode_path = tmp_path / "bypass.gcode"
+    gcode_path.write_bytes(raw_line)
+    problem = file_heater_problem(gcode_path)
+    assert problem is not None and expected_error in problem
+    assert peak_heater_targets(gcode_path) == expected_peaks
+
+    three_mf = _three_mf(tmp_path / "bypass.gcode.3mf", {"Metadata/plate_1.gcode": raw_line})
+    problem_3mf = file_heater_problem(three_mf)
+    assert problem_3mf is not None and expected_error in problem_3mf
+    assert peak_heater_targets(three_mf) == expected_peaks
+
+    for target in (gcode_path, three_mf):
+        args = build_parser().parse_args(["job", str(target), "--dry-run", "--json"])
+        with pytest.raises(BambuError):
+            _run_job(RuntimeContext(), args, JobSteps())
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["failed_step"] == "validate"
+        assert expected_error in payload["error"]
+
+
+@pytest.mark.security
+def test_peak_heater_targets_and_preview_with_inline_paren_comments(tmp_path):
+    from bambu_cli.gcode_limits import peak_heater_targets
+    from bambu_cli.interactive.core import _temperatures_line
+
+    bypass = tmp_path / "bypass.gcode"
+    bypass.write_bytes(b"M104 (g) S400\nM140 (m) S200\n")
+    assert peak_heater_targets(bypass) == {"nozzle": 400.0, "bed": 200.0}
+
+    valid = tmp_path / "valid.gcode"
+    valid.write_bytes(b"(init) M104 S220\nM104 (set nozzle) S220\nM140 (set bed) S60\n")
+    assert file_heater_problem(valid) is None
+    assert peak_heater_targets(valid) == {"nozzle": 220.0, "bed": 60.0}
+    assert _temperatures_line(str(valid)) == "nozzle up to 220 °C  ·  bed up to 60 °C"
+

@@ -63,3 +63,59 @@ def test_no_private_work_dir_survives_a_failed_slice(slice_into):
     with pytest.raises(BambuError):
         slice_into("fail")
     assert sorted(p.name for p in slice_into.model_dir.iterdir()) == ["model.stl"]
+
+
+def _backdate(path):
+    import os
+
+    st = os.stat(path)
+    os.utime(path, ns=(st.st_atime_ns - 10_000_000_000, st.st_mtime_ns - 10_000_000_000))
+
+
+def test_reslice_validates_3mf_once_on_success_and_benign_gl(slice_into, monkeypatch):
+    import bambu_cli.slicer.output as slicer_output
+
+    # Initial slice creates the prior output file.
+    out = slice_into("success")
+    real_validate = slicer_output._is_valid_sliced_3mf
+
+    for scenario in ("success", "benign_gl"):
+        _backdate(out)
+        calls = 0
+
+        def counting_validate(path):
+            nonlocal calls
+            calls += 1
+            return real_validate(path)
+
+        monkeypatch.setattr(slicer_output, "_is_valid_sliced_3mf", counting_validate)
+        result = slice_into(scenario)
+        assert result == out
+        assert calls == 1, f"expected 1 validation call on {scenario} re-slice, got {calls}"
+
+
+def test_reslice_rejected_candidate_preserves_prior_output_and_skips_stale_revalidation(slice_into, monkeypatch):
+    from pathlib import Path
+
+    import bambu_cli.slicer.output as slicer_output
+    from bambu_cli.errors import BambuError
+
+    out = slice_into("success")
+    prior_bytes = Path(out).read_bytes()
+    _backdate(out)
+
+    real_validate = slicer_output._is_valid_sliced_3mf
+    calls = 0
+
+    def counting_validate(path):
+        nonlocal calls
+        calls += 1
+        return real_validate(path)
+
+    monkeypatch.setattr(slicer_output, "_is_valid_sliced_3mf", counting_validate)
+    with pytest.raises(BambuError):
+        slice_into("fail_real_gl")
+
+    assert Path(out).read_bytes() == prior_bytes
+    assert calls == 1
+

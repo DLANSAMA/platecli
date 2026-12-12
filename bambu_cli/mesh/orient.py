@@ -218,8 +218,22 @@ def _projection_extents(mesh: Mesh, d: Vec3) -> tuple[float, float]:
     extents = _axis_extents(mesh, d)
     if extents is not None:
         return extents
-    p = mesh._project_readonly(d)
-    return min(p), max(p)
+    return mesh._project_extents(d)
+
+
+def _xy_extents(mesh: Mesh, rx: Vec3, ry: Vec3) -> tuple[float, float, float, float]:
+    """Return ``(xmin, xmax, ymin, ymax)`` along ``rx`` and ``ry`` in at most one pass."""
+    x_extents = _axis_extents(mesh, rx)
+    y_extents = _axis_extents(mesh, ry)
+    if x_extents is not None and y_extents is not None:
+        return x_extents[0], x_extents[1], y_extents[0], y_extents[1]
+    if x_extents is not None:
+        ymin, ymax = mesh._project_extents(ry)
+        return x_extents[0], x_extents[1], ymin, ymax
+    if y_extents is not None:
+        xmin, xmax = mesh._project_extents(rx)
+        return xmin, xmax, y_extents[0], y_extents[1]
+    return mesh._project_extents_pair(rx, ry)
 
 
 @dataclass(frozen=True)
@@ -260,13 +274,13 @@ class Analyzer:
             return cached
         mesh, facets = self.mesh, self.facets
         up = rotation[2]
-        z = mesh._project_readonly(up)
         z_extents = _axis_extents(mesh, up)
         if z_extents is not None:
             zmin, zmax = z_extents
+            verts: list[Vec3] | None = None
         else:
-            zmin = min(z)
-            zmax = max(z)
+            zmin, zmax = mesh._project_extents(up)
+            verts = mesh._vertex_tuples()
         height = zmax - zmin
         ux, uy, uz = up
 
@@ -286,6 +300,19 @@ class Analyzer:
         down_skip = down_thresh + _CONE_MARGIN
         down_limit = -DOWN_COS
         sqrt = math.sqrt
+        axis_coords = mesh.zs
+        axis_pos = True
+        neg_limit = -limit
+        if verts is None:
+            if uy == 0.0 and uz == 0.0:
+                axis_coords = mesh.xs
+                axis_pos = ux > 0.0
+            elif ux == 0.0 and uz == 0.0:
+                axis_coords = mesh.ys
+                axis_pos = uy > 0.0
+            else:
+                axis_coords = mesh.zs
+                axis_pos = uz > 0.0
         for cx, cy, cz, cos_r, sin_r, cell_area, fine_bins in self._coarse_cells:
             d = ux * cx + uy * cy + uz * cz
             if d * cos_r - sin_r >= overhang_skip:
@@ -309,41 +336,95 @@ class Analyzer:
                     overhang_total += area
                 if facing >= down_thresh:
                     continue
-                for t in members:
-                    t3 = 3 * t
-                    i = tris[t3]
-                    if z[i] > limit:
-                        continue
-                    j = tris[t3 + 1]
-                    if z[j] > limit:
-                        continue
-                    k = tris[t3 + 2]
-                    if z[k] > limit:
-                        continue
-                    nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
-                    if nzp < down_limit:
-                        a = areas[t]
-                        contact += a * -nzp
-                        contact_raw += a
-                        contact_vertices.add(i)
-                        contact_vertices.add(j)
-                        contact_vertices.add(k)
+                if verts is None:
+                    if axis_pos:
+                        for t in members:
+                            t3 = 3 * t
+                            i = tris[t3]
+                            if axis_coords[i] > limit:
+                                continue
+                            j = tris[t3 + 1]
+                            if axis_coords[j] > limit:
+                                continue
+                            k = tris[t3 + 2]
+                            if axis_coords[k] > limit:
+                                continue
+                            nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
+                            if nzp < down_limit:
+                                a = areas[t]
+                                contact += a * -nzp
+                                contact_raw += a
+                                contact_vertices.add(i)
+                                contact_vertices.add(j)
+                                contact_vertices.add(k)
+                    else:
+                        for t in members:
+                            t3 = 3 * t
+                            i = tris[t3]
+                            if axis_coords[i] < neg_limit:
+                                continue
+                            j = tris[t3 + 1]
+                            if axis_coords[j] < neg_limit:
+                                continue
+                            k = tris[t3 + 2]
+                            if axis_coords[k] < neg_limit:
+                                continue
+                            nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
+                            if nzp < down_limit:
+                                a = areas[t]
+                                contact += a * -nzp
+                                contact_raw += a
+                                contact_vertices.add(i)
+                                contact_vertices.add(j)
+                                contact_vertices.add(k)
+                else:
+                    for t in members:
+                        t3 = 3 * t
+                        i = tris[t3]
+                        vx, vy, vz = verts[i]
+                        if ux * vx + uy * vy + uz * vz > limit:
+                            continue
+                        j = tris[t3 + 1]
+                        vx, vy, vz = verts[j]
+                        if ux * vx + uy * vy + uz * vz > limit:
+                            continue
+                        k = tris[t3 + 2]
+                        vx, vy, vz = verts[k]
+                        if ux * vx + uy * vy + uz * vz > limit:
+                            continue
+                        nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
+                        if nzp < down_limit:
+                            a = areas[t]
+                            contact += a * -nzp
+                            contact_raw += a
+                            contact_vertices.add(i)
+                            contact_vertices.add(j)
+                            contact_vertices.add(k)
         overhang = max(0.0, overhang_total - contact_raw)
 
         stable = False
         if contact >= MIN_CONTACT_MM2:
             r00, r01, r02 = rotation[0]
             r10, r11, r12 = rotation[1]
-            xs, ys, zs = mesh.xs, mesh.ys, mesh.zs
-            hull = _hull(
-                [
+            if verts is not None:
+                pts = [
+                    (
+                        r00 * vx + r01 * vy + r02 * vz,
+                        r10 * vx + r11 * vy + r12 * vz,
+                    )
+                    for i in contact_vertices
+                    for vx, vy, vz in (verts[i],)
+                ]
+            else:
+                xs, ys, zs = mesh.xs, mesh.ys, mesh.zs
+                pts = [
                     (
                         r00 * xs[i] + r01 * ys[i] + r02 * zs[i],
                         r10 * xs[i] + r11 * ys[i] + r12 * zs[i],
                     )
                     for i in contact_vertices
                 ]
-            )
+            hull = _hull(pts)
             com = apply(rotation, facets.centroid)
             stable = _inside(hull, (com[0], com[1]), margin=1e-6 * self.diag * self.diag)
 
@@ -370,8 +451,7 @@ class Analyzer:
             xmin, ymin, zmin = lo
             xmax, ymax = hi[0], hi[1]
         else:
-            xmin, xmax = _projection_extents(self.mesh, rotation[0])
-            ymin, ymax = _projection_extents(self.mesh, rotation[1])
+            xmin, xmax, ymin, ymax = _xy_extents(self.mesh, rotation[0], rotation[1])
             zmin = scored.zmin
         size = (xmax - xmin, ymax - ymin, scored.height)
         pose = Pose(
@@ -547,8 +627,7 @@ def placement(mesh: Mesh, rotation: Matrix) -> Vec3:
     """Translation that puts the rotated model on the bed (z-min 0) where it was in X/Y."""
     lo, hi = mesh.bounds()
     cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
-    xmin, xmax = _projection_extents(mesh, rotation[0])
-    ymin, ymax = _projection_extents(mesh, rotation[1])
+    xmin, xmax, ymin, ymax = _xy_extents(mesh, rotation[0], rotation[1])
     zmin, _ = _projection_extents(mesh, rotation[2])
     return (
         cx - (xmin + xmax) / 2.0,
