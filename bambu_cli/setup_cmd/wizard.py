@@ -11,7 +11,7 @@ from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.argutils import setup_args_provided as _setup_args_provided
 from bambu_cli.config import MODEL_MAPPING, _access_code_value_problem
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR, EXIT_NETWORK_ERROR
-from bambu_cli.errors import abort
+from bambu_cli.errors import ConfigError, abort
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -25,6 +25,7 @@ from bambu_cli.setup_cmd.common import (
     _prompt_access_code_file_path,
     _prompt_secret,
     _prompt_text,
+    _prompt_validated,
     _setup_file_error,
     _setup_json_error,
     _setup_path_details,
@@ -33,7 +34,11 @@ from bambu_cli.setup_cmd.common import (
     _write_setup_config,
 )
 from bambu_cli.textsafe import display_safe
+from bambu_cli.tlspin import normalize_fingerprint
 from bambu_cli.utils import emit_json
+
+_IP_PLACEHOLDERS = {"0.0.0.0", "192.168.0.XXX", "PRINTER_IP", "USER_PROVIDED_IP"}
+_SERIAL_PLACEHOLDERS = {"UNKNOWN", "YOUR_SERIAL", "YOUR_PRINTER_SERIAL", "USER_PROVIDED_SERIAL", "<REDACTED>"}
 
 
 def _service_info_address(info):
@@ -97,15 +102,28 @@ def _choose_discovered(args, discovered):
         if flagged:
             logger.warning(f"      ⚠️  {flagged[1]}")
     if several:
-        choice = _prompt_text("Choice: ", args)
-        try:
-            idx = int(choice)
-        except ValueError:
-            logger.error(f"Invalid input: '{display_safe(choice)}'. Enter a number.")
-            abort("", exit_code=EXIT_COMMAND_ERROR)
-        if idx < 0 or idx >= len(discovered):
-            logger.error(f"Invalid selection: {display_safe(choice)}. Must be 0-{len(discovered) - 1}.")
-            abort("", exit_code=EXIT_COMMAND_ERROR)
+
+        def _validate_choice(choice):
+            try:
+                idx = int(choice)
+            except ValueError:
+                raise ValueError(
+                    f"Invalid input: '{display_safe(choice)}'. Enter a number between 0 and {len(discovered) - 1}."
+                ) from None
+            if idx < 0 or idx >= len(discovered):
+                raise ValueError(f"Invalid selection: '{display_safe(choice)}'. Must be 0-{len(discovered) - 1}.")
+            return idx
+
+        idx = _prompt_validated(
+            "Choice: ",
+            _validate_choice,
+            args,
+            max_attempts=3,
+            exit_code=EXIT_COMMAND_ERROR,
+            exhausted_message="No valid printer selection entered after 3 attempts.",
+            prompt_fn=_prompt_text,
+            log=logger,
+        )
         selected = discovered[idx]
     else:
         selected = discovered[0]
@@ -143,23 +161,64 @@ def _parse_mdns_printer_identity(name):
     return serial, detected_model
 
 
-def _prompt_printer_model(args, detected_model):
+def _validate_printer_ip(raw):
+    """Validate a manually entered printer IP address immediately at prompt time."""
+    val = str(raw or "").strip()
+    if not val:
+        raise ValueError("IP address is required. Enter a valid IPv4 or IPv6 address (e.g. 192.168.1.50).")
+    if _looks_like_placeholder(val, _IP_PLACEHOLDERS):
+        raise ValueError(
+            f"'{display_safe(val)}' is a placeholder, not a printer IP address. "
+            "Enter your printer's real IP (e.g. 192.168.1.50)."
+        )
+    try:
+        addr = ipaddress.ip_address(val.split("%", 1)[0])
+    except ValueError:
+        raise ValueError(
+            f"Invalid IP address: '{display_safe(val)}'. Enter a valid IPv4 or IPv6 address (e.g. 192.168.1.50)."
+        ) from None
+    if addr.is_unspecified or addr.is_multicast:
+        raise ValueError(f"'{display_safe(val)}' cannot be a printer's IP address. Enter your printer's LAN IP.")
+    return val
+
+
+def _validate_printer_serial(raw):
+    """Validate a manually entered printer serial number immediately at prompt time."""
+    serial_val = str(raw or "").strip().upper()
+    if not serial_val:
+        raise ValueError("Serial number is required. Enter the serial from the printer sticker or info screen.")
+    if _looks_like_placeholder(serial_val, _SERIAL_PLACEHOLDERS):
+        raise ValueError(
+            f"'{display_safe(serial_val)}' is a placeholder, not a real serial number. "
+            "Enter the serial from the printer sticker or info screen."
+        )
+    if not re.match(r"^[A-Za-z0-9_-]+$", serial_val):
+        raise ValueError(
+            f"Invalid serial number: '{display_safe(serial_val)}'. Use only letters, digits, hyphens, and underscores."
+        )
+    return serial_val
+
+
+def _prompt_printer_model(args, detected_model, *, default_model=None):
     """Ask for the printer model until the answer is a supported one.
 
-    There is no silent default. A detected model is offered as the default
-    answer; with nothing detected the user has to type one.
+    There is no silent default. A detected or saved model is offered as the
+    default answer; with nothing known the user has to type one.
     """
     if detected_model:
         logger.info(f"Printer model detected: {detected_model}")
-    default_hint = f" [default: {detected_model}]" if detected_model else ""
-    for _attempt in range(3):
-        answer = _prompt_text(f"Printer model ({'/'.join(MODEL_MAPPING)}){default_hint}: ", args)
-        try:
-            return _normalize_model(answer, detected_model)
-        except ValueError as exc:
-            logger.error(str(exc))
-    logger.error("No supported printer model entered; setup was not saved.")
-    abort("", exit_code=EXIT_CONFIG_ERROR)
+    effective_default = detected_model or default_model
+    return _prompt_validated(
+        f"Printer model ({'/'.join(MODEL_MAPPING)}): ",
+        lambda answer: _normalize_model(answer, effective_default),
+        args,
+        default=effective_default,
+        max_attempts=3,
+        exit_code=EXIT_CONFIG_ERROR,
+        exhausted_message="No supported printer model entered; setup was not saved.",
+        prompt_fn=_prompt_text,
+        log=logger,
+    )
 
 
 _ORIG_CONFIG_PATH = _config_path
@@ -198,11 +257,54 @@ def _warn_if_slicer_missing(orca_slicer, profiles_dir):
     logger.warning("   Pre-sliced .gcode and .gcode.3mf files still print without OrcaSlicer.")
 
 
+def _resolve_existing_profile(existing, printer_name=None):
+    """Resolve the target ``(printer_name, profile_dict)`` from an existing config dict."""
+    from bambu_cli.config import is_multi_printer_config
+
+    existing_profile = {}
+    resolved_name = printer_name
+    if is_multi_printer_config(existing):
+        raw_printers = existing.get("printers")
+        printers: dict = raw_printers if isinstance(raw_printers, dict) else {}
+        if resolved_name is None:
+            default_name = existing.get("default_printer")
+            if isinstance(default_name, str) and default_name in printers:
+                resolved_name = default_name
+            elif len(printers) == 1:
+                resolved_name = next(iter(printers))
+        if resolved_name and isinstance(printers.get(resolved_name), dict):
+            existing_profile = printers[resolved_name]
+    elif resolved_name is None or resolved_name == "default":
+        existing_profile = existing
+    return resolved_name, existing_profile
+
+
+def _load_existing_access_code(profile):
+    """Return the existing valid access code for ``profile`` without logging it, or None."""
+    if not isinstance(profile, dict):
+        return None
+    configured_file = profile.get("access_code_file")
+    if isinstance(configured_file, str) and configured_file.strip():
+        expanded = _expand_path(configured_file)
+        try:
+            with open(expanded, encoding="utf-8-sig") as f:
+                candidate = f.read().strip()
+        except OSError:
+            candidate = ""
+        if candidate and not _access_code_value_problem(candidate):
+            return candidate
+    inline_code = profile.get("access_code")
+    if isinstance(inline_code, str):
+        candidate = inline_code.strip()
+        if candidate and not _access_code_value_problem(candidate):
+            return candidate
+    return None
+
+
 def _cmd_setup_noninteractive(args):
     from bambu_cli.config import (
         detect_orca_slicer,
         detect_profiles_dir,
-        is_multi_printer_config,
         resolve_requested_printer,
         validate_profile_name,
     )
@@ -246,20 +348,7 @@ def _cmd_setup_noninteractive(args):
     # only inherited for the same printer (serial unchanged); a pin or code from
     # another printer would fail closed or authenticate against the wrong one.
     existing = _existing_setup_config() if _setup_args_provided(args) else {}
-    existing_profile = {}
-    if is_multi_printer_config(existing):
-        raw_printers = existing.get("printers")
-        printers: dict = raw_printers if isinstance(raw_printers, dict) else {}
-        if printer_name is None:
-            default_name = existing.get("default_printer")
-            if isinstance(default_name, str) and default_name in printers:
-                printer_name = default_name
-            elif len(printers) == 1:
-                printer_name = next(iter(printers))
-        if printer_name and isinstance(printers.get(printer_name), dict):
-            existing_profile = printers[printer_name]
-    elif printer_name is None or printer_name == "default":
-        existing_profile = existing
+    printer_name, existing_profile = _resolve_existing_profile(existing, printer_name)
 
     same_printer = bool(existing_profile) and (
         not serial or str(serial).strip().upper() == str(existing_profile.get("serial", "")).strip().upper()
@@ -331,11 +420,9 @@ def _cmd_setup_noninteractive(args):
             abort("", exit_code=EXIT_CONFIG_ERROR)
 
     placeholder_errors = []
-    if _looks_like_placeholder(ip, {"0.0.0.0", "192.168.0.XXX", "PRINTER_IP", "USER_PROVIDED_IP"}):
+    if _looks_like_placeholder(ip, _IP_PLACEHOLDERS):
         placeholder_errors.append("--printer-ip")
-    if _looks_like_placeholder(
-        serial, {"UNKNOWN", "YOUR_SERIAL", "YOUR_PRINTER_SERIAL", "USER_PROVIDED_SERIAL", "<REDACTED>"}
-    ):
+    if _looks_like_placeholder(serial, _SERIAL_PLACEHOLDERS):
         placeholder_errors.append("--serial")
     if access_code and _looks_like_placeholder(
         access_code, {"ACCESS_CODE", "YOUR_ACCESS_CODE", "USER_PROVIDED_ACCESS_CODE"}
@@ -448,21 +535,29 @@ def _confirm_interactive_access_code_file_overwrite(args, expanded_access_code_f
         abort("", exit_code=EXIT_CONFIG_ERROR)
 
 
-def _prompt_interactive_access_code(args, max_attempts=3):
+def _prompt_interactive_access_code(args, max_attempts=3, *, existing_access_code=None):
     """Prompt for the access code, rejecting empty/placeholder input.
 
-    The interactive path previously fed _prompt_secret straight into the config
-    with no validation, so pressing Enter wrote an immediately-broken config
-    ("Config must contain a real access_code...") and, on a re-run, replaced a
-    working credential with the empty one (access_code is _WIZARD_OWNED). Mirror
-    the non-interactive validation (_access_code_value_problem) and re-prompt.
+    When ``existing_access_code`` is a valid saved credential (during re-run),
+    pressing Enter keeps it without printing or logging the secret value.
     """
-    for _ in range(max_attempts):
-        access_code = _prompt_secret("Enter Access Code (found on printer screen): ", args).strip()
+    has_existing = bool(existing_access_code and not _access_code_value_problem(existing_access_code))
+    prompt = (
+        "Enter Access Code (leave blank to keep existing): "
+        if has_existing
+        else "Enter Access Code (found on printer screen): "
+    )
+    for attempt in range(max_attempts):
+        access_code = _prompt_secret(prompt, args).strip()
+        if not access_code and has_existing:
+            return existing_access_code
         problem = _access_code_value_problem(access_code)
         if not problem:
             return access_code
         logger.error(problem)
+        remaining = max_attempts - attempt - 1
+        if remaining > 0:
+            logger.info(f"   Please try again ({remaining} {'attempt' if remaining == 1 else 'attempts'} remaining).")
     logger.error("No valid access code provided after multiple attempts.")
     abort("", exit_code=EXIT_CONFIG_ERROR)
 
@@ -484,6 +579,10 @@ def _cmd_setup_interactive(args):
         except ValueError as exc:
             logger.error(str(exc))
             abort("", exit_code=EXIT_CONFIG_ERROR)
+    explicit_printer_name = printer_name
+
+    existing = _existing_setup_config()
+    resolved_printer_name, existing_profile = _resolve_existing_profile(existing, printer_name)
 
     discovered = []
     use_manual = bool(_namespace_get(args, "manual", False))
@@ -579,14 +678,40 @@ def _cmd_setup_interactive(args):
             use_manual = selected is None
 
     if selected is None:
-        ip = _prompt_text("Enter Printer IP Address (e.g. 192.168.1.50): ", args)
-        if not ip:
-            logger.error("IP Address is required.")
-            abort("", exit_code=EXIT_CONFIG_ERROR)
-        serial = _prompt_text("Enter Printer Serial Number (sticker or info screen): ", args).upper()
-        if not serial:
-            logger.error("Serial Number is required.")
-            abort("", exit_code=EXIT_CONFIG_ERROR)
+        default_ip = None
+        if isinstance(existing_profile.get("printer_ip"), str):
+            try:
+                default_ip = _validate_printer_ip(existing_profile["printer_ip"])
+            except ValueError:
+                default_ip = None
+        ip = _prompt_validated(
+            "Enter Printer IP Address (e.g. 192.168.1.50): ",
+            _validate_printer_ip,
+            args,
+            default=default_ip,
+            max_attempts=3,
+            exit_code=EXIT_CONFIG_ERROR,
+            exhausted_message="No valid printer IP address entered; setup was not saved.",
+            prompt_fn=_prompt_text,
+            log=logger,
+        )
+        default_serial = None
+        if isinstance(existing_profile.get("serial"), str):
+            try:
+                default_serial = _validate_printer_serial(existing_profile["serial"])
+            except ValueError:
+                default_serial = None
+        serial = _prompt_validated(
+            "Enter Printer Serial Number (sticker or info screen): ",
+            _validate_printer_serial,
+            args,
+            default=default_serial,
+            max_attempts=3,
+            exit_code=EXIT_CONFIG_ERROR,
+            exhausted_message="No valid printer serial number entered; setup was not saved.",
+            prompt_fn=_prompt_text,
+            log=logger,
+        )
         detected_model = None
         logger.info("\nConfiguring manual printer...")
     else:
@@ -601,23 +726,73 @@ def _cmd_setup_interactive(args):
             f"({selected['ip']}) belongs to your actual printer to protect your access code!"
         )
         logger.info(f"\nConfiguring {display_safe(selected['name'])}...")
-    access_code = _prompt_interactive_access_code(args)
+
+    same_printer = bool(existing_profile) and (
+        str(serial).strip().upper() == str(existing_profile.get("serial", "")).strip().upper()
+    )
+    inherited = existing_profile if same_printer else {}
+
+    existing_access_code = _load_existing_access_code(inherited) if same_printer else None
+    access_code = _prompt_interactive_access_code(args, existing_access_code=existing_access_code)
 
     # Guided prompt for model & nozzle
-    model_input = _prompt_printer_model(args, detected_model)
-    nozzle_input = _normalize_nozzle(_prompt_text("Enter nozzle size (0.2, 0.4, 0.6, 0.8) [default: 0.4]: ", args))
-    if printer_name is None and _existing_setup_config():
-        entered_name = _prompt_text("Printer profile name (leave blank to update the default printer): ", args).strip()
-        if entered_name:
-            try:
-                printer_name = validate_profile_name(entered_name)
-            except ValueError as exc:
-                logger.error(str(exc))
-                abort("", exit_code=EXIT_CONFIG_ERROR)
-    access_code_file = _prompt_access_code_file_path(args, printer_name=printer_name)
+    existing_model = inherited.get("model") if isinstance(inherited.get("model"), str) else None
+    model_input = _prompt_printer_model(args, detected_model, default_model=existing_model)
+    raw_existing_nozzle = str(inherited.get("nozzle")).strip() if inherited.get("nozzle") is not None else ""
+    default_nozzle = raw_existing_nozzle if raw_existing_nozzle in ("0.2", "0.4", "0.6", "0.8") else "0.4"
+    nozzle_input = _prompt_validated(
+        "Enter nozzle size (0.2, 0.4, 0.6, 0.8): ",
+        lambda answer: _normalize_nozzle(answer, default=default_nozzle, strict=True),
+        args,
+        default=default_nozzle,
+        max_attempts=3,
+        exit_code=EXIT_CONFIG_ERROR,
+        exhausted_message="No valid nozzle size entered; setup was not saved.",
+        prompt_fn=_prompt_text,
+        log=logger,
+    )
+    if explicit_printer_name is None and existing:
+
+        def _validate_optional_profile_name(raw):
+            cleaned = str(raw or "").strip()
+            if not cleaned:
+                return None
+            return validate_profile_name(cleaned)
+
+        printer_name = _prompt_validated(
+            "Printer profile name (leave blank to update the default printer): ",
+            _validate_optional_profile_name,
+            args,
+            max_attempts=3,
+            exit_code=EXIT_CONFIG_ERROR,
+            exhausted_message="No valid printer profile name entered; setup was not saved.",
+            prompt_fn=_prompt_text,
+            log=logger,
+        )
+
+    updating_same_profile = same_printer and (printer_name is None or printer_name == resolved_printer_name)
+    existing_access_code_file = (
+        inherited.get("access_code_file")
+        if (updating_same_profile and isinstance(inherited.get("access_code_file"), str))
+        else None
+    )
+    effective_file_profile = printer_name or (resolved_printer_name if updating_same_profile else None)
+    access_code_file = _prompt_access_code_file_path(
+        args,
+        printer_name=effective_file_profile,
+        default_path=existing_access_code_file,
+        prompt_fn=_prompt_text,
+        log=logger,
+    )
     _validate_setup_access_code_file(args, access_code_file)
     if access_code_file:
         _confirm_interactive_access_code_file_overwrite(args, _expand_path(access_code_file), access_code)
+
+    prev_fingerprint = inherited.get("cert_fingerprint") if isinstance(inherited.get("cert_fingerprint"), str) else None
+    try:
+        prev_fp_norm = normalize_fingerprint(prev_fingerprint) if prev_fingerprint else None
+    except ConfigError:
+        prev_fp_norm = None
 
     try:
         from bambu_cli.protocols.mqtt import probe_cert_fingerprint
@@ -626,15 +801,34 @@ def _cmd_setup_interactive(args):
         # Assumes the printer serves the same certificate on ports 8883 (MQTT),
         # 990 (FTPS), and 6000 (camera) — true for Bambu firmware to date.
         cert_fingerprint = probe_cert_fingerprint(ip, 8883, timeout=5)
-        logger.info(f"   Fingerprint: {cert_fingerprint}")
-        logger.info("   Trust-on-first-use: a hostile LAN can poison this pin. Confirm the fingerprint on the printer.")
     except Exception as e:
         logger.warning(f"⚠️  Could not fetch TLS certificate: {e}")
         logger.warning("   Connections may fail if the fingerprint is required.")
-        cert_fingerprint = None
+        cert_fingerprint = prev_fingerprint
+    else:
+        new_fp_norm = normalize_fingerprint(cert_fingerprint) if cert_fingerprint else None
+        if prev_fp_norm and new_fp_norm and new_fp_norm != prev_fp_norm:
+            logger.warning("⚠️  The printer's TLS certificate fingerprint has changed since your previous setup.")
+            logger.warning(f"   Previous fingerprint: {prev_fingerprint}")
+            logger.warning(f"   New fingerprint:      {cert_fingerprint}")
+            logger.warning(
+                "   This can happen after a printer firmware update or reset, "
+                "or if another device is using this IP address."
+            )
+            confirm = (
+                _prompt_text("Replace the saved TLS certificate fingerprint with the new one? [y/N]: ", args)
+                .strip()
+                .lower()
+            )
+            if confirm not in ("y", "yes"):
+                logger.error("Aborted without replacing the saved TLS certificate fingerprint.")
+                abort("", exit_code=EXIT_CONFIG_ERROR)
+        if cert_fingerprint:
+            logger.info(f"   Fingerprint: {cert_fingerprint}")
+            logger.info("   plate saved the printer TLS certificate fingerprint to detect unexpected network changes.")
 
-    orca_slicer = detect_orca_slicer()
-    profiles_dir = detect_profiles_dir()
+    orca_slicer = existing.get("orca_slicer") or detect_orca_slicer()
+    profiles_dir = existing.get("profiles_dir") or detect_profiles_dir()
     try:
         config = _build_setup_config(
             ip=ip,
