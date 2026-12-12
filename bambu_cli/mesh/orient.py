@@ -13,6 +13,7 @@ axis-aligned ones. Ranking is a suggestion; the person still sees and picks.
 from __future__ import annotations
 
 import math
+import threading
 from dataclasses import dataclass, field
 
 from bambu_cli.mesh.geometry import (
@@ -197,12 +198,14 @@ class Analyzer:
         self.bins = _bin_normals(mesh)
         lo, hi = mesh.bounds()
         self.diag = max(math.dist(lo, hi), 1e-6)
+        self._lock = threading.Lock()
         self._ranked: list[_ScoredPose] | None = None
         self._scored_cache: dict[Matrix, _ScoredPose] = {}
         self._pose_cache: dict[Matrix, tuple[Pose, _PoseBounds]] = {}
 
     def _score(self, rotation: Matrix) -> _ScoredPose:
-        cached = self._scored_cache.get(rotation)
+        with self._lock:
+            cached = self._scored_cache.get(rotation)
         if cached is not None:
             return cached
         mesh, facets, bins = self.mesh, self.facets, self.bins
@@ -270,11 +273,12 @@ class Analyzer:
             - (_FILE_POSE_BONUS if is_identity(rotation) else 0.0)
         )
         scored = _ScoredPose(rotation, height, contact, overhang, stable, score, zmin)
-        self._scored_cache[rotation] = scored
-        return scored
+        with self._lock:
+            return self._scored_cache.setdefault(rotation, scored)
 
     def _materialize(self, scored: _ScoredPose) -> Pose:
-        cached = self._pose_cache.get(scored.rotation)
+        with self._lock:
+            cached = self._pose_cache.get(scored.rotation)
         if cached is not None:
             return cached[0]
         rotation = scored.rotation
@@ -296,12 +300,13 @@ class Analyzer:
             scored.score,
             size,
         )
-        self._pose_cache[rotation] = (pose, (xmin, xmax, ymin, ymax, zmin))
-        return pose
+        with self._lock:
+            return self._pose_cache.setdefault(rotation, (pose, (xmin, xmax, ymin, ymax, zmin)))[0]
 
     def pose(self, rotation: Matrix) -> Pose:
         rotation = clean_matrix(rotation)
-        cached = self._pose_cache.get(rotation)
+        with self._lock:
+            cached = self._pose_cache.get(rotation)
         if cached is not None:
             return cached[0]
         return self._materialize(self._score(rotation))
@@ -309,7 +314,8 @@ class Analyzer:
     def placement(self, rotation: Matrix) -> Vec3:
         """Translation from cached projection bounds when available, avoiding re-projection."""
         key = clean_matrix(rotation)
-        cached = self._pose_cache.get(key)
+        with self._lock:
+            cached = self._pose_cache.get(key)
         if cached is None:
             return placement(self.mesh, key)
         lo, hi = self.mesh.bounds()
@@ -344,11 +350,16 @@ class Analyzer:
         Ranked once per analyzer: an interactive front-end plans a new pose on
         every key press, and the ranking is the expensive part.
         """
-        if self._ranked is None:
+        with self._lock:
+            ranked = self._ranked
+        if ranked is None:
             scored = [self._score(clean_matrix(r)) for r in self.candidate_rotations()]
             scored.sort(key=lambda p: p.score)
-            self._ranked = scored
-        return [self._materialize(p) for p in self._ranked[:limit]]
+            with self._lock:
+                if self._ranked is None:
+                    self._ranked = scored
+                ranked = self._ranked
+        return [self._materialize(p) for p in ranked[:limit]]
 
 
 MAX_ROTATION_DEGREES = 3600.0
