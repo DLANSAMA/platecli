@@ -48,6 +48,18 @@ DEFAULT_REQUEST = OrientRequest(mode=DEFAULT_ORIENT_MODE)
 
 
 @dataclass(frozen=True)
+class LoadedPreviewModel:
+    """A validated model mesh ready to be drawn, without face ranking."""
+
+    name: str
+    model: LoadedModel
+
+    @property
+    def mesh(self) -> Mesh:
+        return self.model.mesh
+
+
+@dataclass(frozen=True)
 class LoadedPoseModel:
     """A model ready to be posed: its mesh, analysed once, and the name to show."""
 
@@ -60,8 +72,8 @@ class LoadedPoseModel:
         return self.model.mesh
 
 
-def load_pose_model(path: str) -> LoadedPoseModel:
-    """Read and analyse ``path`` (STL, OBJ or an unsliced 3MF with one object).
+def load_preview_model(path: str) -> LoadedPreviewModel:
+    """Read and validate ``path`` (STL, OBJ or an unsliced 3MF with one object) without ranking faces.
 
     Raises ``MeshError`` with a message to show, for a file that cannot be
     posed: a sliced 3MF (its pose is fixed in the G-code), a 3MF with several
@@ -79,9 +91,24 @@ def load_pose_model(path: str) -> LoadedPoseModel:
             f"{name} places {model.object_count} objects; platecli turns a 3MF with exactly one. "
             "Orient it in OrcaSlicer, or export the part you want as STL."
         )
-    analyzer = Analyzer(model.mesh)
+    return LoadedPreviewModel(name=name, model=model)
+
+
+def analyze_pose_model(preview: LoadedPreviewModel) -> LoadedPoseModel:
+    """Rank faces for an already-loaded preview model."""
+    analyzer = Analyzer(preview.model.mesh)
     analyzer.rank()  # rank once here, off the UI thread; plans reuse it
-    return LoadedPoseModel(name=name, model=model, analyzer=analyzer)
+    return LoadedPoseModel(name=preview.name, model=preview.model, analyzer=analyzer)
+
+
+def load_pose_model(path: str) -> LoadedPoseModel:
+    """Read and analyse ``path`` (STL, OBJ or an unsliced 3MF with one object).
+
+    Raises ``MeshError`` with a message to show, for a file that cannot be
+    posed: a sliced 3MF (its pose is fixed in the G-code), a 3MF with several
+    objects, or anything unreadable.
+    """
+    return analyze_pose_model(load_preview_model(path))
 
 
 def _normalized(degrees: float) -> float:

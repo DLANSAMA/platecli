@@ -205,7 +205,11 @@ class PlateApp(App):
             refresh()
 
     async def on_unmount(self) -> None:
-        await asyncio.to_thread(self.release_mqtt)
+        await asyncio.to_thread(self._cleanup_resources)
+
+    def _cleanup_resources(self) -> None:
+        self.release_mqtt()
+        self.close_pipeline()
 
     def release_mqtt(self) -> None:
         """Tear down the dashboard MQTT session. Idempotent."""
@@ -214,12 +218,19 @@ class PlateApp(App):
         if callable(closer):
             closer()
 
+    def close_pipeline(self) -> None:
+        """Release cached STEP conversion directories held by the pipeline. Idempotent."""
+        pipeline = getattr(self._deps, "pipeline", None)
+        closer = getattr(pipeline, "close", None)
+        if callable(closer):
+            closer()
+
     async def action_quit(self) -> None:
         """Quit, unless a job worker is mid-flight (then say so and stay)."""
         if self._job_in_flight:
             self.notify("Upload in progress — wait for it to finish.", severity="warning")
             return
-        await asyncio.to_thread(self.release_mqtt)
+        await asyncio.to_thread(self._cleanup_resources)
         self.exit()
 
 
@@ -234,4 +245,4 @@ def run_app(args: argparse.Namespace, deps: TuiDeps | None = None) -> None:
     try:
         app.run()
     finally:
-        app.release_mqtt()
+        app._cleanup_resources()

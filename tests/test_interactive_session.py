@@ -157,7 +157,7 @@ def test_happy_path_calls_download_slice_job_in_order(tmp_path, monkeypatch):
             "PLA",  # step 3 material
             "standard",  # step 4 quality
             False,  # step 5 supports
-            True,  # step 7 start print now?
+            "print",  # step 7 preview action
         ]
     )
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
@@ -183,7 +183,7 @@ def test_local_file_source_skips_download(tmp_path):
     job = Recorder(return_value=sliced)
     steps = GoSteps(download=download, slice=slicer, job=job)
 
-    prompts = ScriptedPrompts([stl, True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([stl, True, "PLA", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
 
     assert download.calls == []  # local path: no download
@@ -195,7 +195,7 @@ def test_positional_source_skips_first_prompt(tmp_path):
     stl = _make_stl(tmp_path)
     sliced = _sliced_3mf(tmp_path)
     steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced), job=Recorder())
-    prompts = ScriptedPrompts([True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([True, "PLA", "standard", False, "print"])
     cmd_go(_args(source=stl), GoDeps(prompts=prompts, steps=steps))
     # No 'text:' prompt was issued because the positional was used.
     assert not any(a.startswith("text:") for a in prompts.asked)
@@ -218,8 +218,7 @@ def test_decline_at_confirm_offers_upload_only(tmp_path):
             "PLA",
             "standard",
             False,  # supports
-            False,  # start print now? -> NO
-            True,  # upload anyway? -> YES
+            "upload",  # preview action -> upload only
         ]
     )
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
@@ -235,7 +234,7 @@ def test_decline_both_calls_nothing_and_keeps_file(tmp_path):
     job = Recorder(return_value=sliced)
     steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job)
 
-    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, False, False])
+    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "cancel"])
     monkeypatch_cwd = tmp_path / "cwd"
     monkeypatch_cwd.mkdir()
     old = os.getcwd()
@@ -311,7 +310,7 @@ def test_unconfigured_printer_offers_setup(tmp_path):
             "PLA",
             "standard",
             False,
-            True,  # start print
+            "print",  # preview action
         ]
     )
     import unittest.mock as m
@@ -360,7 +359,7 @@ def test_missing_slicer_local_presliced_gcode_and_3mf_complete(tmp_path):
         slicer = Recorder()
         job = Recorder()
         steps = GoSteps(download=Recorder(), slice=slicer, job=job)
-        prompts = ScriptedPrompts([path, True, "PLA", "standard", False, True])
+        prompts = ScriptedPrompts([path, True, "PLA", "standard", False, "print"])
         cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
         assert slicer.calls == []
         assert len(job.calls) == 1
@@ -392,7 +391,7 @@ def test_missing_slicer_zip_with_presliced_3mf_completes(tmp_path):
     slicer = Recorder()
     job = Recorder()
     steps = GoSteps(download=Recorder(), slice=slicer, job=job)
-    prompts = ScriptedPrompts([str(bundle), True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([str(bundle), True, "PLA", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
     assert slicer.calls == []
     assert len(job.calls) == 1
@@ -441,7 +440,7 @@ def test_sim_flag_propagates_to_job_namespace(tmp_path):
         slice=Recorder(return_value=sliced),
         job=fake_job,
     )
-    prompts = ScriptedPrompts([stl, True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([stl, True, "PLA", "standard", False, "print"])
     cmd_go(_args(sim=True), GoDeps(prompts=prompts, steps=steps))
     assert printed["value"] is True
 
@@ -465,7 +464,7 @@ def test_pipeline_runs_download_then_slice_then_job_in_order(tmp_path):
         slice=rec("slice", sliced),
         job=rec("job", sliced),
     )
-    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
     assert sequence == ["download", "slice", "job"]
 
@@ -476,7 +475,7 @@ def test_happy_path_carries_temps_into_slice_namespace(tmp_path):
     sliced = _sliced_3mf(tmp_path)
     slicer = Recorder(return_value=sliced)
     steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=Recorder(return_value=sliced))
-    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
     slice_ns = slicer.calls[0]
     assert slice_ns.nozzle_temp == 220
@@ -510,7 +509,7 @@ def test_true_sim_e2e_reaches_printed_through_real_cmd_job(tmp_path):
         return out
 
     steps = GoSteps(download=Recorder(return_value=stl), slice=fake_slice, job=cmd_job)
-    prompts = ScriptedPrompts([stl, True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([stl, True, "PLA", "standard", False, "print"])
 
     # Reaching here without raising means real cmd_job uploaded + printed under sim.
     cmd_go(_args(sim=True), GoDeps(prompts=prompts, steps=steps))
@@ -592,7 +591,7 @@ def test_local_zip_extracts_and_slices_with_chosen_material(tmp_path):
     job = Recorder(return_value=sliced)
     steps = GoSteps(download=Recorder(return_value=None), slice=slicer, job=job)
 
-    prompts = ScriptedPrompts([zip_path, True, "PETG", "standard", False, True])
+    prompts = ScriptedPrompts([zip_path, True, "PETG", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
 
     # The zip was extracted and its model fed to the slicer with the PETG preset.
@@ -634,7 +633,7 @@ def test_decline_both_leaves_user_presliced_file_in_place(tmp_path):
 
     # Local pre-sliced source: no download, no slice (printer-ready branch).
     steps = GoSteps(download=Recorder(return_value=None), slice=Recorder(), job=Recorder())
-    prompts = ScriptedPrompts([user_file, True, "PLA", "standard", False, False, False])
+    prompts = ScriptedPrompts([user_file, True, "PLA", "standard", False, "cancel"])
 
     cwd = tmp_path / "cwd"
     cwd.mkdir()
@@ -648,10 +647,10 @@ def test_decline_both_leaves_user_presliced_file_in_place(tmp_path):
     # The user's file was NOT moved and no copy landed in cwd.
     assert os.path.exists(user_file)
     assert not os.path.exists(cwd / "mine.gcode.3mf")
-    assert any(user_file in m for m in prompts.printed)
+    assert any("Nothing sent" in m for m in prompts.printed)
 
 def test_decline_both_relocates_workdir_file_without_clobbering(tmp_path):
-    """A file inside the temp workdir is moved to cwd, never overwriting a same-named file."""
+    """Saving a file inside the temp workdir moves it to cwd, never overwriting a same-named file."""
     _install_ready_settings(tmp_path)
     stl = _make_stl(tmp_path)
 
@@ -672,7 +671,7 @@ def test_decline_both_relocates_workdir_file_without_clobbering(tmp_path):
         return out
 
     steps = GoSteps(download=Recorder(return_value=stl), slice=fake_slice, job=Recorder())
-    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, False, False])
+    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "save"])
 
     old = os.getcwd()
     os.chdir(cwd)
@@ -695,7 +694,7 @@ def test_presliced_source_preview_notes_material_not_applied(tmp_path):
     _install_ready_settings(tmp_path)
     presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
     steps = GoSteps(download=Recorder(return_value=None), slice=Recorder(), job=Recorder(return_value=presliced))
-    prompts = ScriptedPrompts([presliced, True, "PETG", "standard", False, True])
+    prompts = ScriptedPrompts([presliced, True, "PETG", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
     assert any("pre-sliced — material settings not applied" in m for m in prompts.printed)
     # And it does NOT claim the chosen PETG applied.
@@ -733,7 +732,7 @@ def test_ams_detected_material_becomes_default(tmp_path):
         job=Recorder(return_value=sliced),
         ams_material=lambda args: "PETG",  # detected material
     )
-    prompts = RecordingPrompts(["https://example.com/cube.stl", True, "PETG", "standard", False, True])
+    prompts = RecordingPrompts(["https://example.com/cube.stl", True, "PETG", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
 
     assert seen_defaults["Material"] == "PETG"  # AMS detection drove the default
@@ -760,7 +759,7 @@ def test_ams_detection_failure_falls_back_to_pla(tmp_path):
         job=Recorder(return_value=sliced),
         ams_material=lambda args: None,  # MQTT error / timeout / no AMS -> None
     )
-    prompts = RecordingPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, True])
+    prompts = RecordingPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
 
     assert seen_defaults["Material"] == "PLA"
@@ -785,7 +784,7 @@ def test_ams_unknown_material_falls_back_to_pla(tmp_path):
         job=Recorder(return_value=sliced),
         ams_material=lambda args: None,  # PLA-CF etc. resolves to None upstream
     )
-    prompts = RecordingPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, True])
+    prompts = RecordingPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
     assert seen_defaults["Material"] == "PLA"
 
@@ -973,7 +972,7 @@ def _go_with_ams(tmp_path, detector, start=True):
         job=job,
         ams_material=detector,
     )
-    answers = [stl, True, "PETG", "standard", False, start] + ([] if start else [True])
+    answers = [stl, True, "PETG", "standard", False, "print" if start else "upload"]
     prompts = ScriptedPrompts(answers)
     return job, prompts, lambda: cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
 
@@ -1018,7 +1017,7 @@ def test_preview_labels_never_run_into_their_values(tmp_path):
     _install_ready_settings(tmp_path)
     stl = _make_stl(tmp_path)
     steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=_sliced_3mf(tmp_path)), job=Recorder())
-    prompts = ScriptedPrompts([stl, True, "PLA", "standard", False, False, False])
+    prompts = ScriptedPrompts([stl, True, "PLA", "standard", False, "cancel"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
     rows = [m for m in prompts.printed if m.startswith(("Model", "Feed", "Temperatures", "Estimate"))]
     assert len(rows) == 4
@@ -1039,7 +1038,7 @@ def test_orientation_flags_reach_the_slice(tmp_path):
     sliced = _sliced_3mf(tmp_path)
     slicer = Recorder(return_value=sliced)
     steps = GoSteps(download=Recorder(), slice=slicer, job=Recorder(return_value=sliced))
-    prompts = ScriptedPrompts([True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([True, "PLA", "standard", False, "print"])
     args = build_parser().parse_args(["go", stl, "--face", "2", "--rotate", "z=15"])
     cmd_go(args, GoDeps(prompts=prompts, steps=steps))
     slice_ns = slicer.calls[0]
@@ -1056,7 +1055,7 @@ def test_orient_keep_reaches_the_slice(tmp_path):
     sliced = _sliced_3mf(tmp_path)
     slicer = Recorder(return_value=sliced)
     steps = GoSteps(download=Recorder(), slice=slicer, job=Recorder(return_value=sliced))
-    prompts = ScriptedPrompts([True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([True, "PLA", "standard", False, "print"])
     cmd_go(build_parser().parse_args(["go", stl, "--orient", "keep"]), GoDeps(prompts=prompts, steps=steps))
     assert slicer.calls[0].orient == "keep"
 
@@ -1067,7 +1066,7 @@ def test_no_orientation_flags_slice_the_default(tmp_path):
     sliced = _sliced_3mf(tmp_path)
     slicer = Recorder(return_value=sliced)
     steps = GoSteps(download=Recorder(), slice=slicer, job=Recorder(return_value=sliced))
-    prompts = ScriptedPrompts([True, "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([True, "PLA", "standard", False, "print"])
     cmd_go(_args(source=stl), GoDeps(prompts=prompts, steps=steps))
     assert getattr(slicer.calls[0], "orient", None) is None and getattr(slicer.calls[0], "face", None) is None
 
@@ -1083,6 +1082,329 @@ def test_face_with_orient_fails_before_any_prompt(tmp_path):
         cmd_go(args, GoDeps(prompts=prompts, steps=steps))
     assert caught.value.failed_step == "validate"
     assert steps.slice.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Preview action menu: edit/re-slice loop, save, cancel, pre-sliced omission
+# ---------------------------------------------------------------------------
+
+
+class TrackingPrompts(ScriptedPrompts):
+    """ScriptedPrompts that also records choices and defaults passed to every prompt."""
+
+    def __init__(self, answers):
+        super().__init__(answers)
+        self.choice_calls = []
+        self.confirm_calls = []
+        self.text_calls = []
+
+    def text(self, message, *, default=None):
+        self.text_calls.append((message, default))
+        return super().text(message, default=default)
+
+    def choice(self, message, choices, *, default=None):
+        self.choice_calls.append((message, list(choices), default))
+        return super().choice(message, choices, default=default)
+
+    def confirm(self, message, *, default=False):
+        self.confirm_calls.append((message, default))
+        return super().confirm(message, default=default)
+
+
+def _workdir_slicer(workdirs_seen=None):
+    """Fake slicer that writes a valid sliced .3mf inside ns.output (state.workdir)."""
+    calls = []
+
+    def fake_slice(ns=None, **kwargs):
+        calls.append(ns)
+        if workdirs_seen is not None:
+            workdirs_seen.append(ns.output)
+        out = os.path.join(ns.output, "cube.gcode.3mf")
+        with zipfile.ZipFile(out, "w") as zf:
+            zf.writestr(
+                "Metadata/slice_info.config",
+                '<config><metadata key="prediction" value="600"/><metadata key="weight" value="10"/></config>',
+            )
+        return out
+
+    fake_slice.calls = calls
+    return fake_slice
+
+
+def test_preview_menu_choices_and_safe_default_for_sliced_file(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    slicer = _workdir_slicer()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=Recorder())
+    prompts = TrackingPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "cancel"])
+
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    preview_call = next(c for c in prompts.choice_calls if c[0] == "Next action")
+    assert preview_call[1] == ["print", "upload", "edit", "save", "cancel"]
+    assert preview_call[2] != "print"
+    assert preview_call[2] == "cancel"
+
+
+def test_presliced_local_file_omits_edit_and_save_at_preview(tmp_path):
+    _install_ready_settings(tmp_path)
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    slicer = Recorder()
+    job = Recorder()
+    steps = GoSteps(download=Recorder(), slice=slicer, job=job)
+    prompts = TrackingPrompts([presliced, True, "PLA", "standard", False, "cancel"])
+
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    preview_call = next(c for c in prompts.choice_calls if c[0] == "Next action")
+    assert preview_call[1] == ["print", "upload", "cancel"]
+    assert "edit" not in preview_call[1]
+    assert "save" not in preview_call[1]
+    assert preview_call[2] == "cancel"
+    assert slicer.calls == []
+    assert job.calls == []
+
+
+def test_presliced_in_workdir_omits_edit_but_offers_save(tmp_path):
+    _install_ready_settings(tmp_path)
+    inner = _sliced_3mf(tmp_path, name="inner.gcode.3mf")
+    bundle = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        zf.write(inner, arcname="inner.gcode.3mf")
+    slicer = Recorder()
+    steps = GoSteps(download=Recorder(), slice=slicer, job=Recorder())
+    prompts = TrackingPrompts([str(bundle), True, "PLA", "standard", False, "cancel"])
+
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    preview_call = next(c for c in prompts.choice_calls if c[0] == "Next action")
+    assert preview_call[1] == ["print", "upload", "save", "cancel"]
+    assert slicer.calls == []
+
+
+def test_cancel_at_preview_deletes_workdir_and_leaves_no_3mf_in_cwd(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    workdirs = []
+    slicer = _workdir_slicer(workdirs)
+    job = Recorder()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=job)
+
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "cancel"])
+
+    old = os.getcwd()
+    os.chdir(cwd)
+    try:
+        cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+    finally:
+        os.chdir(old)
+
+    assert len(workdirs) == 1
+    assert not os.path.exists(workdirs[0]), "cancel must delete state.workdir"
+    assert list(cwd.iterdir()) == [], "cancel must leave no new files in cwd"
+    assert job.calls == []
+
+
+def test_save_at_preview_moves_sliced_3mf_to_cwd_and_cleans_workdir(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    workdirs = []
+    slicer = _workdir_slicer(workdirs)
+    job = Recorder()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=job)
+
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, "save"])
+
+    old = os.getcwd()
+    os.chdir(cwd)
+    try:
+        cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+    finally:
+        os.chdir(old)
+
+    saved = cwd / "cube.gcode.3mf"
+    assert saved.is_file()
+    assert any(str(saved) in m for m in prompts.printed)
+    assert not os.path.exists(workdirs[0]), "workdir should be cleaned up after moving sliced file"
+    assert job.calls == []
+
+
+def test_edit_settings_reslices_without_redownloading_in_same_workdir(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    workdirs = []
+    download = Recorder(return_value=stl)
+    slicer = _workdir_slicer(workdirs)
+    job = Recorder()
+    detector = _ams_readings(("PLA", 0))
+    steps = GoSteps(download=download, slice=slicer, job=job, ams_material=detector)
+
+    prompts = TrackingPrompts(
+        [
+            "https://example.com/cube.stl",  # source
+            True,  # printer
+            "PLA",  # material (detected in AMS slot 0)
+            "standard",  # quality
+            False,  # supports
+            "edit",  # preview menu -> edit
+            "material",  # edit menu -> material
+            "PETG",  # new material
+            "quality",  # edit menu -> quality
+            "fine",  # new quality
+            "supports",  # edit menu -> supports
+            True,  # new supports
+            "orientation",  # edit menu -> orientation
+            "face",  # orientation mode -> face
+            "not-a-num",  # invalid face -> re-prompt
+            "0",  # out-of-range face -> re-prompt
+            "3",  # valid face
+            "done",  # finish editing -> triggers re-slice
+            "print",  # preview menu -> print
+        ]
+    )
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    # Downloaded only once; sliced twice in the same workdir.
+    assert len(download.calls) == 1
+    assert len(slicer.calls) == 2
+    assert workdirs[0] == workdirs[1]
+
+    # Second slice carries all edited settings.
+    reslice = slicer.calls[1]
+    assert reslice.file == stl
+    assert reslice.filament == "Bambu PETG Basic @base"
+    assert reslice.quality == "high"
+    assert reslice.supports is True
+    assert reslice.face == 3
+    assert reslice.orient is None
+
+    # Editing material reused cached AMS detection without re-querying during edit.
+    # (1 call at initial material step + 1 call in _ams_change_problem before print; 0 during edit).
+    assert detector.calls["n"] == 2
+    # Job runs with external spool because PETG != detected PLA.
+    assert len(job.calls) == 1
+    assert job.calls[0].confirm is True
+    assert getattr(job.calls[0], "use_ams", False) is False
+
+    # Edit prompts used current WizardState values as defaults.
+    material_calls = [c for c in prompts.choice_calls if c[0] == "Material"]
+    assert material_calls[1][2] == "PLA"
+    quality_calls = [c for c in prompts.choice_calls if c[0] == "Quality"]
+    assert quality_calls[1][2] == "standard"
+    supports_calls = [c for c in prompts.confirm_calls if "overhangs" in c[0]]
+    assert supports_calls[1][1] is False
+
+
+def test_edit_orientation_keep_and_auto(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    download = Recorder(return_value=stl)
+    slicer = _workdir_slicer()
+    steps = GoSteps(download=download, slice=slicer, job=Recorder())
+
+    prompts = TrackingPrompts(
+        [
+            "https://example.com/cube.stl",
+            True,
+            "PLA",
+            "standard",
+            False,
+            "edit",
+            "orientation",
+            "keep",
+            "done",  # re-slice with orient=keep
+            "edit",
+            "orientation",
+            "auto",
+            "done",  # re-slice with orient=auto
+            "edit",
+            "orientation",
+            "face",
+            "4",
+            "done",  # re-slice with face=4
+            "edit",
+            "orientation",
+            "face",
+            "4",
+            "done",  # unchanged face=4 -> no extra re-slice
+            "cancel",
+        ]
+    )
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert len(download.calls) == 1
+    assert len(slicer.calls) == 4
+    assert slicer.calls[1].orient == "keep" and slicer.calls[1].face is None
+    assert slicer.calls[2].orient == "auto" and slicer.calls[2].face is None
+    assert slicer.calls[3].face == 4 and slicer.calls[3].orient is None
+
+    orient_calls = [c for c in prompts.choice_calls if c[0] == "Orientation"]
+    assert orient_calls[0][2] == "auto"
+    assert orient_calls[1][2] == "keep"
+    assert orient_calls[2][2] == "auto"
+    assert orient_calls[3][2] == "face"
+    face_text_calls = [c for c in prompts.text_calls if c[0].startswith("Face number")]
+    assert face_text_calls[0][1] == "1"
+    assert face_text_calls[1][1] == "4"
+
+
+def test_edit_then_done_without_changes_does_not_reslice(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    download = Recorder(return_value=stl)
+    slicer = _workdir_slicer()
+    steps = GoSteps(download=download, slice=slicer, job=Recorder())
+
+    prompts = ScriptedPrompts(
+        [
+            "https://example.com/cube.stl",
+            True,
+            "PLA",
+            "standard",
+            False,
+            "edit",
+            "done",  # no edits -> must not re-slice
+            "edit",
+            "quality",
+            "standard",  # same value -> must not re-slice
+            "done",
+            "cancel",
+        ]
+    )
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert len(download.calls) == 1
+    assert len(slicer.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        [prompts_mod.CANCELLED],  # Ctrl-C at preview menu
+        ["edit", prompts_mod.CANCELLED],  # Ctrl-C at edit menu
+        ["edit", "material", prompts_mod.CANCELLED],  # Ctrl-C at edit material
+        ["edit", "orientation", "face", prompts_mod.CANCELLED],  # Ctrl-C at face prompt
+    ],
+)
+def test_cancel_signal_at_preview_or_edit_exits_5_and_cleans_workdir(tmp_path, tail, capsys):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    workdirs = []
+    slicer = _workdir_slicer(workdirs)
+    steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=Recorder())
+    prompts = ScriptedPrompts(["https://example.com/cube.stl", True, "PLA", "standard", False, *tail])
+
+    with pytest.raises(BambuError) as ei:
+        cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert ei.value.exit_code == 5
+    assert "cancelled" in capsys.readouterr().err.lower()
+    assert len(workdirs) == 1
+    assert not os.path.exists(workdirs[0]), "workdir must be cleaned up on Ctrl-C/EOF"
 
 
 # ---------------------------------------------------------------------------
@@ -1110,7 +1432,7 @@ def test_wizard_select_non_active_ams_tray_maps_slot_and_derives_material(tmp_pa
     trays = _sample_trays()
     steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=job, ams_material=lambda _args: trays)
     # Picks A2 (PETG) — no separate Material prompt needed!
-    prompts = ScriptedPrompts([stl, True, "A2", "standard", False, True])
+    prompts = ScriptedPrompts([stl, True, "A2", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
 
     assert any("A2 — PETG, #0000FF, 60%" in line for line in prompts.printed)
@@ -1128,7 +1450,7 @@ def test_wizard_select_same_material_non_active_tray_maps_chosen_slot(tmp_path):
     job = Recorder(return_value=None)
     trays = _sample_trays()
     steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job, ams_material=lambda _args: trays)
-    prompts = ScriptedPrompts([stl, True, "A3", "standard", False, True])
+    prompts = ScriptedPrompts([stl, True, "A3", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
 
     assert any("AMS A3 (PLA)" in line for line in prompts.printed)
@@ -1143,7 +1465,7 @@ def test_wizard_select_unrecognized_tray_prompts_for_material_preset(tmp_path):
     job = Recorder(return_value=None)
     trays = _sample_trays()
     steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job, ams_material=lambda _args: trays)
-    prompts = ScriptedPrompts([stl, True, "A4", "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([stl, True, "A4", "PLA", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
 
     assert "choice:Material" in prompts.asked
@@ -1160,7 +1482,7 @@ def test_wizard_select_external_spool_disables_ams_even_with_matching_tray(tmp_p
     trays = _sample_trays()
     steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job, ams_material=lambda _args: trays)
     # User selects external spool and PLA even though A1 holds PLA.
-    prompts = ScriptedPrompts([stl, True, "external", "PLA", "standard", False, True])
+    prompts = ScriptedPrompts([stl, True, "external", "PLA", "standard", False, "print"])
     cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
 
     assert any("External spool" in line for line in prompts.printed)
@@ -1182,10 +1504,26 @@ def test_wizard_refuses_print_when_selected_non_active_tray_changes_before_confi
         return trays_before if reads["n"] == 1 else trays_after
 
     steps = GoSteps(download=Recorder(return_value=stl), slice=Recorder(return_value=sliced), job=job, ams_material=changing)
-    prompts = ScriptedPrompts([stl, True, "A2", "standard", False, True])
+    prompts = ScriptedPrompts([stl, True, "A2", "standard", False, "print"])
     with pytest.raises(BambuError) as ei:
         cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
     assert ei.value.exit_code == 4
     assert "PETG in AMS A2 is no longer loaded" in str(ei.value)
     assert job.calls == []
+
+
+def test_edit_material_clears_mismatched_selected_ams_slot(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    slicer = _workdir_slicer()
+    job = Recorder(return_value=None)
+    trays = _sample_trays()
+    steps = GoSteps(download=Recorder(return_value=stl), slice=slicer, job=job, ams_material=lambda _args: trays)
+    # Pick A2 (PETG), then edit material to ABS -> should clear A2 slot and fall back to External spool.
+    prompts = ScriptedPrompts([stl, True, "A2", "standard", False, "edit", "material", "ABS", "done", "print"])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert len(slicer.calls) == 2
+    assert not getattr(job.calls[0], "use_ams", False)
+    assert getattr(job.calls[0], "ams_mapping", None) is None
 
