@@ -116,11 +116,29 @@ def _streamer_refused_message(settings, fallback_reason: str) -> str:
     )
 
 
+def _container_name(ctx) -> str:
+    """Resolve the Docker container name for ``ctx``.
+
+    Honours explicit ``camera_container_name`` values in config; otherwise uses
+    a profile-scoped default ``bambu_camera_<sanitized>`` when a named profile
+    is active and ``bambu_camera`` for flat single-printer configs.
+    """
+    from bambu_cli.config import DEFAULT_CAMERA_CONTAINER_NAME, default_camera_container_name
+
+    configured = ctx.settings.camera_container_name
+    printer_name = getattr(ctx, "printer_name", None)
+    raw_cfg = getattr(ctx, "config", None) or {}
+    if printer_name and configured == DEFAULT_CAMERA_CONTAINER_NAME and not raw_cfg.get("camera_container_name"):
+        return default_camera_container_name(printer_name)
+    return configured
+
+
 def _warn_if_running_bind_exposed(ctx, run):
     """Warn if an already-running streamer publishes on a non-loopback interface."""
+    container_name = _container_name(ctx)
     try:
         out = run(
-            ["docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", ctx.settings.camera_container_name],
+            ["docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", container_name],
             capture_output=True,
             text=True,
             timeout=5,
@@ -139,11 +157,10 @@ def _warn_if_running_bind_exposed(ctx, run):
             if not _bind_is_loopback(host_ip.strip("[]")):
                 exposed.add(host_ip or "0.0.0.0")
     if exposed:
-        name = ctx.settings.camera_container_name
         logger.warning(
-            f"The running '{name}' container publishes the camera on non-loopback "
+            f"The running '{container_name}' container publishes the camera on non-loopback "
             f"interface(s) {', '.join(sorted(exposed))}; anyone on the network can view it. "
-            f"Run 'docker rm -f {name}' to recreate it with the loopback-only camera_port default."
+            f"Run 'docker rm -f {container_name}' to recreate it with the loopback-only camera_port default."
         )
 
 
@@ -343,9 +360,10 @@ def cmd_snapshot(
             "anyone on the network can view it. Set camera_port to '127.0.0.1:1985:1984' "
             "to restrict it to this machine."
         )
+    container_name = _container_name(ctx)
     try:
         check = _run(
-            ["docker", "inspect", "-f", "{{.State.Running}}", ctx.settings.camera_container_name],
+            ["docker", "inspect", "-f", "{{.State.Running}}", container_name],
             capture_output=True,
             text=True,
             timeout=5,
@@ -358,14 +376,14 @@ def cmd_snapshot(
         access_code = _load_code()
         docker_env = {**os.environ, "PRINTER_ACCESS_CODE": access_code}
         try:
-            _run(["docker", "rm", "-f", ctx.settings.camera_container_name], capture_output=True, timeout=5)
+            _run(["docker", "rm", "-f", container_name], capture_output=True, timeout=5)
             run = _run(
                 [
                     "docker",
                     "run",
                     "-d",
                     "--name",
-                    ctx.settings.camera_container_name,
+                    container_name,
                     "-p",
                     ctx.settings.camera_port,
                     "-e",
@@ -453,7 +471,7 @@ def cmd_snapshot(
                     captured_at=captured_at,
                     sha256=sha256,
                     camera_image=camera_image,
-                    docker_container=ctx.settings.camera_container_name,
+                    docker_container=container_name,
                 )
             )
     except urllib.error.URLError as e:

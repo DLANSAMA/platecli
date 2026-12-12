@@ -155,7 +155,7 @@ class Settings:
     allow_private_ips: bool = False
 
     @classmethod
-    def from_config(cls, cfg: dict[str, Any]) -> Settings:
+    def from_config(cls, cfg: dict[str, Any], *, printer_name: str | None = None) -> Settings:
         """Build a Settings from a config dict, using the same key names and
         parsing that ``bambu_cli.config.apply_config`` uses.
         """
@@ -166,12 +166,14 @@ class Settings:
         default_orca = ""
         default_profiles = ""
         default_camera_port = "127.0.0.1:1985:1984"
+        default_container = "bambu_camera"
         try:
             from bambu_cli import config as _config_mod
 
             default_orca = _config_mod._DEFAULT_ORCA or ""
             default_profiles = _config_mod._DEFAULT_PROFILES or ""
             default_camera_port = _config_mod.DEFAULT_CAMERA_PORT
+            default_container = _config_mod.default_camera_container_name(printer_name)
         except Exception:
             pass
 
@@ -191,6 +193,10 @@ class Settings:
         camera_port = normalize_camera_port(cfg.get("camera_port", default_camera_port), default_camera_port)
         host_port = _stream_host_port(camera_port)
         camera_stream_url = cfg.get("camera_stream_url", f"http://localhost:{host_port}/api/frame.jpeg?src=p1s")
+        raw_container = cfg.get("camera_container_name")
+        camera_container_name = (
+            raw_container.strip() if isinstance(raw_container, str) and raw_container.strip() else default_container
+        )
 
         return cls(
             # A non-string address keeps the placeholder; `config validate` reports it.
@@ -208,7 +214,7 @@ class Settings:
             printer_model=printer_model,
             nozzle_size=nozzle_size,
             camera_image=cfg.get("camera_image", "bambu_p1_streamer"),
-            camera_container_name=cfg.get("camera_container_name", "bambu_camera"),
+            camera_container_name=camera_container_name,
             camera_port=camera_port,
             camera_stream_url=camera_stream_url,
             # Deliberately a sticky config key (unlike allow_private_ips below): it is a

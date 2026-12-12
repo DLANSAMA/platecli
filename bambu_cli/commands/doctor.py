@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.commands.status import DEVELOPER_MODE_OFF_WARNING
@@ -188,18 +189,6 @@ def cmd_doctor(args, ctx=None):
         emit_doctor_failure("config", EXIT_CONFIG_ERROR, "Config check failed.")
         abort("", exit_code=EXIT_CONFIG_ERROR)
 
-    try:
-        fp = probe_cert_fingerprint(ctx.settings.printer_ip, 990, timeout=5)
-    except Exception:
-        fp = None
-
-    def log_pin_hint():
-        if fp and not _expected_fingerprint() and not ctx.settings.insecure_tls:
-            logger.info("      The printer uses a self-signed certificate. Pin it by adding to config.json:")
-            logger.info(f'        "cert_fingerprint": "{fp}"')
-            logger.info("      then re-run doctor.")
-            logger.info("      Trust-on-first-use: a hostile LAN can poison this pin. Confirm it on the printer.")
-
     verbose = bool(_namespace_get(args, "verbose", False))
 
     def shown_ip():
@@ -211,19 +200,64 @@ def cmd_doctor(args, ctx=None):
         """
         return ctx.settings.printer_ip if verbose else "<redacted>"
 
-    logger.info(f"   [2/4] Verifying MQTT connectivity to {shown_ip()}:{ctx.settings.mqtt_port}...")
     printer = ctx.printer()
     net_timeout = get_network_timeout(args)
-    # Ask for a full snapshot first so Developer Mode and the model fields are read:
-    # a periodic delta can beat the pushall reply and carry neither. A printer that
-    # answers only with deltas (busy, mid-print) still proves MQTT works, so fall
-    # back to the liveness probe and let it pass the check.
+
+    def _check_mqtt():
+        # Ask for a full snapshot first so Developer Mode and the model fields are read:
+        # a periodic delta can beat the pushall reply and carry neither. A printer that
+        # answers only with deltas (busy, mid-print) still proves MQTT works, so fall
+        # back to the liveness probe and let it pass the check.
+        try:
+            try:
+                st = printer.status(timeout=net_timeout, retries=0)
+            except PrinterStatusIncomplete:
+                st = printer.status(timeout=net_timeout, retries=0, require_complete=False)
+            mods = printer.get_version(timeout=net_timeout) if st else None
+            return st, mods, None
+        except TLSError as exc:
+            return None, None, exc
+
+    def _check_ftps():
+        try:
+            with printer.get_ftp_client(timeout=net_timeout) as ftp:
+                raw_fp = getattr(ftp, "peer_fingerprint", None)
+                get_layout = getattr(printer, "storage_layout", None)
+                layout = get_layout(ftp=ftp) if callable(get_layout) else None
+                return (raw_fp if isinstance(raw_fp, str) and raw_fp else None), layout, None
+        except Exception as exc:
+            return None, None, exc
+
+    hold_mqtt = getattr(printer, "hold_mqtt", None)
+    release_mqtt = getattr(printer, "release_mqtt", None)
+    if callable(hold_mqtt):
+        hold_mqtt()
     try:
-        status = printer.status(timeout=net_timeout, retries=0)
-    except PrinterStatusIncomplete:
-        status = printer.status(timeout=net_timeout, retries=0, require_complete=False)
-    except TLSError as exc:
-        message = f"MQTT connection failed: {exc}"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            mqtt_future = pool.submit(_check_mqtt)
+            ftps_future = pool.submit(_check_ftps)
+            status, modules, mqtt_tls_error = mqtt_future.result()
+            fp, storage_layout, ftps_error = ftps_future.result()
+    finally:
+        if callable(release_mqtt):
+            release_mqtt()
+
+    if not fp:
+        try:
+            fp = probe_cert_fingerprint(ctx.settings.printer_ip, 990, timeout=5)
+        except Exception:
+            fp = None
+
+    def log_pin_hint():
+        if fp and not _expected_fingerprint() and not ctx.settings.insecure_tls:
+            logger.info("      The printer uses a self-signed certificate. Pin it by adding to config.json:")
+            logger.info(f'        "cert_fingerprint": "{fp}"')
+            logger.info("      then re-run doctor.")
+            logger.info("      Trust-on-first-use: a hostile LAN can poison this pin. Confirm it on the printer.")
+
+    logger.info(f"   [2/4] Verifying MQTT connectivity to {shown_ip()}:{ctx.settings.mqtt_port}...")
+    if mqtt_tls_error is not None:
+        message = f"MQTT connection failed: {mqtt_tls_error}"
         logger.error(f"   ❌ {message}")
         log_pin_hint()
         extra = {"certificate_fingerprint": fp} if fp else None
@@ -250,16 +284,15 @@ def cmd_doctor(args, ctx=None):
         abort("", exit_code=EXIT_NETWORK_ERROR)
 
     logger.info(f"   [3/4] Verifying FTPS connectivity to {shown_ip()}:990...")
-    try:
-        with printer.get_ftp_client(timeout=net_timeout) as ftp:
-            logger.info("   ✅ FTPS connection established.")
-            # Reuse the open session to learn the storage layout (no /model/
-            # directory means A1-style root storage) so upload failures on a
-            # reshuffled firmware are diagnosable in one glance.
-            if printer.storage_layout(ftp=ftp) == FTP_ROOT_DIR:
-                logger.info("   ℹ️ Root storage layout detected: uploads go to the FTP root instead of /model/.")
-    except Exception as e:
-        message = f"FTPS connection failed: {e}"
+    if ftps_error is None:
+        logger.info("   ✅ FTPS connection established.")
+        # Reuse the open session to learn the storage layout (no /model/
+        # directory means A1-style root storage) so upload failures on a
+        # reshuffled firmware are diagnosable in one glance.
+        if storage_layout == FTP_ROOT_DIR:
+            logger.info("   ℹ️ Root storage layout detected: uploads go to the FTP root instead of /model/.")
+    else:
+        message = f"FTPS connection failed: {ftps_error}"
         logger.error(f"   ❌ {message}")
         log_pin_hint()
         extra = {"certificate_fingerprint": fp} if fp else None
@@ -298,15 +331,16 @@ def cmd_doctor(args, ctx=None):
 
     configured = resolve_model(ctx.settings.printer_model)
     firmware = status.get("sw_ver")
-    modules = printer.get_version(timeout=net_timeout)
     if modules:
         ota = next((m for m in modules if isinstance(m, dict) and m.get("name") == "ota"), None) or modules[0]
         firmware = ota.get("sw_ver") or firmware
     reported = _reported_model(modules)
     if reported is not None and (configured is None or reported.key != configured.key):
+        active_printer = getattr(ctx, "printer_name", None) or requested_printer
+        printer_flag = f" --printer {display_safe(active_printer)}" if active_printer else ""
         logger.warning(
             f"   ⚠️  config.json says {ctx.settings.printer_model} but the printer reports "
-            f"{reported.full_name}: run plate setup --model {reported.key}"
+            f"{reported.full_name}: run plate setup{printer_flag} --model {reported.key}"
         )
 
     capabilities = {

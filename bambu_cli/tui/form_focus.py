@@ -18,6 +18,7 @@ from textual.widget import Widget
 from textual.widgets import Static
 
 INVALID_CLASS = "-invalid"
+HAS_ERRORS_CLASS = "shown"
 
 
 class FormScroll(VerticalScroll):
@@ -114,11 +115,13 @@ def apply_form_errors(
     if not errors:
         if error_box is not None:
             error_box.update("")
+            error_box.remove_class(HAS_ERRORS_CLASS)
         return False
 
     messages = [message for _widget_id, message in errors if message]
     if error_box is not None:
         error_box.update("\n".join(messages))
+        error_box.set_class(bool(messages), HAS_ERRORS_CLASS)
         error_box.scroll_visible(animate=False, immediate=True)
 
     first_widget: Widget | None = None
