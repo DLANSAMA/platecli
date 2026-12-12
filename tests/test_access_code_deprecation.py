@@ -278,5 +278,52 @@ class TestMigrateAccessCode(unittest.TestCase):
             self.assertEqual(f.read().strip(), "pre-existing")
 
 
+class TestPromptAccessCodeFilePathDeprecation(unittest.TestCase):
+    def test_opt_out_warns_and_requires_confirmation(self):
+        from argparse import Namespace
+        from bambu_cli.setup_cmd import common as common_mod
+
+        args = Namespace(json=False)
+        with (
+            patch.object(common_mod, "_default_access_code_file_path", return_value="/tmp/access_code"),
+            patch.object(common_mod, "_prompt_text", side_effect=["n", ""]),
+            self.assertLogs("bambu", level="WARNING") as cm,
+        ):
+            path = common_mod._prompt_access_code_file_path(args)
+        # Declining confirmation keeps file storage
+        self.assertEqual(path, "/tmp/access_code")
+        joined = "\n".join(cm.output)
+        self.assertIn("inline access_code", joined)
+        self.assertIn("deprecated", joined)
+
+    def test_opt_out_confirmed_returns_none_after_warning(self):
+        from argparse import Namespace
+        from bambu_cli.setup_cmd import common as common_mod
+
+        args = Namespace(json=False)
+        with (
+            patch.object(common_mod, "_default_access_code_file_path", return_value="/tmp/access_code"),
+            patch.object(common_mod, "_prompt_text", side_effect=["n", "y"]),
+            self.assertLogs("bambu", level="WARNING") as cm,
+        ):
+            path = common_mod._prompt_access_code_file_path(args)
+        self.assertIsNone(path)
+        joined = "\n".join(cm.output)
+        self.assertIn("inline access_code", joined)
+        self.assertIn("migrate-access-code", joined)
+
+    def test_invalid_choice_retries_then_accepts_default(self):
+        from argparse import Namespace
+        from bambu_cli.setup_cmd import common as common_mod
+
+        args = Namespace(json=False)
+        with (
+            patch.object(common_mod, "_default_access_code_file_path", return_value="/tmp/access_code"),
+            patch.object(common_mod, "_prompt_text", side_effect=["maybe", "y"]),
+        ):
+            path = common_mod._prompt_access_code_file_path(args)
+        self.assertEqual(path, "/tmp/access_code")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -151,6 +151,20 @@ def test_choosing_a_local_one_of_several_needs_no_second_question(tmp_path, monk
     assert data["printer_ip"] == "192.168.1.50"
 
 
+def test_invalid_mdns_choice_retries_and_preserves_flagged_confirmation(tmp_path, monkeypatch):
+    services = [(P1P, "192.168.1.50"), (A1, "8.8.4.4")]
+    answers = ["oops", "9", "1", "n", "192.168.1.77", "01P00AMANUAL", "87654321", "P1S"]
+    data, asked, _, error = _run_setup(tmp_path, monkeypatch, services, answers)
+    assert error is None
+    assert asked[:4] == [
+        "Choice: ",
+        "Choice: ",
+        "Choice: ",
+        "8.8.4.4 is not a local network address. Use it anyway? [y/N]: ",
+    ]
+    assert data["printer_ip"] == "192.168.1.77"
+
+
 @pytest.mark.parametrize(
     ("ip", "expected"),
     [
