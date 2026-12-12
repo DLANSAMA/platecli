@@ -518,6 +518,10 @@ def test_load_pose_model_step_success_names_after_step(tmp_path):
     assert error is None
     assert loaded.name == "widget.step"
     assert seen == [str(step)]
+    # The converted STEP directory is cached for reuse across prepare/preview/orient
+    # until invalidated, replaced, or closed.
+    assert conv_dir.exists()
+    svc.close()
     assert not conv_dir.exists()
 
 
@@ -1501,3 +1505,331 @@ async def test_orient_screen_with_buttons_fits_80x24(tmp_path):
         side = orient.query_one("#orient-side")
         assert side.outer_size.width <= 40
         assert orient.query_one("#orient-controls").outer_size.width <= 40
+
+
+# ---------------------------------------------------------------------------
+# Mesh-only preview loading & STEP conversion cache
+# ---------------------------------------------------------------------------
+
+
+def test_load_preview_mesh_skips_analyzer_and_upgrades_on_orient(tmp_path, monkeypatch):
+    """Prepare's preview loader never constructs Analyzer; OrientScreen upgrades the cached mesh once."""
+    import bambu_cli.tui.orient_model as orient_model_mod
+
+    path = _stl(tmp_path)
+    load_calls = 0
+    orig_load_model = orient_model_mod.load_model
+
+    def counting_load(p: str):
+        nonlocal load_calls
+        load_calls += 1
+        return orig_load_model(p)
+
+    monkeypatch.setattr(orient_model_mod, "load_model", counting_load)
+
+    analyzer_inits = 0
+    rank_calls = 0
+    orig_analyzer = orient_model_mod.Analyzer
+
+    class CountingAnalyzer(orig_analyzer):
+        def __init__(self, mesh):
+            nonlocal analyzer_inits
+            analyzer_inits += 1
+            super().__init__(mesh)
+
+        def rank(self):
+            nonlocal rank_calls
+            rank_calls += 1
+            return super().rank()
+
+    monkeypatch.setattr(orient_model_mod, "Analyzer", CountingAnalyzer)
+
+    svc = PipelineService(GoSteps())
+    mesh, err = svc.load_preview_mesh(path)
+    assert err is None
+    assert mesh is not None and mesh.triangle_count == 12
+    assert load_calls == 1
+    assert analyzer_inits == 0
+    assert rank_calls == 0
+
+    # Second preview call hits the cache without re-reading or ranking.
+    mesh2, err2 = svc.load_preview_mesh(path)
+    assert err2 is None and mesh2 is mesh
+    assert load_calls == 1
+    assert analyzer_inits == 0
+
+    # Opening OrientScreen upgrades the cached mesh and ranks once without re-reading the file.
+    loaded, err3 = svc.load_pose_model(path)
+    assert err3 is None and loaded is not None
+    assert loaded.mesh is mesh
+    assert load_calls == 1
+    assert analyzer_inits == 1
+    assert rank_calls == 1
+
+    # Subsequent OrientScreen open hits the pose cache directly.
+    loaded2, err4 = svc.load_pose_model(path)
+    assert err4 is None and loaded2 is loaded
+    assert load_calls == 1
+    assert analyzer_inits == 1
+    assert rank_calls == 1
+
+
+async def test_prepare_pose_worker_never_constructs_analyzer(tmp_path, monkeypatch):
+    """Normal Prepare post-slice pose preview draws the mesh without running Analyzer."""
+    import bambu_cli.tui.orient_model as orient_model_mod
+    from bambu_cli.slicer.output import SliceResult
+    from bambu_cli.tui.widgets.model_view import ModelView
+
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path, box(10, 10, 30), "tall.stl")
+    sliced = _sliced_3mf(tmp_path)
+
+    def forbidden_analyzer(*_a, **_k):
+        raise AssertionError("Analyzer must not be constructed by PrepareScreen._pose_worker")
+
+    monkeypatch.setattr(orient_model_mod, "Analyzer", forbidden_analyzer)
+
+    def fake_slice(_ns):
+        return SliceResult(
+            sliced,
+            orientation={
+                "mode": "auto",
+                "face": 1,
+                "rotations": [],
+                "turned": "90° about X",
+                "height_mm": 10.0,
+                "stable": True,
+                "rotation": [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+            },
+        )
+
+    deps = _deps(steps=GoSteps(slice=fake_slice))
+    app = PlateApp(_args(), deps=deps)
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        screen.start_prepare()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        pose_view = screen.query_one("#pose-view", ModelView)
+        assert pose_view.has_class("shown")
+        assert "from above" in str(pose_view.render())
+
+
+def test_step_prepare_preview_orient_converts_once_and_preserves_name(tmp_path):
+    """Normal Prepare + preview + OrientScreen on a STEP file calls convert_step once."""
+    _install_ready_settings(tmp_path)
+    step = tmp_path / "bracket.step"
+    step.write_text("ISO-10303-21;\n", encoding="utf-8")
+    sliced = _sliced_3mf(tmp_path)
+    conv_dirs: list[Path] = []
+    slice_namespaces: list[argparse.Namespace] = []
+
+    def convert(path: str):
+        d = tmp_path / f"bambu_step_{len(conv_dirs)}"
+        d.mkdir()
+        conv_dirs.append(d)
+        out = d / "bracket.stl"
+        write_stl(str(out), box(10, 20, 5))
+        return str(out), True
+
+    def fake_slice(ns: argparse.Namespace):
+        slice_namespaces.append(ns)
+        return sliced
+
+    svc = PipelineService(GoSteps(slice=fake_slice), convert_step=convert)
+    res = svc.prepare(
+        _args(),
+        source=str(step),
+        material="PLA",
+        quality="standard",
+        supports=False,
+        workdir=str(tmp_path / "work1"),
+    )
+    assert res.ok
+    assert len(conv_dirs) == 1
+    assert slice_namespaces[0].file == str(step)
+    assert getattr(slice_namespaces[0], "_converted_step_stl", None) == str(conv_dirs[0] / "bracket.stl")
+    assert ("Model", "bracket.step") in res.rows
+
+    # Post-slice pose preview reuses the cached STEP conversion.
+    mesh, err = svc.load_preview_mesh(str(step))
+    assert err is None and mesh is not None
+    assert len(conv_dirs) == 1
+
+    # Opening OrientScreen after Prepare reuses the cached mesh without re-converting.
+    loaded, err = svc.load_pose_model(str(step))
+    assert err is None and loaded is not None
+    assert loaded.name == "bracket.step"
+    assert loaded.mesh is mesh
+    assert len(conv_dirs) == 1
+
+    # Re-preparing the unchanged STEP file still reuses the cached STL.
+    res2 = svc.prepare(
+        _args(),
+        source=str(step),
+        material="PETG",
+        quality="standard",
+        supports=False,
+        workdir=str(tmp_path / "work2"),
+    )
+    assert res2.ok
+    assert len(conv_dirs) == 1
+    assert conv_dirs[0].exists()
+
+    svc.close()
+    assert not conv_dirs[0].exists()
+    # close() is idempotent
+    svc.close()
+
+
+def test_step_orient_before_prepare_converts_once(tmp_path):
+    """Opening OrientScreen before Prepare and then running Prepare calls convert_step once."""
+    _install_ready_settings(tmp_path)
+    step = tmp_path / "gear.stp"
+    step.write_text("ISO-10303-21;\n", encoding="utf-8")
+    sliced = _sliced_3mf(tmp_path)
+    conv_calls = 0
+    conv_dir = tmp_path / "bambu_step_orient_first"
+    seen_ns: list[argparse.Namespace] = []
+
+    def convert(path: str):
+        nonlocal conv_calls
+        conv_calls += 1
+        conv_dir.mkdir(exist_ok=True)
+        out = conv_dir / "gear.stl"
+        write_stl(str(out), box(15, 15, 10))
+        return str(out), True
+
+    svc = PipelineService(GoSteps(slice=lambda ns: (seen_ns.append(ns), sliced)[1]), convert_step=convert)
+    loaded, err = svc.load_pose_model(str(step))
+    assert err is None and loaded is not None and loaded.name == "gear.stp"
+    assert conv_calls == 1
+
+    res = svc.prepare(
+        _args(),
+        source=str(step),
+        material="PLA",
+        quality="standard",
+        supports=False,
+        workdir=str(tmp_path / "work"),
+    )
+    assert res.ok
+    assert conv_calls == 1
+    assert seen_ns[0].file == str(step)
+    assert getattr(seen_ns[0], "_converted_step_stl", None) == str(conv_dir / "gear.stl")
+
+    mesh, err = svc.load_preview_mesh(str(step))
+    assert err is None and mesh is loaded.mesh
+    assert conv_calls == 1
+
+    svc.close()
+    assert not conv_dir.exists()
+
+
+def test_step_modification_and_model_switch_invalidate_and_clean_stale_dirs(tmp_path):
+    """Editing a STEP file or switching models invalidates caches and deletes stale temp dirs."""
+    step = tmp_path / "part.step"
+    step.write_text("v1", encoding="utf-8")
+    dirs: list[Path] = []
+
+    def convert(path: str):
+        d = tmp_path / f"bambu_step_{len(dirs)}"
+        d.mkdir()
+        dirs.append(d)
+        out = d / "part.stl"
+        write_stl(str(out), box(10 + len(dirs), 10, 10))
+        return str(out), True
+
+    svc = PipelineService(GoSteps(), convert_step=convert)
+    mesh1, err = svc.load_preview_mesh(str(step))
+    assert err is None and mesh1 is not None
+    assert len(dirs) == 1 and dirs[0].exists()
+
+    # Modify the source STEP file on disk: size and mtime change.
+    step.write_text("v2-modified-content", encoding="utf-8")
+    os.utime(step, ns=(2_000_000_000, 2_000_000_000))
+
+    mesh2, err = svc.load_preview_mesh(str(step))
+    assert err is None and mesh2 is not None and mesh2 is not mesh1
+    assert len(dirs) == 2
+    assert not dirs[0].exists()
+    assert dirs[1].exists()
+
+    # Switching to a different model (STL) replaces the single-entry cache and cleans up the STEP dir.
+    other = _stl(tmp_path, box(5, 5, 5), "other.stl")
+    mesh3, err = svc.load_preview_mesh(other)
+    assert err is None and mesh3 is not None
+    assert not dirs[1].exists()
+
+
+def test_step_deleted_file_and_missing_cached_stl_cleanup(tmp_path):
+    """Deleting a cached STEP file cleans its temp dir; deleting the cached STL triggers clean re-conversion."""
+    step = tmp_path / "removable.step"
+    step.write_text("v1", encoding="utf-8")
+    dirs: list[Path] = []
+
+    def convert(path: str):
+        if not os.path.isfile(path):
+            return None, False
+        d = tmp_path / f"bambu_step_rec_{len(dirs)}"
+        d.mkdir()
+        dirs.append(d)
+        out = d / "removable.stl"
+        write_stl(str(out), box(10, 10, 10))
+        return str(out), True
+
+    svc = PipelineService(GoSteps(), convert_step=convert)
+    loaded, err = svc.load_pose_model(str(step))
+    assert err is None and loaded is not None
+    assert len(dirs) == 1 and dirs[0].exists()
+
+    # Remove the cached STL externally while keeping the STEP file unchanged,
+    # then force a preview reload by clearing preview cache (simulating prepare).
+    (dirs[0] / "removable.stl").unlink()
+    stl_path, conv_err, uncached = svc._ensure_step_stl(str(step))
+    assert conv_err is None and uncached is None and stl_path is not None
+    assert len(dirs) == 2
+    assert not dirs[0].exists() and dirs[1].exists()
+
+    # Deleting the source STEP file on disk invalidates all caches and removes the temp dir.
+    step.unlink()
+    missing, miss_err = svc.load_pose_model(str(step))
+    assert missing is None and miss_err
+    assert not dirs[1].exists()
+
+
+def test_step_prepare_conversion_failure_aborts_without_slicing(tmp_path):
+    """When STEP conversion fails in PipelineService.prepare, slice is not called and error is returned."""
+    _install_ready_settings(tmp_path)
+    step = tmp_path / "broken.step"
+    step.write_text("bad", encoding="utf-8")
+    slice_called = False
+    conv_calls = 0
+
+    def fail_convert(_path: str):
+        nonlocal conv_calls
+        conv_calls += 1
+        return None, False
+
+    def fake_slice(_ns):
+        nonlocal slice_called
+        slice_called = True
+        return _sliced_3mf(tmp_path)
+
+    svc = PipelineService(GoSteps(slice=fake_slice), convert_step=fail_convert)
+    res = svc.prepare(
+        _args(),
+        source=str(step),
+        material="PLA",
+        quality="standard",
+        supports=False,
+        workdir=str(tmp_path / "work"),
+    )
+    assert not res.ok
+    assert "STEP" in (res.error or "")
+    assert conv_calls == 1
+    assert not slice_called
