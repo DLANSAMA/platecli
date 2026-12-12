@@ -17,17 +17,73 @@ import contextlib
 import json
 import ssl
 import threading
+import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
-from bambu_cli.errors import PrinterStatusIncomplete
+from bambu_cli.errors import BambuError, PrinterStatusIncomplete
 from bambu_cli.logging_utils import logger
 from bambu_cli.protocols.mqtt_cmd import _REQUIRED_STATUS_KEYS, _teardown_mqtt_client, decode_report, status_is_complete
-from bambu_cli.report_compat import normalize_report
+from bambu_cli.report_compat import developer_mode, normalize_report
 from bambu_cli.tlspin import classify_tls_error
 from bambu_cli.utils import get_sequence_id
 
 ClientFactory = Callable[[Any], Any]
+
+
+@dataclass
+class PrintCommandResult:
+    """Outcome of an at-most-once ``project_file`` publish on a held session."""
+
+    accepted: bool = False
+    published: bool = False
+    connect_failed: bool = False
+    reject_reason: str | None = None
+    print_error: Any = None
+    developer_off: bool = False
+    developer_on: bool = False
+    ack_ok: bool = False
+    error: Exception | None = None
+
+
+class _PrintAckCollector:
+    """Per-call collector inspecting ``print`` reports for ``project_file`` acks."""
+
+    def __init__(self) -> None:
+        self.print_error: Any = None
+        self.reject_reason: str | None = None
+        self.command_accepted = threading.Event()
+        self.wake = threading.Event()
+        self.ack_seen = False
+        self.ack_ok = False
+        self.developer_off = False
+        self.developer_on = False
+
+    def handle_print_report(self, raw_print: dict[str, Any], normalized_print: dict[str, Any]) -> None:
+        is_ack = raw_print.get("command") == "project_file"
+        if is_ack:
+            self.ack_seen = True
+        mode = developer_mode(raw_print)
+        if mode is True:
+            self.developer_on = True
+        elif mode is False and not self.ack_ok:
+            self.developer_off = True
+            self.wake.set()
+        pe = raw_print.get("print_error", 0)
+        stale_snapshot = status_is_complete(normalized_print) and not self.ack_seen and not is_ack
+        if pe and pe != 0 and not stale_snapshot:
+            self.print_error = pe
+            self.command_accepted.set()
+            self.wake.set()
+        if is_ack:
+            result = raw_print.get("result")
+            if isinstance(result, str) and result.strip().lower() not in ("", "success"):
+                self.reject_reason = str(raw_print.get("reason") or result)
+            elif not pe:
+                self.ack_ok = True
+            self.command_accepted.set()
+            self.wake.set()
 
 
 class MqttSession:
@@ -59,6 +115,7 @@ class MqttSession:
         self._publish_event = threading.Event()
         self._version_modules: Any = None
         self._version_event = threading.Event()
+        self._print_ack_collector: _PrintAckCollector | None = None
         self._connect_failed = False
         self._closed: bool = False
         self._close_event = threading.Event()
@@ -88,6 +145,9 @@ class MqttSession:
             self._status_event.set()
             self._publish_event.set()
             self._version_event.set()
+            if self._print_ack_collector is not None:
+                self._print_ack_collector.wake.set()
+                self._print_ack_collector.command_accepted.set()
         if self._op_lock.acquire(blocking=False):
             try:
                 self._reset_client()
@@ -182,16 +242,22 @@ class MqttSession:
         if isinstance(info, dict) and info.get("command") == "get_version" and "module" in info:
             self._version_modules = info["module"]
             self._version_event.set()
-        print_data = data.get("print")
-        if not isinstance(print_data, dict):
+        raw_print = data.get("print")
+        if not isinstance(raw_print, dict):
             return
-        print_data = normalize_report(print_data)
+        print_data = normalize_report(raw_print)
         with self._state_lock:
             self._print_state.update(print_data)
             complete = status_is_complete(self._print_state)
             if self._awaiting_status and (complete or not self._awaiting_require_complete):
                 self._awaiting_status = False
                 self._status_event.set()
+            collector = self._print_ack_collector
+        if collector is not None:
+            try:
+                collector.handle_print_report(raw_print, print_data)
+            except Exception as exc:
+                logger.warning(f"MQTT message handling error: {exc}")
 
     def _record_non_command_mid(self, info: Any) -> None:
         mid = getattr(info, "mid", None)
@@ -516,3 +582,104 @@ class MqttSession:
                     if attempt < retries and self._sleep_or_cancel(2**attempt):
                         return None
             return None
+
+    def send_print_command(self, payload: str, *, timeout: float) -> PrintCommandResult:
+        """Publish ``payload`` with QoS 1 at most once on the held session and wait for ack.
+
+        Reuses the live client or reconnects once via ``ensure_connected`` if the
+        connection dropped before anything was published. Never retries after
+        ``published`` becomes ``True``; if the wait times out or an error occurs
+        after publishing, tears down the client via ``_reset_client()`` so paho's
+        in-flight QoS-1 queue cannot resend ``project_file``.
+        """
+        from bambu_cli.protocols.mqtt_print import DEVELOPER_MODE_ACK_GRACE_S
+
+        with self._op_scope():
+            if self._close_event.is_set():
+                return PrintCommandResult(accepted=False, published=False)
+            collector = _PrintAckCollector()
+            published = False
+            try:
+                if not self.ensure_connected(timeout):
+                    failed_broker = getattr(self, "_connect_failed", False)
+                    self._reset_client()
+                    return PrintCommandResult(
+                        accepted=False,
+                        published=False,
+                        connect_failed=failed_broker,
+                    )
+                client = self._client
+                if client is None or not self._live:
+                    self._reset_client()
+                    return PrintCommandResult(accepted=False, published=False)
+
+                with self._state_lock:
+                    if self._closed or self._close_event.is_set():
+                        return PrintCommandResult(accepted=False, published=False)
+                    self._print_ack_collector = collector
+
+                if not published:
+                    published = True
+                    info = client.publish(
+                        f"device/{self._printer.serial}/request",
+                        payload,
+                        qos=1,
+                    )
+                    self._record_non_command_mid(info)
+                    rc = getattr(info, "rc", 0)
+                    if isinstance(rc, int) and not isinstance(rc, bool) and rc != 0:
+                        raise OSError(f"MQTT publish failed with rc={rc}")
+
+                started = time.monotonic()
+                accepted = collector.wake.wait(timeout)
+                if (
+                    accepted
+                    and not self._close_event.is_set()
+                    and collector.developer_off
+                    and not collector.command_accepted.is_set()
+                ):
+                    remaining = max(0.0, timeout - (time.monotonic() - started))
+                    collector.command_accepted.wait(min(DEVELOPER_MODE_ACK_GRACE_S, remaining))
+
+                has_reply = bool(
+                    collector.ack_ok
+                    or collector.print_error
+                    or collector.reject_reason is not None
+                    or collector.developer_off
+                )
+                if (not accepted and not collector.wake.is_set()) or (self._close_event.is_set() and not has_reply):
+                    self._reset_client()
+                    return PrintCommandResult(
+                        accepted=False,
+                        published=True,
+                        developer_on=collector.developer_on,
+                        developer_off=collector.developer_off,
+                    )
+
+                return PrintCommandResult(
+                    accepted=True,
+                    published=True,
+                    reject_reason=collector.reject_reason,
+                    print_error=collector.print_error,
+                    developer_off=collector.developer_off,
+                    developer_on=collector.developer_on,
+                    ack_ok=collector.ack_ok,
+                )
+            except Exception as exc:
+                self._reset_client()
+                if not published:
+                    if isinstance(exc, BambuError):
+                        raise
+                    tls_err = classify_tls_error(exc, transport="mqtt", during_connect=True)
+                    if tls_err is not None:
+                        raise tls_err from exc
+                return PrintCommandResult(
+                    accepted=False,
+                    published=published,
+                    developer_on=collector.developer_on,
+                    developer_off=collector.developer_off,
+                    error=exc,
+                )
+            finally:
+                with self._state_lock:
+                    self._print_ack_collector = None

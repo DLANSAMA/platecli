@@ -797,6 +797,7 @@ def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
     state = _init_job_state(ctx, args, steps, control=control)
     _validate_job_inputs(state)
 
+    held_printer = None
     try:
         if getattr(args, "dry_run", False) and _is_http_url(state.source):
             _dry_run_url_source(state)
@@ -822,9 +823,27 @@ def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
                 f"Unsupported source file type '{state.ext or 'none'}'. Supported types: {supported}",
             )
 
+        if (
+            getattr(args, "confirm", False)
+            and not getattr(args, "upload_only", False)
+            and not getattr(args, "dry_run", False)
+        ):
+            try:
+                candidate = ctx.printer()
+                hold_mqtt = getattr(candidate, "hold_mqtt", None)
+                if callable(hold_mqtt):
+                    hold_mqtt()
+                    held_printer = candidate
+            except (BambuError, RuntimeError):
+                held_printer = None
+
         remote_name = _upload_printable(state)
         return _dispatch_print(state, remote_name)
     finally:
+        if held_printer is not None:
+            release_mqtt = getattr(held_printer, "release_mqtt", None)
+            if callable(release_mqtt):
+                release_mqtt()
         if os.environ.get("BAMBU_KEEP_WORKDIR") != "1":
             for temp_dir in state.temp_dirs:
                 if temp_dir and os.path.exists(temp_dir):
