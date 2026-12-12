@@ -1169,6 +1169,194 @@ async def test_model_view_backdrop_follows_a_light_theme():
         assert min(backdrop) > 200  # a pale backdrop, not a black box on a light screen
 
 
+def test_pose_editor_queue_helpers_defer_planning_and_apply_plan(tmp_path, monkeypatch):
+    from bambu_cli.mesh import plan_orientation as real_plan
+
+    loaded = _loaded(tmp_path, box(60, 40, 3))
+    ed = om.PoseEditor(loaded)
+    initial_plan = ed.plan
+    assert ed.planned_request == om.DEFAULT_REQUEST
+
+    # Queue helpers must not invoke plan_orientation.
+    monkeypatch.setattr(om, "plan_orientation", lambda *_a, **_kw: pytest.fail("queue helper must not call plan_orientation"))
+
+    ed.queue_turn("z", 15.0)
+    assert ed.request == OrientRequest(mode="auto", rotations=(("z", 15.0),))
+    assert ed.planned_request == om.DEFAULT_REQUEST
+    assert ed.plan is initial_plan
+
+    # Pressing f/F while a rotation plan is pending falls back cleanly to face 1 / last face.
+    ed.queue_next_face(1)
+    assert ed.request == OrientRequest(face=1)
+    ed.queue_turn("z", 15.0)
+    ed.queue_auto()
+    ed.queue_turn("z", 15.0)
+    ed.queue_next_face(-1)
+    assert ed.request == OrientRequest(face=ed.face_count)
+
+    ed.queue_auto()
+    assert ed.request == OrientRequest(mode="auto")
+    ed.queue_reset()
+    assert ed.request == OrientRequest(mode="keep")
+
+    new_plan = real_plan(loaded.mesh, ed.request, loaded.analyzer)
+    ed.apply_plan(ed.request, new_plan)
+    assert ed.plan is new_plan
+    assert ed.planned_request == OrientRequest(mode="keep")
+
+
+def test_analyzer_concurrent_plan_orientation_is_thread_safe(tmp_path):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from bambu_cli.mesh import plan_orientation as real_plan
+
+    loaded = _loaded(tmp_path, box(30, 20, 10))
+    requests = [OrientRequest(mode="auto", rotations=(("z", float(15 * (i % 6))),)) for i in range(12)]
+    barrier = threading.Barrier(len(requests))
+
+    def _run(req: OrientRequest):
+        barrier.wait()
+        return real_plan(loaded.mesh, req, loaded.analyzer)
+
+    with ThreadPoolExecutor(max_workers=len(requests)) as pool:
+        plans = list(pool.map(_run, requests))
+    assert len(plans) == len(requests)
+    for req, plan in zip(requests, plans, strict=True):
+        expected = real_plan(loaded.mesh, req, loaded.analyzer)
+        assert plan.rotation == expected.rotation
+        assert plan.translation == expected.translation
+
+
+async def test_orient_screen_runs_plan_orientation_off_main_thread(tmp_path, monkeypatch):
+    import threading
+
+    import bambu_cli.tui.screens.orient as orient_screen_mod
+    from bambu_cli.mesh import plan_orientation as real_plan
+
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    main_tid = threading.main_thread().ident
+    plan_calls: list[tuple[OrientRequest, int | None]] = []
+
+    def tracking_plan(mesh, request, analyzer=None):
+        plan_calls.append((request, threading.get_ident()))
+        return real_plan(mesh, request, analyzer)
+
+    monkeypatch.setattr(om, "plan_orientation", tracking_plan)
+    monkeypatch.setattr(orient_screen_mod, "plan_orientation", tracking_plan)
+
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path))))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        # Reopen with a custom saved pose: PoseEditor init must run in _load_worker.
+        custom = OrientRequest(mode="auto", rotations=(("z", 15.0),))
+        screen.orientation = custom
+        screen._orientation_source = stl
+        await _orient(pilot, screen)
+        assert isinstance(app.screen, OrientScreen)
+        assert len(plan_calls) == 1
+        assert plan_calls[0][0] == custom
+        assert plan_calls[0][1] != main_tid
+
+        # View-only change (v) must NOT re-run plan_orientation when already planned.
+        before_view = len(plan_calls)
+        await pilot.press("v")
+        await _settle(pilot)
+        assert len(plan_calls) == before_view
+
+        # Rotation, face, auto, and reset keypresses must plan on background threads.
+        for key in ("right_square_bracket", "x", "f", "a", "0"):
+            await pilot.press(key)
+            await _settle(pilot)
+        assert len(plan_calls) >= before_view + 5
+        assert all(tid != main_tid for _, tid in plan_calls)
+
+
+async def test_rapid_keypresses_coalesce_drop_stale_workers_and_preserve_view(tmp_path, monkeypatch):
+    import threading
+
+    import bambu_cli.tui.screens.orient as orient_screen_mod
+    from bambu_cli.mesh import plan_orientation as real_plan
+
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    first_spin = OrientRequest(mode="auto", rotations=(("z", 15.0),))
+    entered_first_spin = threading.Event()
+    release_first_spin = threading.Event()
+    drawn_rotations: list[tuple[str, object]] = []
+    real_draw = orient_screen_mod.draw_model
+
+    def gated_plan(mesh, request, analyzer=None):
+        if request == first_spin and not entered_first_spin.is_set():
+            entered_first_spin.set()
+            release_first_spin.wait(timeout=5.0)
+        return real_plan(mesh, request, analyzer)
+
+    def tracking_draw(mesh, rotation, columns, rows, *, view="iso", background=None):
+        drawn_rotations.append((view, rotation))
+        return real_draw(mesh, rotation, columns, rows, view=view, background=background)
+
+    monkeypatch.setattr(orient_screen_mod, "plan_orientation", gated_plan)
+    monkeypatch.setattr(orient_screen_mod, "draw_model", tracking_draw)
+
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path))))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        await _orient(pilot, screen)
+        orient = app.screen
+        assert isinstance(orient, OrientScreen)
+        drawn_rotations.clear()
+
+        # First spin blocks in the worker; rapid spins + view change arrive while it is in flight.
+        await pilot.press("right_square_bracket")
+        assert entered_first_spin.wait(timeout=5.0)
+        await pilot.press("right_square_bracket", "right_square_bracket", "v")
+        expected_req = OrientRequest(mode="auto", rotations=(("z", 45.0),))
+        assert orient.editor is not None
+        assert orient.editor.request == expected_req
+        assert orient.editor.view == "front"
+
+        # Release the superseded first-spin worker and settle.
+        release_first_spin.set()
+        await _settle(pilot)
+
+        # Superseded worker did not overwrite the latest plan or view, and skipped drawing.
+        expected_plan = real_plan(orient.editor.loaded.mesh, expected_req, orient.editor.loaded.analyzer)
+        assert orient.editor.planned_request == expected_req
+        assert orient.editor.plan.rotation == expected_plan.rotation
+        assert orient.editor.view == "front"
+        assert drawn_rotations[-1] == ("front", expected_plan.rotation)
+        stale_plan = real_plan(orient.editor.loaded.mesh, first_spin, orient.editor.loaded.analyzer)
+        assert all(rot != stale_plan.rotation for _, rot in drawn_rotations)
+        assert "z+45°" in _text(orient.query_one("#orient-facts", Static))
+
+        # Enter immediately returns the latest request even if a worker is still blocked.
+        second_block = OrientRequest(mode="auto", rotations=(("z", 60.0),))
+        entered_second = threading.Event()
+        release_second = threading.Event()
+
+        def gated_second(mesh, request, analyzer=None):
+            if request == second_block and not entered_second.is_set():
+                entered_second.set()
+                release_second.wait(timeout=5.0)
+            return real_plan(mesh, request, analyzer)
+
+        monkeypatch.setattr(orient_screen_mod, "plan_orientation", gated_second)
+        await pilot.press("right_square_bracket")
+        assert entered_second.wait(timeout=5.0)
+        await pilot.press("right_square_bracket", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, PrepareScreen)
+        assert screen.orientation == OrientRequest(mode="auto", rotations=(("z", 75.0),))
+        release_second.set()
+        await _settle(pilot)
+
+
 async def test_orient_buttons_drive_every_action_via_tab_and_enter(tmp_path):
     """A keyboard-only user can complete every orientation action with Tab and Enter."""
     _install_ready_settings(tmp_path)

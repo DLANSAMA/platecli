@@ -142,6 +142,7 @@ class PoseEditor:
     def __init__(self, loaded: LoadedPoseModel, request: OrientRequest | None = None) -> None:
         self.loaded = loaded
         self.view = VIEW_ORDER[0]
+        self._planned_request: OrientRequest = DEFAULT_REQUEST
         start = request or DEFAULT_REQUEST
         try:
             self._set(start)
@@ -152,10 +153,52 @@ class PoseEditor:
     def _set(self, request: OrientRequest) -> None:
         self.plan: OrientPlan = plan_orientation(self.loaded.mesh, request, self.loaded.analyzer)
         self.request = request
+        self._planned_request = request
+
+    @property
+    def planned_request(self) -> OrientRequest:
+        """The request that ``self.plan`` was last computed for."""
+        return self._planned_request
+
+    def apply_plan(self, request: OrientRequest, plan: OrientPlan) -> None:
+        """Install a plan computed off the UI thread for ``request``."""
+        self.plan = plan
+        self._planned_request = request
 
     @property
     def face_count(self) -> int:
         return len(self.plan.faces)
+
+    def _next_face_request(self, step: int = 1) -> OrientRequest | None:
+        count = self.face_count
+        if count == 0:
+            return None
+        if self.request.face is None:
+            target = 1 if step > 0 else count
+            current_face = self.plan.face if self._planned_request == self.request else None
+            if target == current_face and count > 1:
+                target = target % count + 1 if step > 0 else target - 1
+        else:
+            target = (self.request.face - 1 + step) % count + 1
+        return OrientRequest(face=target)
+
+    def queue_next_face(self, step: int = 1) -> None:
+        """Advance the requested face without running ``plan_orientation``."""
+        request = self._next_face_request(step)
+        if request is not None:
+            self.request = request
+
+    def queue_turn(self, axis: str, degrees: float) -> None:
+        """Append a turn to the requested pose without running ``plan_orientation``."""
+        self.request = with_turn(self.request, axis, degrees)
+
+    def queue_auto(self) -> None:
+        """Request the auto pose without running ``plan_orientation``."""
+        self.request = OrientRequest(mode="auto")
+
+    def queue_reset(self) -> None:
+        """Request the exported pose without running ``plan_orientation``."""
+        self.request = OrientRequest(mode="keep")
 
     def next_face(self, step: int = 1) -> None:
         """Lay the model on the next (or previous) ranked face; turns are cleared.
@@ -163,16 +206,9 @@ class PoseEditor:
         From a pose no face was chosen for (as exported, or turned by hand),
         ``f`` starts at face 1, the best, and ``F`` at the last.
         """
-        count = self.face_count
-        if count == 0:
-            return
-        if self.request.face is None:
-            target = 1 if step > 0 else count
-            if target == self.plan.face and count > 1:
-                target = target % count + 1 if step > 0 else target - 1
-        else:
-            target = (self.request.face - 1 + step) % count + 1
-        self._set(OrientRequest(face=target))
+        request = self._next_face_request(step)
+        if request is not None:
+            self._set(request)
 
     def turn(self, axis: str, degrees: float) -> None:
         self._set(with_turn(self.request, axis, degrees))
