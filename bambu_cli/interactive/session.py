@@ -47,7 +47,8 @@ from bambu_cli.interactive.core import ams_change_problem as _ams_change_problem
 from bambu_cli.interactive.core import build_job_namespace as _build_job_namespace
 from bambu_cli.interactive.core import cleanup_workdir as _cleanup_workdir
 from bambu_cli.interactive.core import decline_message as _decline_message
-from bambu_cli.interactive.core import detect_ams_material as _detect_ams_material
+from bambu_cli.interactive.core import detect_ams_inventory as _detect_ams_inventory
+from bambu_cli.interactive.core import detect_ams_material as _detect_ams_material  # noqa: F401
 from bambu_cli.interactive.core import make_workdir as _make_workdir
 from bambu_cli.interactive.core import match_material_preset as _match_material_preset  # noqa: F401
 from bambu_cli.interactive.core import preserve_printable as _preserve_printable  # noqa: F401
@@ -117,14 +118,16 @@ def _check(value: Any) -> Any:
 
 def _step_preflight(args: argparse.Namespace, deps: GoDeps) -> None:
     """Verify printer config before collecting answers (slicer is checked only when slicing)."""
-    from bambu_cli.config import load_config
-    from bambu_cli.context import current_settings
+    from bambu_cli.config import has_unresolved_multi_printer, load_config
+    from bambu_cli.context import current_raw_config, current_settings
 
     prompts = deps.get_prompts()
     simulation = bool(getattr(args, "sim", False))
 
     settings = current_settings()
     if settings.printer_ip == "0.0.0.0" and not simulation:
+        if has_unresolved_multi_printer(current_raw_config()):
+            return
         prompts.print("No printer configured yet — let's set one up.")
         answer = _check(prompts.confirm("Run setup now?", default=True))
         if answer:
@@ -154,12 +157,16 @@ def _check_local_source_slicer(state: WizardState) -> None:
     URLs and .zip archives may hold pre-sliced files, so they are checked in
     ``slice_fetched_model`` once downloaded/extracted.
     """
+    from bambu_cli.config import has_unresolved_multi_printer
     from bambu_cli.constants import ARCHIVE_DOWNLOAD_EXTENSIONS
-    from bambu_cli.context import current_settings
+    from bambu_cli.context import current_printer_name, current_raw_config, current_settings
     from bambu_cli.download import _is_http_url
     from bambu_cli.download.naming import _file_extension
     from bambu_cli.job.predict import _path_would_slice
     from bambu_cli.paths import expand_path
+
+    if current_printer_name() is None and has_unresolved_multi_printer(current_raw_config()):
+        return
 
     source = state.source
     if not source or _is_http_url(source):
@@ -222,10 +229,11 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
     if isinstance(printers, dict) and len(printers) > 1:
         profile_names = [name for name, entry in printers.items() if isinstance(entry, dict)]
         if len(profile_names) > 1:
-            active = current_printer_name()
-            if active not in profile_names:
+            current_active = current_printer_name()
+            default_choice = current_active if current_active in profile_names else None
+            if default_choice is None:
                 raw_default = raw_cfg.get("default_printer")
-                active = (
+                default_choice = (
                     raw_default if isinstance(raw_default, str) and raw_default in profile_names else profile_names[0]
                 )
             prompts.print("Configured printers:")
@@ -236,10 +244,10 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
                 full_name = model_info.get("full_name", raw_model or "printer")
                 ip = entry.get("printer_ip", "0.0.0.0")
                 nozzle = entry.get("nozzle", entry.get("nozzle_size", "0.4"))
-                tag = "  (active)" if name == active else ""
+                tag = "  (active)" if name == current_active else ""
                 prompts.print(f"  {name} — {full_name} at {ip} ({nozzle}mm nozzle){tag}")
-            chosen = str(_check(prompts.choice("Printer", profile_names, default=active)))
-            if chosen != active:
+            chosen = str(_check(prompts.choice("Printer", profile_names, default=default_choice)))
+            if chosen != current_active:
                 apply_config(raw_cfg, printer_name=chosen)
                 problem = _slicer_preflight_problem(current_settings())
                 if problem:
@@ -262,19 +270,61 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
 # ---------------------------------------------------------------------------
 
 
+def _prompt_material_preset(prompts: Any, *, default: str = "PLA", detected: str | None = None) -> str:
+    for name in _MATERIAL_CHOICES:
+        note = "  (detected in AMS)" if name == detected else ""
+        prompts.print(f"  {name} — {_MATERIAL_GUIDANCE[name]}{note}")
+    return str(_check(prompts.choice("Material", _MATERIAL_CHOICES, default=default)))
+
+
 def _step_material(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
     prompts = deps.get_prompts()
     detector = deps.get_steps().get_ams_material()
 
-    detected, slot = _detect_ams_material(detector, args)
-    state.detected_ams_material = detected
-    state.detected_ams_slot = slot
+    inventory = _detect_ams_inventory(detector, args)
+    state.detected_ams_material = inventory.detected_material
+    state.detected_ams_slot = inventory.detected_slot
+
+    if inventory.trays:
+        for tray in inventory.trays:
+            details = [display_safe(tray.material_type)]
+            if tray.color:
+                details.append(f"#{tray.color}")
+            if tray.remain is not None:
+                details.append(f"{tray.remain}%")
+            tag = "  (active)" if tray.active else ""
+            prompts.print(f"  {tray.label} — {', '.join(details)}{tag}")
+        prompts.print("  external — External spool")
+
+        choices = [tray.label for tray in inventory.trays] + ["external"]
+        active_tray = next((tray for tray in inventory.trays if tray.active), None)
+        default_feed = active_tray.label if active_tray is not None else "external"
+        feed = str(_check(prompts.choice("Filament source", choices, default=default_feed)))
+
+        by_label = {tray.label: tray for tray in inventory.trays}
+        if feed in by_label:
+            chosen = by_label[feed]
+            state.selected_ams_slot = chosen.slot
+            state.selected_ams_material = chosen.material_type
+            state.selected_external_spool = False
+            if chosen.preset is not None:
+                state.material = chosen.preset
+                return
+            state.material = _prompt_material_preset(prompts, default="PLA")
+            return
+        if feed == "external":
+            state.selected_ams_slot = None
+            state.selected_ams_material = None
+            state.selected_external_spool = True
+            state.material = _prompt_material_preset(prompts, default="PLA")
+            return
+        if feed in _MATERIAL_CHOICES:
+            state.material = feed
+            return
+
+    detected = inventory.detected_material
     default = detected if detected is not None else "PLA"
-    for name in _MATERIAL_CHOICES:
-        note = "  (detected in AMS)" if name == detected else ""
-        prompts.print(f"  {name} — {_MATERIAL_GUIDANCE[name]}{note}")
-    answer = _check(prompts.choice("Material", _MATERIAL_CHOICES, default=default))
-    state.material = str(answer)
+    state.material = _prompt_material_preset(prompts, default=default, detected=detected)
 
 
 # ---------------------------------------------------------------------------
