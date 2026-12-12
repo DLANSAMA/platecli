@@ -635,3 +635,169 @@ def test_ams_change_problem_names_what_changed(material, slot, expected):
     problem = core.ams_change_problem(_reader(material, slot), argparse.Namespace(), _fed_state())
     assert problem is not None and expected in problem
     assert "not started" in problem
+
+
+# ---------------------------------------------------------------------------
+# Unified filament source selector (classic AMS inventory + explicit feed)
+# ---------------------------------------------------------------------------
+
+
+def test_parse_loaded_ams_trays_filters_empty_ht_and_out_of_range():
+    payload = {
+        "ams": {
+            "tray_now": "0",
+            "ams": [
+                {
+                    "id": "1",
+                    "tray": [
+                        {"id": "0", "tray_type": "ABS", "tray_color": "112233FF", "remain": 50},
+                    ],
+                },
+                {
+                    "id": "0",
+                    "tray": [
+                        {"id": "0", "tray_type": "PLA", "tray_color": "F2F2F2FF", "remain": 80},
+                        {"id": "1", "tray_type": "PETG", "tray_color": "0000FFFF", "remain": -1},
+                        {"id": "2", "tray_type": "", "tray_color": "00000000", "remain": 0},
+                        {"id": "3", "tray_type": "PLA-CF", "tray_color": "101010FF", "remain": 120},
+                    ],
+                },
+                {
+                    "id": "128",  # AMS HT unit must be excluded
+                    "tray": [{"id": "0", "tray_type": "PA-CF", "tray_color": "222222FF", "remain": 90}],
+                },
+                {
+                    "id": "4",  # slot 16 > MAX_AMS_SLOT_INDEX (15) must be excluded
+                    "tray": [{"id": "0", "tray_type": "PLA", "tray_color": "FFFFFFFF", "remain": 70}],
+                },
+            ],
+        }
+    }
+    trays = core.parse_loaded_ams_trays(payload)
+    assert [(t.slot, t.label, t.material_type, t.preset, t.color, t.remain, t.active) for t in trays] == [
+        (0, "A1", "PLA", "PLA", "F2F2F2", 80, True),
+        (1, "A2", "PETG", "PETG", "0000FF", None, False),
+        (3, "A4", "PLA-CF", None, "101010", 100, False),
+        (4, "B1", "ABS", "ABS", "112233", 50, False),
+    ]
+
+
+def test_read_loaded_ams_trays_swallows_errors(tmp_path, monkeypatch):
+    _install_ready_settings(tmp_path)
+
+    class BoomPrinter:
+        def status(self):
+            raise RuntimeError("mqtt down")
+
+    monkeypatch.setattr("bambu_cli.context.RuntimeContext.printer", lambda self: BoomPrinter())
+    assert core.read_loaded_ams_trays(_args()) == []
+
+
+def test_explicit_feed_selection_honors_tray_external_and_bounds(tmp_path):
+    _install_ready_settings(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+
+    # Same-material non-active tray A3 (slot 2) overrides active A1 (slot 0).
+    same_mat = core.WizardState(
+        printable_path=sliced,
+        sliced=True,
+        material="PLA",
+        detected_ams_material="PLA",
+        detected_ams_slot=0,
+        selected_ams_slot=2,
+        selected_ams_material="PLA",
+    )
+    assert core.ams_feed_slot(same_mat) == 2
+    assert core.feed_line(same_mat) == "AMS A3 (PLA)"
+    ns = core.build_job_namespace(same_mat, _args(), confirm=True)
+    assert ns.use_ams is True
+    assert ns.ams_mapping == "2"
+
+    # Explicit External spool overrides matching detected AMS tray.
+    ext = core.WizardState(
+        printable_path=sliced,
+        sliced=True,
+        material="PLA",
+        detected_ams_material="PLA",
+        detected_ams_slot=0,
+        selected_external_spool=True,
+    )
+    assert core.ams_feed_slot(ext) is None
+    assert core.feed_line(ext) == "External spool"
+    ext_ns = core.build_job_namespace(ext, _args(), confirm=True)
+    assert not getattr(ext_ns, "use_ams", False)
+    assert getattr(ext_ns, "ams_mapping", None) is None
+
+    # Out-of-range classic slot (>15 / AMS HT) is never mapped.
+    ht = core.WizardState(
+        printable_path=sliced,
+        sliced=True,
+        material="PLA",
+        selected_ams_slot=128,
+        selected_ams_material="PLA",
+    )
+    assert core.ams_feed_slot(ht) is None
+
+
+def test_state_matches_prepare_inputs_checks_selected_ams_slot():
+    state = core.WizardState(
+        source="cube.stl",
+        material="PLA",
+        quality="standard",
+        supports=False,
+        sliced=True,
+        selected_ams_slot=2,
+        selected_ams_material="PLA",
+    )
+    assert (
+        core.state_matches_prepare_inputs(
+            state,
+            source="cube.stl",
+            material="PLA",
+            quality="standard",
+            supports=False,
+            selected_ams_slot=2,
+        )
+        is True
+    )
+    assert (
+        core.state_matches_prepare_inputs(
+            state,
+            source="cube.stl",
+            material="PLA",
+            quality="standard",
+            supports=False,
+            selected_ams_slot=0,
+        )
+        is False
+    )
+
+
+def test_ams_change_problem_verifies_specific_non_active_slot():
+    trays = [
+        core.AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FFFFFF", remain=80, active=True),
+        core.AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", color="0000FF", remain=60, active=False),
+    ]
+    state = core.WizardState(
+        material="PETG",
+        detected_ams_material="PLA",
+        detected_ams_slot=0,
+        selected_ams_slot=1,
+        selected_ams_material="PETG",
+    )
+    # Non-active slot 1 still holds PETG -> allowed even though A1 is active.
+    assert core.ams_change_problem(lambda _args: trays, argparse.Namespace(), state) is None
+
+    # Slot 1 was emptied -> refused.
+    emptied = [trays[0]]
+    problem = core.ams_change_problem(lambda _args: emptied, argparse.Namespace(), state)
+    assert problem is not None and "PETG in AMS A2 is no longer loaded" in problem
+
+    # Slot 1 was swapped to PLA -> refused.
+    swapped = [
+        trays[0],
+        core.AmsTrayOption(slot=1, label="A2", material_type="PLA", preset="PLA", color="00FF00", remain=50, active=False),
+    ]
+    problem = core.ams_change_problem(lambda _args: swapped, argparse.Namespace(), state)
+    assert problem is not None and "it had PETG in AMS A2, now PLA in AMS A2" in problem
+

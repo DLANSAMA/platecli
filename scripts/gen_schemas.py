@@ -21,7 +21,10 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
+import importlib
 import json
+import pkgutil
 import sys
 from pathlib import Path
 
@@ -160,12 +163,26 @@ def _apply_field_metadata(contract, properties):
     return extra_required
 
 
+@functools.lru_cache(maxsize=1)
+def _all_contract_dataclasses():
+    """Discover every dataclass defined across ``bambu_cli.contracts.*`` submodules."""
+    import bambu_cli.contracts as contracts_pkg
+
+    found = {}
+    for modinfo in pkgutil.iter_modules(contracts_pkg.__path__):
+        if modinfo.name == "base" or modinfo.name.startswith("_"):
+            continue
+        module = importlib.import_module(f"bambu_cli.contracts.{modinfo.name}")
+        for name in dir(module):
+            obj = getattr(module, name)
+            if isinstance(obj, type) and dataclasses.is_dataclass(obj) and obj.__module__ == module.__name__:
+                found[name] = obj
+    return found
+
+
 def _dataclass_named(name):
     """Look up a nested model by the class name pydantic used as its $defs key."""
-    from bambu_cli.contracts import models
-
-    obj = getattr(models, name, None)
-    return obj if dataclasses.is_dataclass(obj) else None
+    return _all_contract_dataclasses().get(name)
 
 
 def _apply_to_object(model, node):
@@ -181,7 +198,9 @@ def _apply_to_object(model, node):
 
 def schema_for(contract):
     """Build the published schema document for one contract."""
-    raw = _strip_noise(TypeAdapter(contract).json_schema())
+    adapter = TypeAdapter(contract)
+    adapter.rebuild(_types_namespace=_all_contract_dataclasses())
+    raw = _strip_noise(adapter.json_schema())
 
     # Nested models carry their own spec() metadata, so process $defs *before*
     # inlining — once inlined there is no way back to the owning dataclass.
@@ -229,7 +248,7 @@ def main(argv=None):
 
     contracts = all_contracts()
     if not contracts:
-        raise SystemExit("no contracts found in bambu_cli.contracts.models")
+        raise SystemExit("no contracts found in bambu_cli.contracts")
 
     expected = {f"{c.schema_name}.json": render(c) for c in contracts}
     SCHEMA_DIR.mkdir(parents=True, exist_ok=True)
