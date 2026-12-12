@@ -169,8 +169,22 @@ def _projection_extents(mesh: Mesh, d: Vec3) -> tuple[float, float]:
     extents = _axis_extents(mesh, d)
     if extents is not None:
         return extents
-    p = mesh._project_readonly(d)
-    return min(p), max(p)
+    return mesh._project_extents(d)
+
+
+def _xy_extents(mesh: Mesh, rx: Vec3, ry: Vec3) -> tuple[float, float, float, float]:
+    """Return ``(xmin, xmax, ymin, ymax)`` along ``rx`` and ``ry`` in at most one pass."""
+    x_extents = _axis_extents(mesh, rx)
+    y_extents = _axis_extents(mesh, ry)
+    if x_extents is not None and y_extents is not None:
+        return x_extents[0], x_extents[1], y_extents[0], y_extents[1]
+    if x_extents is not None:
+        ymin, ymax = mesh._project_extents(ry)
+        return x_extents[0], x_extents[1], ymin, ymax
+    if y_extents is not None:
+        xmin, xmax = mesh._project_extents(rx)
+        return xmin, xmax, y_extents[0], y_extents[1]
+    return mesh._project_extents_pair(rx, ry)
 
 
 @dataclass(frozen=True)
@@ -210,13 +224,13 @@ class Analyzer:
             return cached
         mesh, facets, bins = self.mesh, self.facets, self.bins
         up = rotation[2]
-        z = mesh._project_readonly(up)
         z_extents = _axis_extents(mesh, up)
         if z_extents is not None:
             zmin, zmax = z_extents
+            verts: list[Vec3] | None = None
         else:
-            zmin = min(z)
-            zmax = max(z)
+            zmin, zmax = mesh._project_extents(up)
+            verts = mesh._vertex_tuples()
         height = zmax - zmin
         ux, uy, uz = up
 
@@ -230,37 +244,85 @@ class Analyzer:
         # Bins are ~2.4° wide, so test a slightly wider cone than DOWN_COS and
         # then decide per triangle.
         down_bin_cos = DOWN_COS - 0.05
-        for normal, area, members in zip(bins.normal, bins.area, bins.members, strict=True):
-            facing = ux * normal[0] + uy * normal[1] + uz * normal[2]
-            if facing < -OVERHANG_COS:
-                overhang_total += area
-            if facing >= -down_bin_cos:
-                continue
-            for t in members:
-                nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
-                if nzp >= -DOWN_COS:
+        if verts is None:
+            if uy == 0.0 and uz == 0.0:
+                axis_coords = mesh.xs
+                axis_pos = ux > 0.0
+            elif ux == 0.0 and uz == 0.0:
+                axis_coords = mesh.ys
+                axis_pos = uy > 0.0
+            else:
+                axis_coords = mesh.zs
+                axis_pos = uz > 0.0
+            neg_limit = -limit
+            for normal, area, members in zip(bins.normal, bins.area, bins.members, strict=True):
+                facing = ux * normal[0] + uy * normal[1] + uz * normal[2]
+                if facing < -OVERHANG_COS:
+                    overhang_total += area
+                if facing >= -down_bin_cos:
                     continue
-                i, j, k = tris[3 * t], tris[3 * t + 1], tris[3 * t + 2]
-                if z[i] <= limit and z[j] <= limit and z[k] <= limit:
-                    contact += areas[t] * -nzp
-                    contact_raw += areas[t]
-                    contact_vertices.update((i, j, k))
+                for t in members:
+                    nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
+                    if nzp >= -DOWN_COS:
+                        continue
+                    t3 = 3 * t
+                    i, j, k = tris[t3], tris[t3 + 1], tris[t3 + 2]
+                    on_bed = (
+                        axis_coords[i] <= limit and axis_coords[j] <= limit and axis_coords[k] <= limit
+                        if axis_pos
+                        else axis_coords[i] >= neg_limit and axis_coords[j] >= neg_limit and axis_coords[k] >= neg_limit
+                    )
+                    if on_bed:
+                        contact += areas[t] * -nzp
+                        contact_raw += areas[t]
+                        contact_vertices.update((i, j, k))
+        else:
+            for normal, area, members in zip(bins.normal, bins.area, bins.members, strict=True):
+                facing = ux * normal[0] + uy * normal[1] + uz * normal[2]
+                if facing < -OVERHANG_COS:
+                    overhang_total += area
+                if facing >= -down_bin_cos:
+                    continue
+                for t in members:
+                    nzp = ux * nxs[t] + uy * nys[t] + uz * nzs[t]
+                    if nzp >= -DOWN_COS:
+                        continue
+                    t3 = 3 * t
+                    i, j, k = tris[t3], tris[t3 + 1], tris[t3 + 2]
+                    vx, vy, vz = verts[i]
+                    if ux * vx + uy * vy + uz * vz <= limit:
+                        vx, vy, vz = verts[j]
+                        if ux * vx + uy * vy + uz * vz <= limit:
+                            vx, vy, vz = verts[k]
+                            if ux * vx + uy * vy + uz * vz <= limit:
+                                contact += areas[t] * -nzp
+                                contact_raw += areas[t]
+                                contact_vertices.update((i, j, k))
         overhang = max(0.0, overhang_total - contact_raw)
 
         stable = False
         if contact >= MIN_CONTACT_MM2:
             r00, r01, r02 = rotation[0]
             r10, r11, r12 = rotation[1]
-            xs, ys, zs = mesh.xs, mesh.ys, mesh.zs
-            hull = _hull(
-                [
+            if verts is not None:
+                pts = [
+                    (
+                        r00 * vx + r01 * vy + r02 * vz,
+                        r10 * vx + r11 * vy + r12 * vz,
+                    )
+                    for i in contact_vertices
+                    for vx, vy, vz in (verts[i],)
+                ]
+            else:
+                xs, ys, zs = mesh.xs, mesh.ys, mesh.zs
+                pts = [
                     (
                         r00 * xs[i] + r01 * ys[i] + r02 * zs[i],
                         r10 * xs[i] + r11 * ys[i] + r12 * zs[i],
                     )
                     for i in contact_vertices
                 ]
-            )
+            hull = _hull(pts)
             com = apply(rotation, facets.centroid)
             stable = _inside(hull, (com[0], com[1]), margin=1e-6 * self.diag * self.diag)
 
@@ -287,8 +349,7 @@ class Analyzer:
             xmin, ymin, zmin = lo
             xmax, ymax = hi[0], hi[1]
         else:
-            xmin, xmax = _projection_extents(self.mesh, rotation[0])
-            ymin, ymax = _projection_extents(self.mesh, rotation[1])
+            xmin, xmax, ymin, ymax = _xy_extents(self.mesh, rotation[0], rotation[1])
             zmin = scored.zmin
         size = (xmax - xmin, ymax - ymin, scored.height)
         pose = Pose(
@@ -464,8 +525,7 @@ def placement(mesh: Mesh, rotation: Matrix) -> Vec3:
     """Translation that puts the rotated model on the bed (z-min 0) where it was in X/Y."""
     lo, hi = mesh.bounds()
     cx, cy = (lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0
-    xmin, xmax = _projection_extents(mesh, rotation[0])
-    ymin, ymax = _projection_extents(mesh, rotation[1])
+    xmin, xmax, ymin, ymax = _xy_extents(mesh, rotation[0], rotation[1])
     zmin, _ = _projection_extents(mesh, rotation[2])
     return (
         cx - (xmin + xmax) / 2.0,
