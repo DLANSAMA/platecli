@@ -5,8 +5,7 @@ import json
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.context import RuntimeContext
-from bambu_cli.contracts import Light, Pause, Resume, Stop
-from bambu_cli.errors import abort
+from bambu_cli.errors import BambuError, abort
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.utils import emit_json, get_sequence_id
 
@@ -30,7 +29,12 @@ def cmd_light(args, ctx=None):
         }
     )
     printer = ctx.printer()
-    if not printer.send_command(payload):
+    try:
+        sent = printer.send_command(payload)
+    except BambuError as exc:
+        exc.extra = {"action": action, "changed": False, **exc.extra}
+        raise
+    if not sent:
         message = "Failed to send light command."
         safe_log_error(message)
         abort(
@@ -42,6 +46,8 @@ def cmd_light(args, ctx=None):
         )
     logger.info(f"💡 Light turned {action}")
     if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import Light
+
         emit_json(Light(status="light_changed", command="light", action=action, changed=True))
 
 
@@ -52,6 +58,8 @@ def cmd_pause(args, ctx=None):
     if not getattr(args, "confirm", False):
         logger.warning("⚠️  This will PAUSE the current print. Add --confirm to proceed.")
         if bool(_namespace_get(args, "json", False)):
+            from bambu_cli.contracts import Pause
+
             emit_json(
                 Pause(
                     status="confirmation_required",
@@ -63,7 +71,12 @@ def cmd_pause(args, ctx=None):
         abort("", exit_code=EXIT_COMMAND_ERROR)
     payload = json.dumps({"print": {"sequence_id": get_sequence_id(), "command": "pause"}})
     printer = ctx.printer()
-    if not printer.send_command(payload):
+    try:
+        sent = printer.send_command(payload)
+    except BambuError as exc:
+        exc.extra = {"paused": False, **exc.extra}
+        raise
+    if not sent:
         message = "Failed to send pause command."
         safe_log_error(message)
         abort(
@@ -75,6 +88,8 @@ def cmd_pause(args, ctx=None):
         )
     logger.info("⏸️  Print paused")
     if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import Pause
+
         emit_json(Pause(status="paused", command="pause", paused=True))
 
 
@@ -85,6 +100,8 @@ def cmd_resume(args, ctx=None):
     if not getattr(args, "confirm", False):
         logger.warning("⚠️  This will RESUME the paused print. Add --confirm to proceed.")
         if bool(_namespace_get(args, "json", False)):
+            from bambu_cli.contracts import Resume
+
             emit_json(
                 Resume(
                     status="confirmation_required",
@@ -96,7 +113,12 @@ def cmd_resume(args, ctx=None):
         abort("", exit_code=EXIT_COMMAND_ERROR)
     payload = json.dumps({"print": {"sequence_id": get_sequence_id(), "command": "resume"}})
     printer = ctx.printer()
-    if not printer.send_command(payload):
+    try:
+        sent = printer.send_command(payload)
+    except BambuError as exc:
+        exc.extra = {"resumed": False, **exc.extra}
+        raise
+    if not sent:
         message = "Failed to send resume command."
         safe_log_error(message)
         abort(
@@ -108,6 +130,8 @@ def cmd_resume(args, ctx=None):
         )
     logger.info("▶️  Print resumed")
     if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import Resume
+
         emit_json(Resume(status="resumed", command="resume", resumed=True))
 
 
@@ -118,6 +142,8 @@ def cmd_stop(args, ctx=None):
     if not args.confirm:
         logger.warning("⚠️  This will STOP the current print. Add --confirm to proceed.")
         if bool(_namespace_get(args, "json", False)):
+            from bambu_cli.contracts import Stop
+
             emit_json(
                 Stop(
                     status="confirmation_required",
@@ -129,7 +155,12 @@ def cmd_stop(args, ctx=None):
         abort("", exit_code=EXIT_COMMAND_ERROR)
     payload = json.dumps({"print": {"sequence_id": get_sequence_id(), "command": "stop"}})
     printer = ctx.printer()
-    if not printer.send_command(payload):
+    try:
+        sent = printer.send_command(payload)
+    except BambuError as exc:
+        exc.extra = {"stopped": False, **exc.extra}
+        raise
+    if not sent:
         message = "Failed to send stop command."
         safe_log_error(message)
         abort(
@@ -141,4 +172,6 @@ def cmd_stop(args, ctx=None):
         )
     logger.info("⏹️  Print stopped")
     if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import Stop
+
         emit_json(Stop(status="stopped", command="stop", stopped=True))

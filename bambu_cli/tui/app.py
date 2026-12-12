@@ -26,10 +26,12 @@ from textual.screen import ModalScreen
 
 from bambu_cli.interactive.core import preflight_problem
 from bambu_cli.tui.deps import TuiDeps
+from bambu_cli.tui.screens.confirm import ConfirmModal
 from bambu_cli.tui.screens.dashboard import DashboardScreen
 from bambu_cli.tui.screens.help import HelpScreen
 from bambu_cli.tui.screens.monitor import MonitorScreen
 from bambu_cli.tui.screens.prepare import PreflightErrorScreen, PrepareScreen
+from bambu_cli.tui.screens.profiles import ProfileSwitchModal
 from bambu_cli.tui.theme import THEMES, resolve_theme
 
 _CSS_PATH = Path(__file__).with_name("styles.tcss")
@@ -40,12 +42,14 @@ class PlateApp(App):
 
     CSS_PATH = _CSS_PATH
     TITLE = "platecli"
+    ENABLE_COMMAND_PALETTE = False
 
-    # Only help stays bound app-wide (alongside Textual's built-in ctrl+q);
-    # navigation and plain-q quit are bound on the specific screens that support
-    # them so modals and editing forms cannot accidentally push screens or exit.
+    # Only help and ctrl+q stay bound app-wide; navigation bindings live on
+    # the specific screens that support them so modals and editing forms cannot
+    # accidentally push screens or exit.
     BINDINGS = [
-        Binding("question_mark,f1", "help", "Help", show=False),
+        Binding("ctrl+q", "quit", "Quit", show=False, priority=True),
+        Binding("f1", "help", "Help", show=False),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: TuiDeps | None = None) -> None:
@@ -70,6 +74,72 @@ class PlateApp(App):
         self.push_screen(
             DashboardScreen(self._args, self._deps.get_status_provider()),
         )
+        if not bool(getattr(self._args, "sim", False)) and self._needs_initial_profile_choice():
+            self.push_screen(ProfileSwitchModal(required=True), self._on_profile_selected)
+
+    def _needs_initial_profile_choice(self) -> bool:
+        from bambu_cli.config import has_unresolved_multi_printer
+        from bambu_cli.context import current_printer_name, current_raw_config
+
+        return current_printer_name() is None and has_unresolved_multi_printer(current_raw_config())
+
+    def _can_switch_profile(self) -> bool:
+        """Refuse profile switching during an in-flight job or active prepare/confirm/monitor flow."""
+        if self._job_in_flight:
+            return False
+        if isinstance(self.screen, (ModalScreen, PrepareScreen, ConfirmModal, MonitorScreen)):
+            return False
+        return not any(isinstance(screen, (PrepareScreen, ConfirmModal, MonitorScreen)) for screen in self.screen_stack)
+
+    def action_switch_profile(self) -> None:
+        """Open the printer profile picker from the dashboard."""
+        if not self._can_switch_profile():
+            if self._job_in_flight:
+                self.notify("Upload in progress — wait for it to finish before switching printers.", severity="warning")
+            return
+        self.push_screen(ProfileSwitchModal(), self._on_profile_selected)
+
+    def _on_profile_selected(self, chosen: str | None) -> None:
+        if not chosen:
+            return
+        from bambu_cli.context import current_printer_name
+
+        if chosen == current_printer_name():
+            return
+        self.run_worker(
+            lambda: self._switch_profile_worker(chosen),
+            thread=True,
+            exclusive=True,
+            group="profile-switch",
+            name="profile-switch",
+            exit_on_error=False,
+        )
+
+    def _switch_profile_worker(self, printer_name: str) -> None:
+        error: str | None = None
+        try:
+            provider = self._deps.get_status_provider()
+            switcher = getattr(provider, "switch_profile", None)
+            if callable(switcher):
+                switcher(printer_name)
+            else:
+                from bambu_cli.config import apply_config
+                from bambu_cli.context import current_raw_config
+
+                apply_config(current_raw_config(), printer_name=printer_name)
+        except Exception as exc:  # noqa: BLE001 -- never crash the UI on a switch error
+            error = str(exc) or f"Could not switch printer profile to '{printer_name}'."
+        self.call_from_thread(self._finish_profile_switch, printer_name, error)
+
+    def _finish_profile_switch(self, printer_name: str, error: str | None) -> None:
+        if error is not None:
+            self.notify(error, severity="error")
+            return
+        self._args.printer = printer_name
+        for screen in self.screen_stack:
+            if isinstance(screen, DashboardScreen):
+                screen.on_profile_switched()
+        self.notify(f"Switched printer to {printer_name}.")
 
     def _can_push_screen(self, target_types: type[Any] | tuple[type[Any], ...]) -> bool:
         """Refuse pushing a top-level flow over a busy screen, modal, or duplicate."""

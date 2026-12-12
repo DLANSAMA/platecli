@@ -37,6 +37,7 @@ from typing import Any
 
 from textual import events
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Checkbox, Footer, Input, Label, RadioButton, RadioSet, Static
@@ -47,8 +48,11 @@ from bambu_cli.interactive.core import (
     MATERIAL_GUIDANCE,
     QUALITY_CHOICES,
     QUALITY_GUIDANCE,
+    AmsInventory,
+    AmsTrayOption,
     SliceOverrides,
-    detect_ams_material,
+    detect_ams_inventory,
+    feed_line,
     make_workdir,
     normalize_source_text,
     slicer_preflight_problem,
@@ -57,10 +61,19 @@ from bambu_cli.interactive.core import (
     validate_source,
 )
 from bambu_cli.mesh.render import RGB
+from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.paths import expand_path
-from bambu_cli.tui.form_focus import apply_form_errors, clear_field_error, focus_initial_control
+from bambu_cli.textsafe import display_safe
+from bambu_cli.tui.form_focus import (
+    FormScroll,
+    apply_form_errors,
+    clear_field_error,
+    focus_initial_control,
+    restore_focus_to_enabled,
+)
 from bambu_cli.tui.orient_model import DEFAULT_REQUEST, pose_line
 from bambu_cli.tui.services import PrepareResult, carry_fetched_model, needs_fetch
+from bambu_cli.tui.widgets.busy import BusyStatus
 from bambu_cli.tui.widgets.model_view import ModelView, draw_views
 from bambu_cli.tui.widgets.summary import summary_grid
 from bambu_cli.tui.widgets.topbar import TopBar
@@ -95,8 +108,8 @@ class PreflightErrorScreen(Screen):
 
     BINDINGS = [
         ("escape", "back", "Back"),
-        ("question_mark", "app.help", "Help"),
-        ("q", "quit", "Quit"),
+        ("f1", "app.help", "Help"),
+        Binding("ctrl+q", "quit", "Quit", priority=True),
     ]
 
     def __init__(self, problem: str) -> None:
@@ -128,8 +141,8 @@ class PrepareScreen(Screen):
     # time and a text input rightly swallows a printable "?".
     BINDINGS = [
         ("escape", "back", "Back"),
-        ("s", "settings", "Settings"),
-        ("o", "orient", "Orient"),
+        ("ctrl+s", "settings", "Settings"),
+        ("ctrl+o", "orient", "Orient"),
         ("f1", "app.help", "Help"),
     ]
 
@@ -148,10 +161,14 @@ class PrepareScreen(Screen):
         # NOTE: not ``_closed``/``_running`` — those are MessagePump internals;
         # shadowing them silently breaks Textual's own message dispatch.
         self._left_screen = False
-        # True once the user has touched the material control: a slow AMS read
-        # that lands afterwards must never re-pick for them.
+        # True once the user has touched the material or feed control: a slow
+        # AMS read that lands afterwards must never re-pick for them.
         self._material_touched = False
+        self._feed_touched = False
         self._detection_button: RadioButton | None = None
+        self._feed_detection_button: RadioButton | None = None
+        self._feed_options: list[AmsTrayOption | None] = []
+        self._has_feed_inventory = False
         # Set while the confirm modal owns the run, so a "back" outcome can put
         # the preview (and the workdir handle) back exactly as it was.
         self._handed_result: PrepareResult | None = None
@@ -170,16 +187,20 @@ class PrepareScreen(Screen):
         # means nothing for another, so a new source starts on the default.
         self._orientation_source: str | None = None
         self._posing_source: str | None = None
+        # Monotonic run token and active cancellation token so any late callback
+        # from a cancelled worker is ignored and its workdir cleaned up safely.
+        self._run_token = 0
+        self._active_control: OperationControl | None = None
 
     # --- composition --------------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield TopBar("New print", id="topbar")
-        with VerticalScroll(id="prepare-body"), Horizontal(id="prepare-columns"):
+        with FormScroll(id="prepare-body"), Horizontal(id="prepare-columns"):
             # Left: everything the user fills in. Right: everything the run
             # produces — so the estimate and "Start print…" land beside the form
             # instead of a screen below it.
-            with VerticalScroll(id="prepare-inputs"):
+            with FormScroll(id="prepare-inputs"):
                 yield Static("", id="slicer-notice", markup=False)
                 # Label beside the control (the settings-screen idiom): a stacked
                 # label over a bordered Input costs four rows for one field.
@@ -193,6 +214,8 @@ class PrepareScreen(Screen):
                 # markup=False: these render domain strings (paths, slicer errors)
                 # verbatim — a "[" in a filename must not be parsed as Rich markup.
                 yield Static("", id="source-error", markup=False)
+                yield Label("Filament source", id="feed-label", classes="prepare-group")
+                yield RadioSet(id="feed-set", compact=True)
                 yield Label("Material", classes="prepare-group")
                 yield RadioSet(
                     *[
@@ -231,8 +254,10 @@ class PrepareScreen(Screen):
                 # where it read as part of the preview.
                 yield Static("", id="settings-summary", markup=False)
                 yield Static("", id="orient-summary", markup=False)
-            with VerticalScroll(id="prepare-output"):
+            with FormScroll(id="prepare-output"):
+                yield BusyStatus(id="prepare-busy")
                 yield Static(_RESULTS_PLACEHOLDER, id="prepare-status", markup=False)
+                yield Button("Cancel", id="cancel-button", variant="error", compact=True, disabled=True)
                 # The pose that was sliced, drawn before anything can be confirmed.
                 yield ModelView("", id="pose-view")
                 yield Static("", id="pose-line", markup=False)
@@ -295,7 +320,60 @@ class PrepareScreen(Screen):
         # directory the worker was filling. cleanup_workdir tolerates a
         # directory that has already been removed, so the double path is safe.
         self._left_screen = True
+        self._run_token += 1
+        if self._active_control is not None:
+            self._active_control.cancel()
+            self._active_control = None
         self._discard_workdir()
+
+    def _set_busy_controls(self, busy: bool) -> None:
+        """Disable form inputs while a prepare or fetch worker runs; toggle Cancel."""
+        for selector in (
+            "#source-input",
+            "#feed-set",
+            "#material-set",
+            "#quality-set",
+            "#supports-check",
+            "#prepare-button",
+            "#orient-button",
+            "#settings-button",
+        ):
+            self.query_one(selector).disabled = busy
+        cancel_btn = self.query_one("#cancel-button", Button)
+        cancel_btn.set_class(busy, "shown")
+        cancel_btn.disabled = not busy
+
+    def _on_worker_progress(self, token: int, stage: str, percent: int | None, detail: str | None) -> None:
+        try:
+            self.app.call_from_thread(self._apply_progress, token, stage, percent, detail)
+        except RuntimeError:
+            pass
+
+    def _apply_progress(self, token: int, stage: str, percent: int | None, detail: str | None) -> None:
+        if self._left_screen or token != self._run_token or not (self._preparing or self._fetching):
+            return
+        busy = self.query_one("#prepare-busy", BusyStatus)
+        was_showing_bar = busy.query_one(".busy-bar").display
+        busy.update_progress(stage, percent, detail)
+        if not was_showing_bar and percent is not None and self.query_one("#prepare-columns").has_class("narrow"):
+            self.call_after_refresh(partial(self._scroll_result_into_view, "#cancel-button"))
+
+    def action_cancel_run(self) -> None:
+        """Cooperatively cancel an in-flight prepare or fetch in place, keeping form state."""
+        if not (self._preparing or self._fetching):
+            return
+        control = self._active_control
+        self._active_control = None
+        self._run_token += 1
+        if control is not None:
+            control.cancel()
+        self._preparing = False
+        self._fetching = False
+        self.query_one("#prepare-busy", BusyStatus).stop()
+        self._set_busy_controls(False)
+        self._discard_workdir()
+        self.query_one("#print-button", Button).disabled = True
+        self.query_one("#prepare-status", Static).update("Cancelled.")
 
     def _discard_workdir(self) -> None:
         """Delete the temp workdir this screen created, if it still owns one."""
@@ -319,12 +397,18 @@ class PrepareScreen(Screen):
             self._discard_workdir()
         else:
             self.result = None
-        self.query_one("#print-button", Button).disabled = True
+        print_button = self.query_one("#print-button", Button)
+        had_focus = self.focused is print_button
+        print_button.disabled = True
         self.query_one("#preview", Static).update("")
         self._clear_pose()
         if unlock_slice_controls:
             self._unlock_slice_controls()
-        self.query_one("#prepare-status", Static).update(message)
+        status = self.query_one("#prepare-status", Static)
+        status.update(message)
+        self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
+        if had_focus:
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
 
     # --- slicer preflight ---------------------------------------------------
 
@@ -343,20 +427,54 @@ class PrepareScreen(Screen):
 
     def _detect_worker(self) -> None:
         detector = self._deps.get_ams_detector()
-        material, slot = detect_ams_material(detector, self._args)
-        self.app.call_from_thread(self._apply_detection, material, slot)
+        inventory = detect_ams_inventory(detector, self._args)
+        self.app.call_from_thread(self._apply_detection, inventory)
 
-    def _apply_detection(self, material: str | None, slot: int | None) -> None:
+    def _apply_detection(self, inventory: AmsInventory) -> None:
         if self._left_screen:
             return
-        self._detected_material = material
-        self._detected_slot = slot
+        self._detected_material = inventory.detected_material
+        self._detected_slot = inventory.detected_slot
+        user_busy = (
+            self._material_touched
+            or self._feed_touched
+            or self._preparing
+            or self.result is not None
+            or self._handed_result is not None
+        )
+        if inventory.trays:
+            self._has_feed_inventory = True
+            self._feed_options = [*inventory.trays, None]
+            active_tray = next((tray for tray in inventory.trays if tray.active), None)
+            default_slot = active_tray.slot if (active_tray is not None and not user_busy) else None
+            buttons: list[RadioButton] = [
+                RadioButton(
+                    _tray_radio_label(tray),
+                    value=False,
+                    id=f"feed-slot-{tray.slot}",
+                )
+                for tray in inventory.trays
+            ]
+            external_btn = RadioButton("External spool", value=False, id="feed-external")
+            buttons.append(external_btn)
+            default_btn = next(
+                (btn for tray, btn in zip(inventory.trays, buttons, strict=False) if default_slot == tray.slot),
+                external_btn,
+            )
+            self._feed_detection_button = default_btn
+            feed_set = self.query_one("#feed-set", RadioSet)
+            feed_set.remove_children()
+            feed_set.mount(*buttons)
+            default_btn.value = True
+            self.query_one("#feed-label", Label).set_class(True, "shown")
+            feed_set.set_class(True, "shown")
+        material = inventory.detected_material
         if material is None:
             return
         button = self.query_one(f"#material-{material.lower()}", RadioButton)
         # Always tag what the AMS reports, even when we leave the choice alone.
         button.label = _material_label(material, detected=True)
-        if self._material_touched or self._preparing or self.result is not None or self._handed_result is not None:
+        if user_busy:
             # The user already chose, or a prepare has already started/finished,
             # while the (blocking) AMS read was in flight — silently flipping
             # their material would mismatch or slice the wrong filament profile.
@@ -368,12 +486,64 @@ class PrepareScreen(Screen):
         self._detection_button = button
         button.value = True
 
+    def _sync_feed_to_prepared_result(self, chosen: AmsTrayOption | None) -> None:
+        """Update the prepared preview's Feed row in place when only the tray changed."""
+        if self.result is None:
+            return
+        state = self.result.state
+        if chosen is not None:
+            state.selected_ams_slot = chosen.slot
+            state.selected_ams_material = chosen.material_type
+            state.selected_external_spool = False
+        else:
+            state.selected_ams_slot = None
+            state.selected_ams_material = None
+            state.selected_external_spool = True
+        updated_feed = feed_line(state)
+        self.result.rows = [(label, updated_feed if label == "Feed" else value) for label, value in self.result.rows]
+        self.query_one("#preview", Static).update(summary_grid(self.result.rows))
+
+    def _select_synced_button(self, button: RadioButton, *, is_feed: bool) -> None:
+        if self._left_screen:
+            return
+        if is_feed:
+            self._feed_detection_button = button
+        else:
+            self._detection_button = button
+        button.value = True
+
     def on_radio_set_changed(self, event: RadioSet.Changed) -> None:
-        if event.radio_set.id == "material-set":
+        if event.radio_set.id == "feed-set":
+            if event.pressed is self._feed_detection_button:
+                self._feed_detection_button = None
+                return
+            self._feed_detection_button = None
+            self._feed_touched = True
+            chosen = self.selected_tray()
+            if chosen is not None and chosen.preset is not None and self.selected_material() != chosen.preset:
+                button = self.query_one(f"#material-{chosen.preset.lower()}", RadioButton)
+                # Textual's RadioSet posts Changed from inside ``prevent(RadioButton.Changed)``,
+                # so toggling a button in another RadioSet synchronously here is silently dropped.
+                self.call_after_refresh(partial(self._select_synced_button, button, is_feed=False))
+            if not self._preparing and not self._fetching and self.result is not None:
+                live_material = (
+                    chosen.preset if (chosen is not None and chosen.preset is not None) else self.selected_material()
+                )
+                if getattr(self.result.state, "sliced", False) and live_material != self.result.state.material:
+                    self._invalidate_result("Material changed — prepare again to slice with it.")
+                else:
+                    self._sync_feed_to_prepared_result(chosen)
+        elif event.radio_set.id == "material-set":
             if event.pressed is self._detection_button:
                 self._detection_button = None
                 return
+            self._detection_button = None
             self._material_touched = True
+            if self._has_feed_inventory:
+                chosen = self.selected_tray()
+                if chosen is not None and chosen.preset is not None and self.selected_material() != chosen.preset:
+                    external_btn = self.query_one("#feed-external", RadioButton)
+                    self.call_after_refresh(partial(self._select_synced_button, external_btn, is_feed=True))
             if (
                 not self._preparing
                 and not self._fetching
@@ -406,6 +576,19 @@ class PrepareScreen(Screen):
 
     # --- selection readers (view state → plain values) ----------------------
 
+    def selected_tray(self) -> AmsTrayOption | None:
+        if not self._has_feed_inventory or not self._feed_options:
+            return None
+        feed_set = self.query_one("#feed-set", RadioSet)
+        index = feed_set.pressed_index
+        if index is None or index < 0 or index >= len(self._feed_options):
+            return None
+        return self._feed_options[index]
+
+    def selected_ams_slot(self) -> int | None:
+        tray = self.selected_tray()
+        return tray.slot if tray is not None else None
+
     def selected_material(self) -> str:
         return _pressed(self.query_one("#material-set", RadioSet), MATERIAL_CHOICES)
 
@@ -418,6 +601,9 @@ class PrepareScreen(Screen):
     # --- events -------------------------------------------------------------
 
     def action_back(self) -> None:
+        if self._preparing or self._fetching:
+            self.action_cancel_run()
+            return
         self.app.pop_screen()
 
     def on_input_changed(self, event: Input.Changed) -> None:
@@ -444,6 +630,8 @@ class PrepareScreen(Screen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "prepare-button":
             self.start_prepare()
+        elif event.button.id == "cancel-button":
+            self.action_cancel_run()
         elif event.button.id == "settings-button":
             self.action_settings()
         elif event.button.id == "orient-button":
@@ -460,7 +648,7 @@ class PrepareScreen(Screen):
         ``disabled`` state and the ``s`` key — so a keyboard user can never reach
         a screen the button refuses.
         """
-        if self._preparing:
+        if self._preparing or self._fetching:
             return "Preparing — settings can be changed once it finishes."
         if self.result is not None and not getattr(self.result.state, "sliced", False):
             return _PRESLICED_SETTINGS_CAVEAT
@@ -537,25 +725,43 @@ class PrepareScreen(Screen):
         self._clear_pose()
         self._workdir = make_workdir(prefix="bambu-tui-")
         self._fetching = True
-        self.query_one("#prepare-button", Button).disabled = True
-        self.query_one("#prepare-status", Static).update("Downloading the model to show it…")
+        self._run_token += 1
+        token = self._run_token
+        control = OperationControl(on_progress=partial(self._on_worker_progress, token))
+        self._active_control = control
+        self._set_busy_controls(True)
+        self.query_one("#prepare-busy", BusyStatus).start("Downloading")
+        self.query_one("#prepare-status", Static).update("")
+        self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
         self.run_worker(
-            partial(self._fetch_worker, self._workdir, source),
+            partial(self._fetch_worker, token, self._workdir, source, control),
             thread=True,
             exclusive=True,
             group="prepare",
             exit_on_error=False,
         )
 
-    def _fetch_worker(self, workdir: str, source: str) -> None:
-        result = self._deps.get_pipeline().fetch(self._args, source=source, workdir=workdir)
-        self.app.call_from_thread(self._fetched_result, workdir, source, result)
+    def _fetch_worker(self, token: int, workdir: str, source: str, control: OperationControl) -> None:
+        result = call_with_control(
+            self._deps.get_pipeline().fetch,
+            self._args,
+            source=source,
+            workdir=workdir,
+            control=control,
+        )
+        try:
+            self.app.call_from_thread(self._fetched_result, token, workdir, source, result)
+        except RuntimeError:
+            self._deps.get_pipeline().cleanup_workdir(workdir)
 
-    def _fetched_result(self, workdir: str, source: str, result: Any) -> None:
-        if self._left_screen:
+    def _fetched_result(self, token: int, workdir: str, source: str, result: Any) -> None:
+        if self._left_screen or token != self._run_token:
+            self._deps.get_pipeline().cleanup_workdir(workdir)
             return
         self._fetching = False
-        self.query_one("#prepare-button", Button).disabled = False
+        self._active_control = None
+        self.query_one("#prepare-busy", BusyStatus).stop()
+        self._set_busy_controls(False)
         if not result.ok or workdir != self._workdir:
             self.query_one("#prepare-status", Static).update(result.error or "Fetching the model failed.")
             return
@@ -686,15 +892,17 @@ class PrepareScreen(Screen):
         if self.result is None or not self.result.ok or self._preparing or self._fetching:
             return
         raw_source = self.query_one("#source-input", Input).value
-        if not state_matches_prepare_inputs(
-            self.result.state,
-            source=raw_source,
-            material=self.selected_material(),
-            quality=self.selected_quality(),
-            supports=self.selected_supports(),
-            overrides=self.overrides,
-            orientation=self.orientation,
-        ):
+        match_kwargs: dict[str, Any] = {
+            "source": raw_source,
+            "material": self.selected_material(),
+            "quality": self.selected_quality(),
+            "supports": self.selected_supports(),
+            "overrides": self.overrides,
+            "orientation": self.orientation,
+        }
+        if self._has_feed_inventory:
+            match_kwargs["selected_ams_slot"] = self.selected_ams_slot()
+        if not state_matches_prepare_inputs(self.result.state, **match_kwargs):
             presliced = not getattr(self.result.state, "sliced", False)
             source_changed = (
                 normalize_source_text(raw_source) != (getattr(self.result.state, "source", None) or "").strip()
@@ -737,6 +945,9 @@ class PrepareScreen(Screen):
         self.query_one("#prepare-status", Static).update(outcome.message)
         if outcome.kind == PRINTED:
             self.app.open_monitor(expect_start=True)
+        else:
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+            self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
 
     # --- prepare ------------------------------------------------------------
 
@@ -779,12 +990,23 @@ class PrepareScreen(Screen):
         self.query_one("#print-button", Button).disabled = True
 
         self._preparing = True
-        self.query_one("#prepare-button", Button).disabled = True
-        busy = "Slicing" if fetched is not None else "Downloading and slicing"
-        self.query_one("#prepare-status", Static).update(f"{busy} — this can take a minute or two…")
+        self._run_token += 1
+        token = self._run_token
+        control = OperationControl(on_progress=partial(self._on_worker_progress, token))
+        self._active_control = control
+        self._set_busy_controls(True)
+        initial_stage = "Slicing" if (fetched is not None or not needs_fetch(source)) else "Downloading"
+        self.query_one("#prepare-busy", BusyStatus).start(initial_stage)
+        self.query_one("#prepare-status", Static).update("")
+        self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
+        chosen_tray = self.selected_tray() if self._has_feed_inventory else None
+        selected_slot = chosen_tray.slot if chosen_tray is not None else None
+        selected_ams_material = chosen_tray.material_type if chosen_tray is not None else None
+        selected_external = self._has_feed_inventory and chosen_tray is None
         self.run_worker(
             partial(
                 self._prepare_worker,
+                token,
                 workdir,
                 source,
                 self.selected_material(),
@@ -793,6 +1015,10 @@ class PrepareScreen(Screen):
                 self.overrides,
                 self.orientation,
                 fetched,
+                selected_slot,
+                selected_ams_material,
+                selected_external,
+                control,
             ),
             thread=True,
             exclusive=True,
@@ -802,6 +1028,7 @@ class PrepareScreen(Screen):
 
     def _prepare_worker(
         self,
+        token: int,
         workdir: str,
         source: str,
         material: str,
@@ -810,8 +1037,13 @@ class PrepareScreen(Screen):
         overrides: SliceOverrides,
         orientation: Any = None,
         model_path: str | None = None,
+        selected_ams_slot: int | None = None,
+        selected_ams_material: str | None = None,
+        selected_external_spool: bool = False,
+        control: OperationControl | None = None,
     ) -> None:
-        result = self._deps.get_pipeline().prepare(
+        result = call_with_control(
+            self._deps.get_pipeline().prepare,
             self._args,
             workdir=workdir,
             source=source,
@@ -821,20 +1053,30 @@ class PrepareScreen(Screen):
             overrides=overrides,
             detected_material=self._detected_material,
             detected_slot=self._detected_slot,
+            selected_ams_slot=selected_ams_slot,
+            selected_ams_material=selected_ams_material,
+            selected_external_spool=selected_external_spool,
             orientation=orientation,
             model_path=model_path,
+            control=control,
         )
-        self.app.call_from_thread(self._apply_result, result)
-
-    def _apply_result(self, result: PrepareResult) -> None:
-        if self._left_screen:
-            # The user left while the pipeline ran: there is nobody to show this
-            # to and the widgets are gone. Drop the products of the run rather
-            # than touching an unmounted screen.
+        try:
+            self.app.call_from_thread(self._apply_result, token, workdir, result)
+        except RuntimeError:
             self._deps.get_pipeline().cleanup(result.state)
+            self._deps.get_pipeline().cleanup_workdir(workdir)
+
+    def _apply_result(self, token: int, workdir: str, result: PrepareResult) -> None:
+        if self._left_screen or token != self._run_token:
+            # The user left or cancelled while the pipeline ran: drop the
+            # products of the stale run without touching a newer run.
+            self._deps.get_pipeline().cleanup(result.state)
+            self._deps.get_pipeline().cleanup_workdir(workdir)
             return
         self._preparing = False
-        self.query_one("#prepare-button", Button).disabled = False
+        self._active_control = None
+        self.query_one("#prepare-busy", BusyStatus).stop()
+        self._set_busy_controls(False)
         status = self.query_one("#prepare-status", Static)
         preview = self.query_one("#preview", Static)
         if not result.ok:
@@ -854,8 +1096,8 @@ class PrepareScreen(Screen):
         self.result = result
         state = result.state
         if result.model_path and getattr(state, "source", None):
-            workdir = state.workdir if under_workdir(result.model_path, state.workdir) else None
-            self._fetched = (state.source, result.model_path, workdir)
+            fetched_workdir = state.workdir if under_workdir(result.model_path, state.workdir) else None
+            self._fetched = (state.source, result.model_path, fetched_workdir)
         self.query_one("#print-button", Button).disabled = False
         # A pre-sliced .3mf/.gcode is printed as-is: no slicer runs, so slice
         # overrides cannot apply and the pose is fixed. Disable the doors
@@ -892,13 +1134,26 @@ class PrepareScreen(Screen):
         """
         if self._left_screen:
             return
-        self.query_one(selector).scroll_visible(animate=False)
+        self.query_one(selector).scroll_visible(animate=False, immediate=True)
 
 
 def _pose_key(request: Any) -> tuple:
     """What makes two orientation requests slice the same pose (None is the default one)."""
     request = request or DEFAULT_REQUEST
     return (request.mode, request.face, tuple(request.rotations))
+
+
+def _tray_radio_label(tray: AmsTrayOption) -> str:
+    """Compact RadioButton label for one loaded classic AMS tray."""
+    parts = [tray.label, display_safe(tray.material_type)]
+    if tray.color:
+        parts.append(f"#{tray.color}")
+    if tray.remain is not None:
+        parts.append(f"{tray.remain}%")
+    label = " · ".join(parts)
+    if tray.active:
+        label += "  (active)"
+    return label
 
 
 def _material_label(name: str, *, detected: bool = False) -> str:

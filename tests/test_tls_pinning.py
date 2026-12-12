@@ -239,3 +239,67 @@ def test_ftps_data_channel_wrap_failure_closes_raw_socket():
         ftp.ntransfercmd("STOR /model/x.3mf")
 
     data_raw.close.assert_called_once()
+
+
+def test_ftps_connect_stores_peer_fingerprint_after_pin_match():
+    mock_raw = MagicMock()
+    mock_raw.family = 2
+    mock_tls = MagicMock()
+    mock_tls.getpeercert.return_value = _DER
+    mock_tls.makefile.return_value = MagicMock()
+
+    mock_ctx = MagicMock()
+    mock_ctx.wrap_socket.return_value = mock_tls
+
+    ftp = ftps_mod.ImplicitFTPS()
+    ftp.printer = _test_printer(cert_fingerprint=_FP, insecure_tls=False)
+    ftp.getresp = MagicMock(return_value="220 Welcome")
+
+    ftp.connect(
+        "192.168.1.1",
+        990,
+        5,
+        create_connection=lambda *_a, **_k: mock_raw,
+        ssl_context_cls=lambda *_a, **_k: mock_ctx,
+    )
+
+    assert ftp.peer_fingerprint == _FP
+
+
+def test_ftps_connect_stores_peer_fingerprint_without_pin_and_clears_on_mismatch():
+    mock_raw = MagicMock()
+    mock_raw.family = 2
+    mock_tls = MagicMock()
+    mock_tls.getpeercert.return_value = _DER
+    mock_tls.makefile.return_value = MagicMock()
+
+    mock_ctx = MagicMock()
+    mock_ctx.wrap_socket.return_value = mock_tls
+
+    ftp = ftps_mod.ImplicitFTPS()
+    ftp.printer = _test_printer(cert_fingerprint=None, insecure_tls=True)
+    ftp.getresp = MagicMock(return_value="220 Welcome")
+
+    ftp.connect(
+        "192.168.1.1",
+        990,
+        5,
+        create_connection=lambda *_a, **_k: mock_raw,
+        ssl_context_cls=lambda *_a, **_k: mock_ctx,
+    )
+    assert ftp.peer_fingerprint == _FP
+
+    # Mismatched pin must fail closed and never populate peer_fingerprint.
+    ftp_bad = ftps_mod.ImplicitFTPS()
+    ftp_bad.printer = _test_printer(cert_fingerprint=_FP_OTHER, insecure_tls=False)
+    ftp_bad.getresp = MagicMock(return_value="220 Welcome")
+    with pytest.raises(ssl.SSLError, match="fingerprint mismatch"):
+        ftp_bad.connect(
+            "192.168.1.1",
+            990,
+            5,
+            create_connection=lambda *_a, **_k: mock_raw,
+            ssl_context_cls=lambda *_a, **_k: mock_ctx,
+        )
+    assert ftp_bad.peer_fingerprint is None
+

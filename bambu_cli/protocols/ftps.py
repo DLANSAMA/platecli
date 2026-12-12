@@ -62,6 +62,7 @@ class ImplicitFTPS(ftplib.FTP_TLS):
 
     # Attached after construction by _create_raw_ftp for pin / insecure_tls.
     printer: Any = None
+    peer_fingerprint: str | None = None
 
     def connect(
         self,
@@ -75,6 +76,7 @@ class ImplicitFTPS(ftplib.FTP_TLS):
     ):
         _connect = create_connection if create_connection is not None else socket.create_connection
         _SSLContext = ssl_context_cls if ssl_context_cls is not None else ssl.SSLContext
+        self.peer_fingerprint = None
         if host != "":
             self.host = host
         if port > 0:
@@ -95,11 +97,12 @@ class ImplicitFTPS(ftplib.FTP_TLS):
                 ctx.verify_mode = ssl.CERT_REQUIRED
                 ctx.load_default_certs()
             self.sock = ctx.wrap_socket(self.sock, server_hostname=self.host)
-            if pin:
-                from bambu_cli.tlspin import verify_cert_fingerprint
+            from bambu_cli.tlspin import fingerprint_sha256, verify_cert_fingerprint
 
-                peer_der = self.sock.getpeercert(binary_form=True)
+            peer_der = self.sock.getpeercert(binary_form=True)
+            if pin:
                 verify_cert_fingerprint(peer_der, pin)
+            self.peer_fingerprint = fingerprint_sha256(peer_der) if isinstance(peer_der, bytes) else None
             self.file = self.sock.makefile("r", encoding=self.encoding)
             self.welcome = self.getresp()
         except Exception:
@@ -172,10 +175,15 @@ def _create_raw_ftp(printer, timeout=60):
         ftp.connect(resolved_ip, 990, timeout=timeout)
         ftp.login("bblp", printer.access_code)
         ftp.prot_p()
-    except Exception:
+    except Exception as exc:
         try:
             ftp.close()
         except Exception:
             pass
+        from bambu_cli.tlspin import classify_tls_error
+
+        tls_err = classify_tls_error(exc, transport="ftps", during_connect=True)
+        if tls_err is not None:
+            raise tls_err from exc
         raise
     return ftp

@@ -41,6 +41,10 @@ class TopBar(Horizontal):
         badge.display = False
         yield badge
 
+    def refresh_printer(self) -> None:
+        """Re-render the printer label from the active RuntimeContext."""
+        self.query_one("#topbar-printer", Static).update(printer_descriptor())
+
     def show_status(self, badge: StateBadge | None, extra: str | None = None) -> None:
         """Show the state badge (hidden for ``None``) and an optional extra fact."""
         printer = printer_descriptor()
