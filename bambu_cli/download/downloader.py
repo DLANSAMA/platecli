@@ -44,6 +44,7 @@ from bambu_cli.fsutil import _download_partial_path, _noncolliding_path, _portab
 from bambu_cli.jsonio import redact_url_credentials as _redact_url_credentials
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.netsafety import BlockedAddressError, build_safe_opener, polite_open, user_agent_for_url
+from bambu_cli.operation import OperationCancelled, OperationControl
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
@@ -108,6 +109,7 @@ def _cmd_download(
     opener_factory=None,
     resolve_printables=None,
     noncolliding_path=None,
+    control: OperationControl | None = None,
 ):
     """Download a model or printer-ready file from a URL. Auto-resolves Printables page URLs.
 
@@ -422,11 +424,16 @@ def _cmd_download(
                 downloaded = 0
                 last_percent_reported = -10
                 download_exceeded_limit = False
+                download_cancelled = False
+
+                if control is not None:
+                    control.check_cancelled("Download cancelled.")
+                    control.report("Downloading", 0 if total_size else None, filename)
 
                 progress = None
                 task_id = None
                 try:
-                    if not getattr(args, "json", False) and getattr(args, "progress", True):
+                    if control is None and not getattr(args, "json", False) and getattr(args, "progress", True):
                         from rich.progress import (
                             BarColumn,
                             DownloadColumn,
@@ -459,8 +466,14 @@ def _cmd_download(
                 try:
                     with open(download_path, "wb") as f:
                         while True:
+                            if control is not None and control.is_cancelled:
+                                download_cancelled = True
+                                break
                             chunk = resp.read(chunk_size)
                             if not chunk:
+                                break
+                            if control is not None and control.is_cancelled:
+                                download_cancelled = True
                                 break
                             f.write(chunk)
                             downloaded += len(chunk)
@@ -468,6 +481,9 @@ def _cmd_download(
                                 download_exceeded_limit = True
                                 break
 
+                            if control is not None:
+                                pct = int((downloaded / total_size) * 100) if (total_size and total_size > 0) else None
+                                control.report("Downloading", pct, filename)
                             if progress and task_id is not None:
                                 progress.update(task_id, completed=downloaded)
                             elif total_size and total_size > 0:
@@ -480,6 +496,11 @@ def _cmd_download(
                 finally:
                     if progress:
                         progress.stop()
+
+                if download_cancelled:
+                    _remove_partial_file(download_path)
+                    _cleanup_reserved()
+                    raise OperationCancelled("Download cancelled.")
 
                 if download_exceeded_limit:
                     _remove_partial_file(download_path)
@@ -538,6 +559,9 @@ def _cmd_download(
                 # outpath now holds the real bytes; keep it (stop tracking as a placeholder).
                 _release_reserved(outpath)
             if archive_download:
+                if control is not None:
+                    control.check_cancelled("Download cancelled.")
+                    control.report("Extracting", None, filename)
                 archive_path = outpath
                 try:
                     extracted_path, extracted_filename, archive_entry, size = _extract_zip_model(
