@@ -38,13 +38,15 @@ from functools import partial
 from typing import Any
 
 from textual.app import ComposeResult
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Static
 
 from bambu_cli.errors import BambuError
 from bambu_cli.interactive.core import ams_change_problem, build_job_namespace, cleanup_workdir, decline_message
-from bambu_cli.tui.form_focus import focus_initial_control
+from bambu_cli.operation import OperationControl, call_with_control
+from bambu_cli.tui.form_focus import FormScroll, focus_initial_control
+from bambu_cli.tui.widgets.busy import BusyStatus
 
 # Outcome kinds handed back to the prepare screen.
 PRINTED = "printed"
@@ -69,7 +71,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
 
     BINDINGS = [
         ("escape", "back", "Back"),
-        ("question_mark", "app.help", "Help"),
+        ("f1", "app.help", "Help"),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: Any, state: Any, rows: Any = None) -> None:
@@ -86,8 +88,8 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         focus_initial_control(self, "#confirm-print")
 
     def compose(self) -> ComposeResult:
-        yield VerticalScroll(
-            Static("Send this to the printer?", id="confirm-title"),
+        yield FormScroll(
+            Static(_confirm_title(), id="confirm-title", markup=False),
             Static(_summary_table(self._rows), id="confirm-summary"),
             Static(str(self._state.printable_path or ""), id="confirm-path", markup=False),
             Horizontal(
@@ -96,6 +98,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
                 Button("Cancel", id="confirm-cancel", compact=True),
                 id="confirm-buttons",
             ),
+            BusyStatus(id="confirm-busy"),
             Static("", id="confirm-status", markup=False),
             id="confirm-body",
         )
@@ -143,9 +146,8 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         self._set_app_job_in_flight(True)
         for button in self.query(Button):
             button.disabled = True
-        self.query_one("#confirm-status", Static).update(
-            "Starting the print…" if confirm else "Uploading…",
-        )
+        self.query_one("#confirm-status", Static).update("")
+        self.query_one("#confirm-busy", BusyStatus).start("Uploading")
         self.run_worker(
             partial(self._job_worker, confirm),
             thread=True,
@@ -153,6 +155,17 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
             group="job",
             exit_on_error=False,
         )
+
+    def _on_job_progress(self, stage: str, percent: int | None, detail: str | None) -> None:
+        try:
+            self.app.call_from_thread(self._apply_job_progress, stage, percent, detail)
+        except RuntimeError:
+            pass
+
+    def _apply_job_progress(self, stage: str, percent: int | None, detail: str | None) -> None:
+        if not self._job_running or not self.is_mounted:
+            return
+        self.query_one("#confirm-busy", BusyStatus).update_progress(stage, percent, detail)
 
     def _job_worker(self, confirm: bool) -> None:
         error: str | None = None
@@ -165,13 +178,14 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         # lands in this buffer too. That is harmless today because no other
         # worker prints; a future one that does must not rely on stdout.
         buffer = io.StringIO()
+        control = OperationControl(on_progress=self._on_job_progress)
         try:
             problem = ams_change_problem(self._deps.get_ams_detector(), self._args, self._state) if confirm else None
             if problem is not None:
                 raise BambuError(problem)
             job_ns = build_job_namespace(self._state, self._args, confirm=confirm)
             with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
-                self._deps.get_steps().get_job()(job_ns)
+                call_with_control(self._deps.get_steps().get_job(), job_ns, control=control)
         except BambuError as exc:
             error = str(exc) or "The job failed."
         except Exception as exc:  # noqa: BLE001 -- a worker must never crash the UI
@@ -209,6 +223,8 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         self._ensure_on_top()
         self._job_running = False
         self._set_app_job_in_flight(False)
+        if self.is_mounted:
+            self.query_one("#confirm-busy", BusyStatus).stop()
         if error is not None:
             # Keep ownership: the user can retry or cancel deliberately.
             if self.is_mounted:
@@ -241,6 +257,26 @@ def _with_output_tail(message: str, captured: str, *, lines: int = 3, width: int
         return message
     kept = [line[:width] for line in tail[-lines:]]
     return message + "\n" + "\n".join(kept)
+
+
+def _confirm_title() -> str:
+    """Build the confirmation header naming the active printer profile and IP."""
+    from bambu_cli.context import current_printer_name, current_settings, current_simulation
+    from bambu_cli.textsafe import display_safe
+
+    settings = current_settings()
+    name = display_safe(current_printer_name() or "").strip()
+    ip = display_safe(settings.printer_ip or "").strip()
+    has_ip = bool(ip and ip != "0.0.0.0")
+    if current_simulation():
+        return f"Send this to {name} (simulated)?" if name else "Send this to the simulated printer?"
+    if name and has_ip:
+        return f"Send this to {name} ({ip})?"
+    if name:
+        return f"Send this to {name}?"
+    if has_ip:
+        return f"Send this to {ip}?"
+    return "Send this to the printer?"
 
 
 def _summary_table(rows: Any) -> Any:
