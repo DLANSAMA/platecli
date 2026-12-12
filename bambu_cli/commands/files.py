@@ -23,6 +23,7 @@ from bambu_cli.errors import BambuError, abort
 from bambu_cli.fsutil import _portable_basename
 from bambu_cli.gcode_limits import file_heater_problem
 from bambu_cli.logging_utils import logger
+from bambu_cli.operation import OperationControl
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
@@ -72,7 +73,7 @@ def _printing_this_file(printer, filename):
     return _print_name_key(filename) in names
 
 
-def cmd_upload(args, ctx=None):
+def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
     """Upload a file to the printer via FTPS with binary retry/resume."""
     ctx = ctx or RuntimeContext.for_request(args)
     filepath = _expand_path(args.file)
@@ -156,6 +157,10 @@ def cmd_upload(args, ctx=None):
             with printer.get_ftp_client(timeout=5):
                 pass
             logger.info("   ✅ Printer reachable.")
+        except BambuError as exc:
+            exc.extra = {"file": filepath, "remote_name": filename, **exc.extra}
+            exc.failed_step = "dry_run"
+            raise
         except Exception as exc:
             import ssl
 
@@ -215,32 +220,50 @@ def cmd_upload(args, ctx=None):
     progress = None
     task_id = None
     upload_callback = None
+    on_resume = None
+    uploaded_bytes = 0
+    if control is not None:
+        control.report("Uploading", 0, filename)
+
+        def _control_cb(block):
+            nonlocal uploaded_bytes
+            uploaded_bytes += len(block)
+            pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
+            control.report("Uploading", pct, filename)
+
+        def _control_resume(n):
+            nonlocal uploaded_bytes
+            uploaded_bytes = int(n)
+            pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
+            control.report("Uploading", pct, filename)
+
+        upload_callback = _control_cb
+        on_resume = _control_resume
+    else:
+        try:
+            if not getattr(args, "json", False) and getattr(args, "progress", True) and sys.stdout.isatty():
+                from rich.progress import DownloadColumn, Progress, TimeRemainingColumn, TransferSpeedColumn
+
+                progress = Progress(
+                    "[progress.description]{task.description}",
+                    "[progress.percentage]{task.percentage:>3.0f}%",
+                    DownloadColumn(),
+                    TransferSpeedColumn(),
+                    TimeRemainingColumn(),
+                    transient=True,
+                )
+                progress.start()
+                task_id = progress.add_task(f"Uploading {filename}...", total=filesize)
+
+                def _cb(block):
+                    progress.update(task_id, advance=len(block))
+
+                upload_callback = _cb
+                on_resume = lambda n: progress.update(task_id, completed=n)
+        except ImportError:
+            pass
+
     try:
-        if not getattr(args, "json", False) and getattr(args, "progress", True) and sys.stdout.isatty():
-            from rich.progress import DownloadColumn, Progress, TimeRemainingColumn, TransferSpeedColumn
-
-            progress = Progress(
-                "[progress.description]{task.description}",
-                "[progress.percentage]{task.percentage:>3.0f}%",
-                DownloadColumn(),
-                TransferSpeedColumn(),
-                TimeRemainingColumn(),
-                transient=True,
-            )
-            progress.start()
-            task_id = progress.add_task(f"Uploading {filename}...", total=filesize)
-
-            def _cb(block):
-                progress.update(task_id, advance=len(block))
-
-            upload_callback = _cb
-    except ImportError:
-        pass
-
-    try:
-        on_resume = None
-        if progress is not None and task_id is not None:
-            on_resume = lambda n: progress.update(task_id, completed=n)
         success = printer.upload_file(
             filepath,
             printer.remote_file_path(filename),
@@ -248,6 +271,9 @@ def cmd_upload(args, ctx=None):
             progress_callback=upload_callback,
             on_resume=on_resume,
         )
+    except BambuError as exc:
+        exc.extra = {"file": filepath, "remote_name": filename, **exc.extra}
+        raise
     finally:
         if progress:
             progress.stop()
@@ -270,8 +296,22 @@ def cmd_upload(args, ctx=None):
             )
         return filename
     else:
-        # 4 attempts mirrors upload_file.max_retries (3 retries + initial try)
-        message = "Upload failed after 4 attempts."
+        reason = getattr(printer, "last_upload_error", None)
+        attempts = getattr(printer, "last_upload_attempts", 0)
+        if not isinstance(attempts, int) or isinstance(attempts, bool):
+            attempts = 0
+        if not isinstance(reason, str) or not reason.strip():
+            reason = None
+        if reason and attempts:
+            unit = "attempt" if attempts == 1 else "attempts"
+            message = f"Upload failed after {attempts} {unit}: {reason}"
+        elif reason:
+            message = f"Upload failed: {reason}"
+        elif attempts:
+            unit = "attempt" if attempts == 1 else "attempts"
+            message = f"Upload failed after {attempts} {unit}."
+        else:
+            message = "Upload failed."
         abort(
             message,
             exit_code=EXIT_NETWORK_ERROR,
@@ -316,7 +356,8 @@ def cmd_files(args, ctx=None):
             # Names come from the printer's FTP listing; never let one write
             # terminal control sequences (OSC 52 clipboard, screen clears).
             logger.info(f"   {display_safe(f)}")
-    except BambuError:
+    except BambuError as exc:
+        exc.extra = {"files": [], **exc.extra}
         raise
     except Exception as e:
         message = f"Error listing files: {e}"
@@ -366,7 +407,8 @@ def cmd_delete(args, ctx=None):
                 emit_json(Delete(status="deleted", command="delete", file=filename, deleted=True))
         else:
             raise Exception("Delete operation failed in printer client.")
-    except BambuError:
+    except BambuError as exc:
+        exc.extra = {"file": filename, "deleted": False, **exc.extra}
         raise
     except Exception as e:
         message = f"Delete failed: {e}"

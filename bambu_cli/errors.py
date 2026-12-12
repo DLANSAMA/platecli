@@ -22,6 +22,7 @@ __all__ = [
     "ConfigError",
     "PrinterConnectionError",
     "AuthError",
+    "TLSError",
     "UploadError",
     "DownloadRejected",
     "SliceError",
@@ -105,7 +106,43 @@ class PrinterConnectionError(BambuError):
 class AuthError(PrinterConnectionError):
     """Raised when the printer rejects credentials; not retryable."""
 
+    exit_code = EXIT_NETWORK_ERROR
     failed_step = "connect"
+
+
+class TLSError(PrinterConnectionError):
+    """Raised on deterministic TLS failures (pin mismatch, cert verify, handshake); not retryable."""
+
+    exit_code = EXIT_NETWORK_ERROR
+    failed_step = "tls"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        transport: str | None = None,
+        reason: str | None = None,
+        detail: dict | None = None,
+        next_command=None,
+        exit_code: int | None = None,
+        failed_step: str | None = None,
+        extra: dict | None = None,
+        logged: bool = False,
+    ):
+        merged_detail = dict(detail or {})
+        if transport is not None:
+            merged_detail.setdefault("transport", transport)
+        if reason is not None:
+            merged_detail.setdefault("reason", reason)
+        super().__init__(
+            message,
+            detail=merged_detail,
+            next_command=["doctor"] if next_command is None else next_command,
+            exit_code=exit_code,
+            failed_step=failed_step,
+            extra=extra,
+            logged=logged,
+        )
 
 
 class UploadError(BambuError):

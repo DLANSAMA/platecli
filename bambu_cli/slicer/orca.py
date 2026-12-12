@@ -16,6 +16,7 @@ import time
 from typing import TYPE_CHECKING
 
 from bambu_cli.logging_utils import logger
+from bambu_cli.operation import OperationCancelled, OperationControl
 
 if TYPE_CHECKING:
     from bambu_cli.context import Settings
@@ -89,6 +90,8 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
     slicer_timeout: float,
     show_progress: bool,
     filepath: str,
+    *,
+    control: OperationControl | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run OrcaSlicer, pumping stdout/stderr through an optional Rich progress bar.
 
@@ -167,8 +170,12 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
 
     def _handle_stdout_line(line_str: str) -> None:
         pct_match = re.search(r"(\d+)%", line_str)
-        if progress and task_id is not None and pct_match:
-            progress.update(task_id, completed=int(pct_match.group(1)))
+        if pct_match:
+            pct = int(pct_match.group(1))
+            if progress and task_id is not None:
+                progress.update(task_id, completed=pct)
+            if control is not None:
+                control.report("Slicing", pct, os.path.basename(filepath))
         if any(pat in line_str.lower() for pat in ("progress", "%", "slicing", "exporting")):
             logger.info(f"   [OrcaSlicer] {line_str}")
         elif line_str:
@@ -193,11 +200,15 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
     try:
         start_time = time.monotonic()
         while True:
+            if control is not None and control.is_cancelled:
+                raise OperationCancelled("Slicing cancelled.")
             try:
                 name, text = chunk_queue.get(timeout=0.5)
                 _consume(name, text)
             except queue.Empty:
                 pass
+            if control is not None and control.is_cancelled:
+                raise OperationCancelled("Slicing cancelled.")
             if time.monotonic() - start_time > slicer_timeout:
                 raise subprocess.TimeoutExpired(cmd, slicer_timeout)
             if proc.poll() is not None:
@@ -216,11 +227,11 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
             _consume(name, text)
         if stdout_carry.strip():
             _handle_stdout_line(stdout_carry.strip())
-    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+    except (subprocess.TimeoutExpired, KeyboardInterrupt, OperationCancelled):
         # start_new_session put OrcaSlicer/Xvfb in their own process group, so a
         # terminal SIGINT (Ctrl-C) no longer reaches them and a bare re-raise would
-        # orphan the whole tree. Kill the group explicitly on both timeout AND
-        # interrupt, then re-raise so the caller still sees the original signal.
+        # orphan the whole tree. Kill the group explicitly on timeout, interrupt,
+        # AND cooperative cancel, then re-raise so the caller sees the original signal.
         _kill_proc_tree()
         proc.wait()
         raise
