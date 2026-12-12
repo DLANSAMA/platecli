@@ -64,6 +64,34 @@ def sanitize_profile_filename(name):
     return cleaned or "printer"
 
 
+def has_unresolved_multi_printer(raw_cfg):
+    """Return True when ``raw_cfg`` has multiple valid profiles and no ``default_printer``."""
+    if not is_multi_printer_config(raw_cfg):
+        return False
+    printers = raw_cfg.get("printers")
+    if not isinstance(printers, dict):
+        return False
+    valid_profiles = [name for name, entry in printers.items() if isinstance(entry, dict)]
+    if len(valid_profiles) <= 1:
+        return False
+    default_name = raw_cfg.get("default_printer")
+    default_name = default_name.strip() or None if isinstance(default_name, str) else None
+    return default_name is None
+
+
+def default_camera_container_name(printer_name=None):
+    """Return the default Docker container name for ``printer_name``.
+
+    Flat single-printer configs (``printer_name=None``) keep the historical
+    ``bambu_camera`` name. Named profiles receive a profile-scoped default
+    ``bambu_camera_<sanitized>`` so two profiles never collide on one
+    streamer container.
+    """
+    if printer_name:
+        return f"{DEFAULT_CAMERA_CONTAINER_NAME}_{sanitize_profile_filename(printer_name)}"
+    return DEFAULT_CAMERA_CONTAINER_NAME
+
+
 def config_has_inline_secret(cfg):
     """Return True when ``cfg`` holds an inline ``access_code`` at top level or in any profile."""
     if not isinstance(cfg, dict):
@@ -239,13 +267,17 @@ def read_config_json(path):
     return data
 
 
-def load_config(exit_on_fail=True, printer_name=None):
+def load_config(exit_on_fail=True, printer_name=None, allow_unresolved_multi=False):
     """Load printer config from the platform-native config path.
 
     Uses the module-level ``CONFIG_PATH`` (tests may patch
     ``bambu_cli.config.CONFIG_PATH``). When ``printer_name`` is supplied (or
     ``config.json`` contains a ``printers`` object), resolves the target
-    profile and installs it on the active :class:`RuntimeContext`.
+    profile and installs it on the active :class:`RuntimeContext`. When
+    ``allow_unresolved_multi`` is True and ``printer_name`` is None, a
+    multi-printer config without ``default_printer`` stores ``raw_config`` on
+    the active :class:`RuntimeContext` instead of aborting so interactive
+    workflows (``plate go`` / ``plate tui``) can prompt for a profile.
     """
     from bambu_cli.constants import EXIT_CONFIG_ERROR
     from bambu_cli.errors import abort
@@ -316,6 +348,20 @@ def load_config(exit_on_fail=True, printer_name=None):
         # exist. utf-8-sig reads BOM and BOM-less files identically.
         with open(config_path, encoding="utf-8-sig") as f:
             cfg = json.load(f)
+            if allow_unresolved_multi and printer_name is None and has_unresolved_multi_printer(cfg):
+                from bambu_cli.context import RuntimeContext, get_current, set_current
+
+                prev = get_current()
+                set_current(
+                    RuntimeContext(
+                        raw_config=dict(cfg),
+                        printer_name=None,
+                        simulation=prev.simulation,
+                        json_mode=prev.json_mode,
+                        config_path=prev.config_path,
+                    )
+                )
+                return cfg
             apply_config(cfg, printer_name=printer_name)
             return cfg
 
@@ -579,7 +625,7 @@ def apply_config(cfg, printer_name=None):
     if not cfg:
         return
     effective_cfg, active_printer = resolve_printer_config(cfg, printer_name=printer_name)
-    settings = Settings.from_config(effective_cfg)
+    settings = Settings.from_config(effective_cfg, printer_name=active_printer)
     if settings.insecure_tls:
         logger.warning(
             "🚨 SECURITY WARNING: 'insecure_tls' is enabled! TLS certificate validation is DISABLED for all connections. Your network traffic is vulnerable to MITM attacks."
