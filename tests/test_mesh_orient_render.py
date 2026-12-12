@@ -1022,11 +1022,11 @@ def test_coarse_hierarchy_and_height_filter_match_flat_reference():
         asym_sphere.ys[idx] *= 0.92
 
     cases = [
-        ("box", box(20.0, 15.0, 10.0), True),
-        ("uv_sphere", _uv_sphere(stacks=24, slices=24, radius=15.0), False),
-        ("asym_sphere", asym_sphere, True),
-        ("filleted_cylinder", _filleted_cylinder(radial_segs=32, fillet_segs=6), True),
-        ("degenerate_bin", degen, True),
+        ("box", box(20.0, 15.0, 10.0)),
+        ("uv_sphere", _uv_sphere(stacks=24, slices=24, radius=15.0)),
+        ("asym_sphere", asym_sphere),
+        ("filleted_cylinder", _filleted_cylinder(radial_segs=32, fillet_segs=6)),
+        ("degenerate_bin", degen),
     ]
     extra_rotations = [
         IDENTITY,
@@ -1034,7 +1034,7 @@ def test_coarse_hierarchy_and_height_filter_match_flat_reference():
         orient.matmul(rotation_about("y", 63.0), rotation_about("x", 125.0)),
     ]
 
-    for name, mesh, check_exact_rank_order in cases:
+    for name, mesh in cases:
         an = Analyzer(mesh)
         if name == "degenerate_bin":
             # Inject a degenerate zero-normal bin to exercise Requirement 5 directly.
@@ -1057,14 +1057,25 @@ def test_coarse_hierarchy_and_height_filter_match_flat_reference():
             assert got_pose.score == pytest.approx(want_pose.score, abs=1e-9)
             assert got_pose.size == pytest.approx(an._materialize(want_pose).size, abs=1e-9)
 
-        # Verify rank() matches flat-scan reference
+        # Verify rank() matches flat-scan reference.
+        # Only assert exact rotation/size order for poses strictly separated in
+        # score from adjacent candidates: symmetric meshes (e.g. filleted
+        # cylinder side poses, ellipsoid reflections) have mathematically tied
+        # candidates where 1-ULP summation-order differences can swap ties
+        # across platforms/libm implementations.
         got_ranked = an.rank()
         want_scored = [_flat_scan_reference_score(an, r) for r in cands]
         want_scored.sort(key=lambda p: p.score)
         want_ranked = [an._materialize(p) for p in want_scored[: orient.MAX_FACES]]
         assert len(got_ranked) == len(want_ranked)
-        for got, want in zip(got_ranked, want_ranked, strict=True):
-            if check_exact_rank_order:
+        for idx, (got, want) in enumerate(zip(got_ranked, want_ranked, strict=True)):
+            prev_gap = abs(want_scored[idx].score - want_scored[idx - 1].score) if idx > 0 else float("inf")
+            next_gap = (
+                abs(want_scored[idx + 1].score - want_scored[idx].score)
+                if idx + 1 < len(want_scored)
+                else float("inf")
+            )
+            if min(prev_gap, next_gap) > 1e-9:
                 assert got.rotation == want.rotation
                 assert got.size == pytest.approx(want.size, abs=1e-9)
             assert got.stable == want.stable
