@@ -134,18 +134,34 @@ def _to_jsonable(value: Any) -> Any:
 
 
 def all_contracts() -> list[type[Contract]]:
-    """Every concrete contract, discovered from the registry module.
+    """Every concrete contract, discovered across all domain submodules.
 
     Derived rather than hand-listed, for the same reason the package inventory
     and CLI help coverage are derived (see AGENTS.md): a parallel list drifts.
     """
-    from bambu_cli.contracts import models
+    import importlib
+    import pkgutil
+
+    import bambu_cli.contracts as contracts_pkg
 
     found: list[type[Contract]] = []
-    for name in dir(models):
-        obj = getattr(models, name)
-        # `schema_name` is empty on the base and on any abstract helper, so it
-        # doubles as the "is this actually published?" test.
-        if isinstance(obj, type) and issubclass(obj, Contract) and obj is not Contract and obj.schema_name:
-            found.append(obj)
+    seen: set[type[Contract]] = set()
+    for modinfo in pkgutil.iter_modules(contracts_pkg.__path__):
+        if modinfo.name == "base" or modinfo.name.startswith("_"):
+            continue
+        module = importlib.import_module(f"bambu_cli.contracts.{modinfo.name}")
+        for name in dir(module):
+            obj = getattr(module, name)
+            # `schema_name` is empty on the base and on any abstract helper, so it
+            # doubles as the "is this actually published?" test.
+            if (
+                isinstance(obj, type)
+                and issubclass(obj, Contract)
+                and obj is not Contract
+                and obj.schema_name
+                and obj.__module__ == module.__name__
+                and obj not in seen
+            ):
+                seen.add(obj)
+                found.append(obj)
     return sorted(found, key=lambda c: c.schema_name)

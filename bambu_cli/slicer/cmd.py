@@ -18,6 +18,7 @@ from bambu_cli.context import current_settings, get_current
 from bambu_cli.errors import BambuError, FileError
 from bambu_cli.logging_utils import logger
 from bambu_cli.mesh import is_3mf_sliced
+from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
@@ -191,6 +192,8 @@ def _list_settings(args: argparse.Namespace, settings) -> str:
 
 def cmd_slice(
     args: argparse.Namespace,
+    *,
+    control: OperationControl | None = None,
 ) -> str:
     """Slice an STL/STEP file into a printable .3mf using OrcaSlicer."""
     settings = current_settings()
@@ -585,12 +588,18 @@ def cmd_slice(
         # (re-slices target the same deterministic outpath).
         pre_snapshot = _output_snapshot(outpath)
 
+        if control is not None:
+            control.check_cancelled("Slicing cancelled.")
+            control.report("Slicing", 0, os.path.basename(filepath))
+
         try:
-            result = _run_orcaslicer(
+            result = call_with_control(
+                _run_orcaslicer,
                 cmd,
                 slicer_timeout,
-                show_progress=not getattr(args, "json", False),
+                show_progress=not getattr(args, "json", False) and control is None,
                 filepath=filepath,
+                control=control,
             )
         except subprocess.TimeoutExpired:
             message = f"Slicing timed out after {slicer_timeout} seconds"

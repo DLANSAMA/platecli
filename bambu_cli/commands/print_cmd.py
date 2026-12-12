@@ -4,7 +4,6 @@ from bambu_cli.argutils import build_next_command, format_plate_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR
 from bambu_cli.context import RuntimeContext
-from bambu_cli.contracts import Print
 from bambu_cli.download.naming import (
     _is_print_ready_name,
     _name_for_message,
@@ -100,6 +99,8 @@ def cmd_print(args, ctx=None):
     if not args.confirm and not dry_run:
         logger.warning("⚠️  This will START a print. Add --confirm to proceed.")
         if bool(_namespace_get(args, "json", False)):
+            from bambu_cli.contracts import Print
+
             emit_json(
                 Print(
                     status="confirmation_required",
@@ -141,6 +142,8 @@ def cmd_print(args, ctx=None):
         )
     execute_print_command(printer, payload, basename, dry_run=dry_run)
     if bool(_namespace_get(args, "json", False)):
+        from bambu_cli.contracts import Print
+
         emit_json(
             Print(
                 status="dry_run_ok" if dry_run else "print_started",
