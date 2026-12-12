@@ -288,6 +288,39 @@ def test_render_sheet_tipping_pose_label_path():
     assert shown == len(plan.faces)
 
 
+def test_render_sheet_reuses_matching_pick_tile_and_renders_rotated_pick_separately(monkeypatch):
+    import bambu_cli.mesh.sheet as sheet_mod
+
+    m = thin_plate()
+    calls: list[tuple[object, str]] = []
+    orig_render = sheet_mod.render
+
+    def counted_render(mesh, pose=IDENTITY, width=320, height=240, *, view="iso", **kwargs):
+        calls.append((pose, view))
+        return orig_render(mesh, pose, width, height, view=view, **kwargs)
+
+    monkeypatch.setattr(sheet_mod, "render", counted_render)
+
+    # PICK matches FACE 1 (mode="auto"): iso picture is rendered once and reused.
+    auto_req = OrientRequest(mode="auto")
+    auto_plan = plan_orientation(m, auto_req)
+    sheet, shown = render_sheet(m, auto_plan, auto_req, "plate.stl")
+    assert shown == len(auto_plan.faces)
+    assert len(calls) == len(auto_plan.faces) + 1
+    assert calls.count((auto_plan.pose.rotation, "iso")) == 1
+    assert calls.count((auto_plan.pose.rotation, "front")) == 1
+    assert _count(sheet, MODEL) > 0
+
+    # Extra rotation changes PICK away from every ranked face: both tiles render.
+    calls.clear()
+    rot_req = OrientRequest(face=1, rotations=(("z", 30.0),))
+    rot_plan = plan_orientation(m, rot_req)
+    render_sheet(m, rot_plan, rot_req, "plate.stl")
+    assert len(calls) == len(rot_plan.faces) + 2
+    assert calls.count((rot_plan.pose.rotation, "iso")) == 1
+    assert calls.count((rot_plan.faces[0].rotation, "iso")) == 1
+
+
 # ---------------------------------------------------------------- __init__
 
 

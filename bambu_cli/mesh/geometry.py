@@ -148,6 +148,15 @@ class Facets:
     total_area: float
     centroid: Vec3  # centre of mass for a closed mesh, area centroid otherwise
     closed: bool  # encloses a volume (so back faces can be skipped when drawing)
+    _normal_tuples: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]] | None = field(
+        default=None, repr=False, compare=False
+    )
+
+    def normal_tuples(self) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]]:
+        """Cached Python tuples of per-triangle unit normals to avoid repeated array boxing."""
+        if self._normal_tuples is None:
+            self._normal_tuples = (tuple(self.nx), tuple(self.ny), tuple(self.nz))
+        return self._normal_tuples
 
 
 @dataclass
@@ -164,10 +173,30 @@ class Mesh:
     _bounds_len: int = field(default=-1, repr=False, compare=False)
     _vertices: list[Vec3] | None = field(default=None, repr=False, compare=False)
     _vertices_len: tuple[int, int, int] = field(default=(-1, -1, -1), repr=False, compare=False)
+    _render_xyz: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    _render_xyz_len: int = field(default=-1, repr=False, compare=False)
+    _render_tris: tuple[int, ...] | None = field(default=None, repr=False, compare=False)
+    _render_tris_len: int = field(default=-1, repr=False, compare=False)
 
     @classmethod
     def empty(cls) -> Mesh:
         return cls(array("d"), array("d"), array("d"), array("l"))
+
+    def render_buffers(
+        self,
+    ) -> tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...], tuple[int, ...]]:
+        """Cached Python tuples of vertex coordinates and triangle indices for rendering."""
+        n_verts = len(self.xs)
+        if self._render_xyz is None or self._render_xyz_len != n_verts:
+            self._render_xyz = (tuple(self.xs), tuple(self.ys), tuple(self.zs))
+            self._render_xyz_len = n_verts
+        n_tris = len(self.tris)
+        if self._render_tris is None or self._render_tris_len != n_tris:
+            self._render_tris = tuple(self.tris)
+            self._render_tris_len = n_tris
+        return self._render_xyz[0], self._render_xyz[1], self._render_xyz[2], self._render_tris
 
     @property
     def vertex_count(self) -> int:
