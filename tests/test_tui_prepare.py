@@ -1537,3 +1537,61 @@ async def test_readonly_screens_keep_vertical_scroll_focusable(tmp_path):
         assert app.screen.query_one("#orient-side", VerticalScroll).can_focus is True
 
 
+@pytest.mark.parametrize("model", ["H2C", "X2D"])
+async def test_dual_nozzle_prepare_opens_in_upload_only_mode(tmp_path, model):
+    from textual.widgets import Checkbox, RadioSet
+
+    # Even with valid OrcaSlicer installed, dual-nozzle opens in upload-only mode.
+    _install_ready_settings(tmp_path, printer_model=model)
+    stl = _make_stl(tmp_path)
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    slicer = Recorder()
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=slicer)))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        notice = screen.query_one("#slicer-notice", Static)
+        assert notice.has_class("shown")
+        assert "Upload-only mode" in _text(notice)
+        assert model in _text(notice)
+
+        # Slice-only controls are locked upfront.
+        assert screen.query_one("#material-set", RadioSet).disabled is True
+        assert screen.query_one("#quality-set", RadioSet).disabled is True
+        assert screen.query_one("#supports-check", Checkbox).disabled is True
+        assert screen.query_one("#orient-button", Button).disabled is True
+        assert screen.query_one("#settings-button", Button).disabled is True
+        assert screen.settings_lock_reason() is not None
+        assert "dual-nozzle" in screen.settings_lock_reason().lower()
+
+        # Print button is labeled "Upload…".
+        print_btn = screen.query_one("#print-button", Button)
+        assert str(print_btn.label) == "Upload…"
+        assert print_btn.disabled is True
+
+        # Pressing orient stays on PrepareScreen with a clear caveat.
+        screen.action_orient()
+        await pilot.pause()
+        assert app.screen is screen
+        assert "dual-nozzle" in _text(screen.query_one("#orient-summary", Static)).lower()
+
+        # Local .stl is rejected inline before starting a worker.
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is None
+        assert print_btn.disabled is True
+        assert model in _text(screen.query_one("#prepare-status", Static))
+        assert slicer.calls == []
+
+        # Pre-sliced .gcode.3mf succeeds, enables "Upload…", and keeps slice controls locked.
+        await _submit_source(pilot, screen, presliced)
+        assert screen.result is not None and screen.result.ok is True
+        assert print_btn.disabled is False
+        assert 'Press "Upload…" to confirm.' in _text(screen.query_one("#prepare-status", Static))
+        assert screen.query_one("#material-set", RadioSet).disabled is True
+        assert screen.query_one("#quality-set", RadioSet).disabled is True
+        assert screen.query_one("#supports-check", Checkbox).disabled is True
+        assert screen.query_one("#orient-button", Button).disabled is True
+        assert screen.query_one("#settings-button", Button).disabled is True
+
+

@@ -801,3 +801,28 @@ def test_ams_change_problem_verifies_specific_non_active_slot():
     problem = core.ams_change_problem(lambda _args: swapped, argparse.Namespace(), state)
     assert problem is not None and "it had PETG in AMS A2, now PLA in AMS A2" in problem
 
+
+def test_slicer_preflight_problem_checks_dual_nozzle_capability_before_orca_paths():
+    settings = Settings(printer_model="H2D", orca_slicer="/no/such/orca", profiles_dir="/no/such/profiles")
+    caps = core.active_printer_capabilities(settings)
+    assert caps.can_slice is False
+    assert caps.can_start_print is False
+    assert caps.can_upload is True
+    assert core.slicer_preflight_problem(settings) == caps.slice_refusal
+
+
+def test_source_requires_slicing_classifies_local_and_url_sources(tmp_path):
+    stl = tmp_path / "cube.stl"
+    stl.write_text("solid cube\nendsolid cube\n", encoding="utf-8")
+    gcode = tmp_path / "ready.gcode"
+    gcode.write_text("G28\n", encoding="utf-8")
+    archive = tmp_path / "bundle.zip"
+    archive.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+    assert core.source_requires_slicing(str(stl)) is True
+    assert core.source_requires_slicing(str(gcode)) is False
+    assert core.source_requires_slicing(str(archive)) is False
+    assert core.source_requires_slicing("https://example.com/benchy.stl") is True
+    assert core.source_requires_slicing("https://example.com/benchy.gcode.3mf") is False
+    assert core.source_requires_slicing("https://www.printables.com/model/3161-3d-benchy") is False
+

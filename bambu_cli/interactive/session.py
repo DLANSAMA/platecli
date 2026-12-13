@@ -44,6 +44,7 @@ from bambu_cli.interactive.core import QUALITY_GUIDANCE as _QUALITY_GUIDANCE
 from bambu_cli.interactive.core import SUPPORTED_SOURCE_EXTS as _SUPPORTED_SOURCE_EXTS  # noqa: F401
 from bambu_cli.interactive.core import GoSteps as GoSteps
 from bambu_cli.interactive.core import WizardState as WizardState
+from bambu_cli.interactive.core import active_printer_capabilities as _active_printer_capabilities
 from bambu_cli.interactive.core import ams_change_problem as _ams_change_problem
 from bambu_cli.interactive.core import build_job_namespace as _build_job_namespace
 from bambu_cli.interactive.core import cleanup_workdir as _cleanup_workdir
@@ -57,6 +58,7 @@ from bambu_cli.interactive.core import preview_rows as _preview_rows
 from bambu_cli.interactive.core import read_loaded_ams_material as _read_loaded_ams_material  # noqa: F401
 from bambu_cli.interactive.core import run_prepare_pipeline as _run_prepare_pipeline
 from bambu_cli.interactive.core import slicer_preflight_problem as _slicer_preflight_problem
+from bambu_cli.interactive.core import source_requires_slicing as _source_requires_slicing
 from bambu_cli.interactive.core import under_workdir as _under_workdir
 from bambu_cli.interactive.core import validate_source as _validate_source
 from bambu_cli.interactive.prompts import Prompts, is_cancelled
@@ -251,9 +253,7 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
             chosen = str(_check(prompts.choice("Printer", profile_names, default=default_choice)))
             if chosen != current_active:
                 apply_config(raw_cfg, printer_name=chosen)
-                problem = _slicer_preflight_problem(current_settings())
-                if problem:
-                    abort(problem, exit_code=EXIT_CONFIG_ERROR, failed_step="config")
+                _check_local_source_slicer(state)
             args.printer = chosen
             return
 
@@ -372,7 +372,10 @@ def _step_prepare(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
         state.workdir = _make_workdir()
 
     if state.model_path is None:
-        prompts.print("Downloading and slicing — this can take a minute or two...")
+        if _active_printer_capabilities().can_slice:
+            prompts.print("Downloading and slicing — this can take a minute or two...")
+        else:
+            prompts.print("Preparing pre-sliced file...")
     else:
         prompts.print("Re-slicing — this can take a minute or two...")
 
@@ -429,8 +432,8 @@ _EDIT_SETTING_CHOICES = ["material", "quality", "supports", "orientation", "done
 _ORIENTATION_CHOICES = ["auto", "keep", "face"]
 
 
-def _preview_menu_choices(state: WizardState) -> list[str]:
-    choices = ["print", "upload"]
+def _preview_menu_choices(state: WizardState, *, can_start_print: bool = True) -> list[str]:
+    choices = ["print", "upload"] if can_start_print else ["upload"]
     if state.sliced:
         choices.append("edit")
     if state.printable_path and _under_workdir(state.printable_path, state.workdir):
@@ -512,17 +515,22 @@ def _step_edit_settings(deps: GoDeps, state: WizardState) -> bool:
 
 def _step_confirm_print(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
     prompts = deps.get_prompts()
+    capabilities = _active_printer_capabilities()
+    if not capabilities.can_start_print and capabilities.print_start_refusal:
+        prompts.print(capabilities.print_start_refusal)
 
     while True:
-        choices = _preview_menu_choices(state)
+        choices = _preview_menu_choices(state, can_start_print=capabilities.can_start_print)
         action = str(_check(prompts.choice("Next action", choices, default="cancel")))
-        if action == "print":
+        if action == "print" and capabilities.can_start_print:
             _run_print(args, deps, state, confirm=True)
             prompts.print("Printing. Watch it live: plate status --monitor")
             raise _GoDone(0)
 
         if action == "upload":
             _run_print(args, deps, state, confirm=False)
+            if not capabilities.can_start_print:
+                prompts.print("Uploaded, not started. Start the print on the printer's screen.")
             raise _GoDone(0)
 
         if action == "edit":
@@ -557,9 +565,21 @@ def _run_go(args: argparse.Namespace, deps: GoDeps) -> None:
         _step_source(args, deps, state)
         _check_local_source_slicer(state)
         _step_printer(args, deps, state)
-        _step_material(args, deps, state)
-        _step_quality(args, deps, state)
-        _step_supports(args, deps, state)
+        capabilities = _active_printer_capabilities()
+        if not capabilities.can_slice:
+            if _source_requires_slicing(state.source):
+                abort(
+                    capabilities.slice_refusal or "Slicing is not supported for this printer model.",
+                    exit_code=EXIT_CONFIG_ERROR,
+                    failed_step="config",
+                )
+            deps.get_prompts().print(
+                f"Upload-only mode: {capabilities.slice_refusal} Skipping material, quality, and support prompts."
+            )
+        else:
+            _step_material(args, deps, state)
+            _step_quality(args, deps, state)
+            _step_supports(args, deps, state)
         _step_prepare(args, deps, state)
         _step_confirm_print(args, deps, state)
     except _GoDone:
