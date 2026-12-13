@@ -48,12 +48,25 @@ TopBar {
 #topbar-badge.-tone-busy { color: $secondary; background: $secondary 15%; }
 
 
+/* Shared focus indicator for read-only scrollable panes (C15 / G195): a
+   left accent bar with zero vertical overhead. Full-screen panes reduce left
+   padding by 1 cell on :focus so content never shifts horizontally; bordered
+   modals (#help-body) swap round for heavy + accent border instead. */
+
+ReadOnlyScroll:focus {
+    border-left: thick $accent;
+}
+
 /* Dashboard: job hero, heater cards, AMS strip (scrolls only when the AMS
    has more units than the terminal has rows). */
 
 #dashboard-body {
     height: 1fr;
     padding: 0 1;
+}
+
+#dashboard-body:focus {
+    padding: 0 1 0 0;
 }
 
 JobHero {
@@ -387,6 +400,10 @@ BusyStatus .busy-bar {
     padding: 1 2;
 }
 
+#preflight-body:focus {
+    padding: 1 2 1 1;
+}
+
 #preflight-title {
     text-style: bold;
     color: $error;
@@ -455,6 +472,10 @@ ConfirmModal {
     padding: 0 1;
 }
 
+#monitor-body:focus {
+    padding: 0 1 0 0;
+}
+
 #monitor-title {
     height: auto;
     padding: 1 1 0 1;
@@ -484,6 +505,11 @@ HelpScreen {
     border-title-style: bold;
     background: $surface;
     padding: 1 2;
+}
+
+#help-body:focus {
+    border: heavy $accent;
+    border-title-color: $accent;
 }
 
 #help-keys {
