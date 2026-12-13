@@ -23,6 +23,28 @@ IDENTITY: Matrix = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 # A mesh bigger than this is refused rather than slowly eating the machine's
 # memory in pure Python (about 60 bytes per triangle once loaded).
 MAX_TRIANGLES = 2_000_000
+_POSE_BOUNDS_CACHE_MAX = 32
+
+
+def _unit_axis_extents(row: Vec3, lo: Vec3, hi: Vec3) -> tuple[float, float] | None:
+    """Return ``(min, max)`` in O(1) when ``row`` is a signed unit axis, else ``None``."""
+    a, b, c = row
+    if b == 0.0 and c == 0.0:
+        if a == 1.0:
+            return lo[0], hi[0]
+        if a == -1.0:
+            return -hi[0], -lo[0]
+    elif a == 0.0 and c == 0.0:
+        if b == 1.0:
+            return lo[1], hi[1]
+        if b == -1.0:
+            return -hi[1], -lo[1]
+    elif a == 0.0 and b == 0.0:
+        if c == 1.0:
+            return lo[2], hi[2]
+        if c == -1.0:
+            return -hi[2], -lo[2]
+    return None
 
 
 class MeshError(FileError):
@@ -179,6 +201,10 @@ class Mesh:
     _render_xyz_len: int = field(default=-1, repr=False, compare=False)
     _render_tris: tuple[int, ...] | None = field(default=None, repr=False, compare=False)
     _render_tris_len: int = field(default=-1, repr=False, compare=False)
+    _pose_bounds_cache: dict[Matrix, tuple[float, float, float, float, float]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+    _pose_bounds_len: tuple[int, int, int] = field(default=(-1, -1, -1), repr=False, compare=False)
 
     @classmethod
     def empty(cls) -> Mesh:
@@ -268,6 +294,116 @@ class Mesh:
             elif v1 > hi1:
                 hi1 = v1
         return lo0, hi0, lo1, hi1
+
+    def _pose_bounds(self, pose: Matrix) -> tuple[float, float, float, float, float]:
+        """Return cached ``(px_min, px_max, py_min, py_max, zmin)`` for ``pose``.
+
+        Uses ``self.bounds()`` in O(1) for signed unit-axis rows and streams any
+        remaining rows in a single pass over ``self._vertex_tuples()`` without
+        allocating full-vertex lists.
+        """
+        key_len = (len(self.xs), len(self.ys), len(self.zs))
+        if self._pose_bounds_len != key_len:
+            self._pose_bounds_cache.clear()
+            self._pose_bounds_len = key_len
+        cached = self._pose_bounds_cache.get(pose)
+        if cached is not None:
+            return cached
+        if key_len[0] == 0:
+            raise MeshError("The model has no vertices.")
+
+        lo, hi = self.bounds()
+        r0, r1, r2 = pose
+        x_ext = _unit_axis_extents(r0, lo, hi)
+        y_ext = _unit_axis_extents(r1, lo, hi)
+        z_ext = _unit_axis_extents(r2, lo, hi)
+
+        if x_ext is not None and y_ext is not None and z_ext is not None:
+            result = (x_ext[0], x_ext[1], y_ext[0], y_ext[1], z_ext[0])
+        elif x_ext is None and y_ext is None and z_ext is None:
+            verts = self._vertex_tuples()
+            p00, p01, p02 = r0
+            p10, p11, p12 = r1
+            p20, p21, p22 = r2
+            x0, y0, z0 = verts[0]
+            px_min = px_max = p00 * x0 + p01 * y0 + p02 * z0
+            py_min = py_max = p10 * x0 + p11 * y0 + p12 * z0
+            zmin = p20 * x0 + p21 * y0 + p22 * z0
+            for x, y, z in verts:
+                vx = p00 * x + p01 * y + p02 * z
+                if vx < px_min:
+                    px_min = vx
+                elif vx > px_max:
+                    px_max = vx
+                vy = p10 * x + p11 * y + p12 * z
+                if vy < py_min:
+                    py_min = vy
+                elif vy > py_max:
+                    py_max = vy
+                vz = p20 * x + p21 * y + p22 * z
+                if vz < zmin:
+                    zmin = vz
+            result = (px_min, px_max, py_min, py_max, zmin)
+        elif x_ext is None and y_ext is None and z_ext is not None:
+            px_min, px_max, py_min, py_max = self._project_extents_pair(r0, r1)
+            result = (px_min, px_max, py_min, py_max, z_ext[0])
+        elif x_ext is None and z_ext is None and y_ext is not None:
+            verts = self._vertex_tuples()
+            p00, p01, p02 = r0
+            p20, p21, p22 = r2
+            x0, y0, z0 = verts[0]
+            px_min = px_max = p00 * x0 + p01 * y0 + p02 * z0
+            zmin = p20 * x0 + p21 * y0 + p22 * z0
+            for x, y, z in verts:
+                vx = p00 * x + p01 * y + p02 * z
+                if vx < px_min:
+                    px_min = vx
+                elif vx > px_max:
+                    px_max = vx
+                vz = p20 * x + p21 * y + p22 * z
+                if vz < zmin:
+                    zmin = vz
+            result = (px_min, px_max, y_ext[0], y_ext[1], zmin)
+        elif y_ext is None and z_ext is None and x_ext is not None:
+            verts = self._vertex_tuples()
+            p10, p11, p12 = r1
+            p20, p21, p22 = r2
+            x0, y0, z0 = verts[0]
+            py_min = py_max = p10 * x0 + p11 * y0 + p12 * z0
+            zmin = p20 * x0 + p21 * y0 + p22 * z0
+            for x, y, z in verts:
+                vy = p10 * x + p11 * y + p12 * z
+                if vy < py_min:
+                    py_min = vy
+                elif vy > py_max:
+                    py_max = vy
+                vz = p20 * x + p21 * y + p22 * z
+                if vz < zmin:
+                    zmin = vz
+            result = (x_ext[0], x_ext[1], py_min, py_max, zmin)
+        elif x_ext is None and y_ext is not None and z_ext is not None:
+            px_min, px_max = self._project_extents(r0)
+            result = (px_min, px_max, y_ext[0], y_ext[1], z_ext[0])
+        elif y_ext is None and x_ext is not None and z_ext is not None:
+            py_min, py_max = self._project_extents(r1)
+            result = (x_ext[0], x_ext[1], py_min, py_max, z_ext[0])
+        elif x_ext is not None and y_ext is not None:
+            verts = self._vertex_tuples()
+            p20, p21, p22 = r2
+            x0, y0, z0 = verts[0]
+            zmin = p20 * x0 + p21 * y0 + p22 * z0
+            for x, y, z in verts:
+                vz = p20 * x + p21 * y + p22 * z
+                if vz < zmin:
+                    zmin = vz
+            result = (x_ext[0], x_ext[1], y_ext[0], y_ext[1], zmin)
+        else:  # pragma: no cover -- unreachable; all 8 (x, y, z) None combinations handled above
+            raise RuntimeError("unreachable")
+
+        if len(self._pose_bounds_cache) >= _POSE_BOUNDS_CACHE_MAX:
+            self._pose_bounds_cache.pop(next(iter(self._pose_bounds_cache)))
+        self._pose_bounds_cache[pose] = result
+        return result
 
     def _project_readonly(self, d: Vec3) -> Sequence[float]:
         """Read-only vertex coordinates along ``d``, avoiding copies on unit axes."""
