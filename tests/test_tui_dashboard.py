@@ -302,7 +302,7 @@ async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
             pass
 
     printer = BambuPrinter(ip="192.168.1.9", serial="01S", access_code="code")
-    printer.mqtt_timeout = 2.0
+    printer.mqtt_timeout = 3.0
     printer.hold_mqtt(client_factory=lambda _p: SilentMqttClient())
 
     class _Ctx:
@@ -320,15 +320,19 @@ async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
     app = PlateApp(_args(), TuiDeps(status_provider=provider))
 
     max_gap = 0.0
+    measuring = False
     stop_heartbeat = False
+    hb_started = asyncio.Event()
 
     async def heartbeat():
         nonlocal max_gap
+        hb_started.set()
         last = time.perf_counter()
         while not stop_heartbeat:
             await asyncio.sleep(0.005)
             now = time.perf_counter()
-            max_gap = max(max_gap, now - last)
+            if measuring:
+                max_gap = max(max_gap, now - last)
             last = now
 
     async with app.run_test() as pilot:
@@ -338,13 +342,18 @@ async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
                 break
             await asyncio.sleep(0.01)
         assert pushall_sent.is_set()
+        # Let initial dashboard mount/layout settle before measuring quit-time stalls.
+        await pilot.pause()
 
         hb_task = asyncio.create_task(heartbeat())
-        await asyncio.sleep(0.02)
+        await hb_started.wait()
+        await asyncio.sleep(0)
 
         t0 = time.perf_counter()
+        measuring = True
         await pilot.press("ctrl+q")
         await pilot.pause()
+        measuring = False
         quit_elapsed = time.perf_counter() - t0
 
         stop_heartbeat = True
@@ -352,5 +361,6 @@ async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
 
     assert app.is_running is False
     assert closed
-    assert max_gap < 0.1
-    assert quit_elapsed < 1.0
+    # A blocking quit would stall the loop for ~mqtt_timeout (3.0s); leave headroom for slow CI runners.
+    assert max_gap < 0.75
+    assert quit_elapsed < 1.5

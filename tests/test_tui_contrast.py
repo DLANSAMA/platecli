@@ -18,6 +18,7 @@ Headless Textual pilot tests that verify:
 from __future__ import annotations
 
 import argparse
+import time
 
 import pytest
 
@@ -189,8 +190,12 @@ async def test_settings_select_labels_meet_wcag_aa_contrast(theme_name: str) -> 
 async def test_footer_keys_meet_wcag_aa_contrast(theme_name: str) -> None:
     app = _app(theme_name)
     async with app.run_test(size=(100, 30)) as pilot:
+        deadline = time.monotonic() + 5.0
         await pilot.pause()
         keys = [w for w in app.screen.query(FooterKey) if isinstance(w, FooterKey)]
+        while not keys and time.monotonic() < deadline:
+            await pilot.pause(0.02)
+            keys = [w for w in app.screen.query(FooterKey) if isinstance(w, FooterKey)]
         assert keys, f"Expected rendered FooterKey widgets in {theme_name!r}"
 
         for footer_key in keys:
