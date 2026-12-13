@@ -36,6 +36,7 @@ from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
+from bambu_cli.printer_models import resolve_model
 from bambu_cli.protocols.camera import (
     _SNAPSHOT_SKIP_FRAMES,
     _CameraPinMismatch,
@@ -133,20 +134,11 @@ def _container_name(ctx) -> str:
     return configured
 
 
-def _warn_if_running_bind_exposed(ctx, run):
-    """Warn if an already-running streamer publishes on a non-loopback interface."""
-    container_name = _container_name(ctx)
+def _warn_if_ports_json_exposed(container_name: str, ports_json: str) -> None:
+    """Warn if a ``NetworkSettings.Ports`` JSON string publishes on a non-loopback interface."""
     try:
-        out = run(
-            ["docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", container_name],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if out.returncode != 0:
-            return
-        ports = json.loads((out.stdout or "").strip() or "null")
-    except (FileNotFoundError, subprocess.SubprocessError, ValueError, TypeError):
+        ports = json.loads((ports_json or "").strip() or "null")
+    except (ValueError, TypeError):
         return
     if not isinstance(ports, dict):
         return
@@ -162,6 +154,37 @@ def _warn_if_running_bind_exposed(ctx, run):
             f"interface(s) {', '.join(sorted(exposed))}; anyone on the network can view it. "
             f"Run 'docker rm -f {container_name}' to recreate it with the loopback-only camera_port default."
         )
+
+
+def _warn_if_running_bind_exposed(ctx, run):
+    """Warn if an already-running streamer publishes on a non-loopback interface."""
+    container_name = _container_name(ctx)
+    try:
+        out = run(
+            ["docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", container_name],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if out.returncode != 0:
+            return
+    except (FileNotFoundError, subprocess.SubprocessError):
+        return
+    _warn_if_ports_json_exposed(container_name, out.stdout or "")
+
+
+def _abort_snapshot_too_large(outpath: str) -> None:
+    """Abort with the standard network error envelope when a streamer frame exceeds the size cap."""
+    message = f"Camera streamer response exceeded {_MAX_SNAPSHOT_BYTES // (1024 * 1024)} MB safety limit."
+    logger.error(message)
+    abort(
+        message,
+        exit_code=EXIT_NETWORK_ERROR,
+        failed_step="snapshot",
+        extra={"output": outpath},
+        command="snapshot",
+        logged=True,
+    )
 
 
 def _require_localhost_streamer_url(args, streamer_url, outpath):
@@ -279,28 +302,34 @@ def cmd_snapshot(
         raise
 
     _fallback_reason = ""
-    try:
-        printer = ctx.printer()
-        _frame = _grab(printer)
-    except _CameraPinMismatch as _exc:
-        message = f"Camera TLS certificate does not match pinned fingerprint: {_exc}"
-        emit_json_error(args, "snapshot", EXIT_NETWORK_ERROR, message, failed_step="grab", output=outpath)
-    except ssl.SSLError as _exc:
-        if printer.cert_fingerprint:
-            message = (
-                "Camera TLS error with a cert pin configured "
-                f"(refusing to fall back to the unverified Docker streamer): {_exc}"
-            )
+    _frame = None
+    model = resolve_model(getattr(ctx.settings, "printer_model", None))
+    if model is not None and not model.direct_camera:
+        _fallback_reason = f"{model.short_name} uses RTSP"
+        logger.debug(f"Skipping direct camera grab for RTSP model {model.short_name}.")
+    else:
+        try:
+            printer = ctx.printer()
+            _frame = _grab(printer)
+        except _CameraPinMismatch as _exc:
+            message = f"Camera TLS certificate does not match pinned fingerprint: {_exc}"
             emit_json_error(args, "snapshot", EXIT_NETWORK_ERROR, message, failed_step="grab", output=outpath)
-        _frame = None
-        _fallback_reason = str(_exc)
-        logger.debug(f"Direct camera grab unavailable ({_exc}).")
-    except BambuError:
-        raise
-    except Exception as _exc:
-        _frame = None
-        _fallback_reason = str(_exc)
-        logger.debug(f"Direct camera grab unavailable ({_exc}).")
+        except ssl.SSLError as _exc:
+            if printer.cert_fingerprint:
+                message = (
+                    "Camera TLS error with a cert pin configured "
+                    f"(refusing to fall back to the unverified Docker streamer): {_exc}"
+                )
+                emit_json_error(args, "snapshot", EXIT_NETWORK_ERROR, message, failed_step="grab", output=outpath)
+            _frame = None
+            _fallback_reason = str(_exc)
+            logger.debug(f"Direct camera grab unavailable ({_exc}).")
+        except BambuError:
+            raise
+        except Exception as _exc:
+            _frame = None
+            _fallback_reason = str(_exc)
+            logger.debug(f"Direct camera grab unavailable ({_exc}).")
     if _frame:
         try:
             _write_snapshot_atomic(outpath, _frame)
@@ -364,7 +393,13 @@ def cmd_snapshot(
     container_name = _container_name(ctx)
     try:
         check = _run(
-            ["docker", "inspect", "-f", "{{.State.Running}}", container_name],
+            [
+                "docker",
+                "inspect",
+                "-f",
+                "{{json .State.Running}}\n{{json .NetworkSettings.Ports}}",
+                container_name,
+            ],
             capture_output=True,
             text=True,
             timeout=5,
@@ -372,7 +407,15 @@ def cmd_snapshot(
     except (FileNotFoundError, subprocess.SubprocessError) as e:
         message = f"Docker not reachable (is the daemon running?): {e}"
         emit_json_error(args, "snapshot", EXIT_CONFIG_ERROR, message, failed_step="docker", output=outpath)
-    if check.returncode != 0 or "true" not in check.stdout:
+    is_running = False
+    ports_line = ""
+    if check.returncode == 0 and isinstance(check.stdout, str):
+        inspect_lines = check.stdout.splitlines()
+        running_line = inspect_lines[0].strip() if inspect_lines else ""
+        is_running = "true" in running_line.lower()
+        ports_line = inspect_lines[1].strip() if len(inspect_lines) > 1 else ""
+    captured_data: bytes | None = None
+    if not is_running:
         logger.info("🔄 Starting camera streamer...")
         access_code = _load_code()
         docker_env = {**os.environ, "PRINTER_ACCESS_CODE": access_code}
@@ -433,30 +476,33 @@ def cmd_snapshot(
             try:
                 with _urlopen(req, timeout=1) as resp:
                     if resp.status == 200:
-                        break
-            except urllib.error.URLError:
+                        candidate = resp.read(_MAX_SNAPSHOT_BYTES + 1)
+                        if len(candidate) > _MAX_SNAPSHOT_BYTES:
+                            _abort_snapshot_too_large(outpath)
+                        if (
+                            isinstance(candidate, (bytes, bytearray))
+                            and candidate.startswith(b"\xff\xd8")
+                            and candidate.endswith(b"\xff\xd9")
+                        ):
+                            captured_data = bytes(candidate)
+                            break
+            except (urllib.error.URLError, TimeoutError):
                 pass
             _sleep(0.5)
-    elif not config_exposed:
-        _warn_if_running_bind_exposed(ctx, _run)
+    elif not config_exposed and ports_line:
+        _warn_if_ports_json_exposed(container_name, ports_line)
 
     logger.info("📸 Capturing snapshot...")
     try:
-        req = urllib.request.Request(streamer_url, headers={"User-Agent": "Mozilla/5.0"})
-        with _urlopen(req, timeout=DEFAULT_NETWORK_TIMEOUT) as resp:
-            data = resp.read(_MAX_SNAPSHOT_BYTES + 1)
-            if len(data) > _MAX_SNAPSHOT_BYTES:
-                message = f"Camera streamer response exceeded {_MAX_SNAPSHOT_BYTES // (1024 * 1024)} MB safety limit."
-                logger.error(message)
-                abort(
-                    message,
-                    exit_code=EXIT_NETWORK_ERROR,
-                    failed_step="snapshot",
-                    extra={"output": outpath},
-                    command="snapshot",
-                    logged=True,
-                )
-            _write_snapshot_atomic(outpath, data)
+        if captured_data is not None:
+            data = captured_data
+        else:
+            req = urllib.request.Request(streamer_url, headers={"User-Agent": "Mozilla/5.0"})
+            with _urlopen(req, timeout=DEFAULT_NETWORK_TIMEOUT) as resp:
+                data = resp.read(_MAX_SNAPSHOT_BYTES + 1)
+                if len(data) > _MAX_SNAPSHOT_BYTES:
+                    _abort_snapshot_too_large(outpath)
+        _write_snapshot_atomic(outpath, data)
         size = os.path.getsize(outpath)
         captured_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         sha256 = hashlib.sha256(data).hexdigest()
