@@ -60,11 +60,43 @@ def test_expand_and_display_path_none_and_home(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(home))
     import bambu_cli.paths as paths_mod
 
-    paths_mod._HOME_DIR = str(home)
-    paths_mod._NORM_HOME_DIR = None
+    monkeypatch.setattr(paths_mod, "_HOME_DIR", str(home))
+    monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
     assert display_path(str(home)) == "~"
     nested = home / "models" / "cube.stl"
     assert display_path(str(nested)).startswith("~")
+
+
+def test_display_path_does_not_expand_env_vars_while_expand_path_does(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    canary = "inert-canary-value-9f3a"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PLATE_ENV_CANARY", canary)
+    import bambu_cli.paths as paths_mod
+
+    monkeypatch.setattr(paths_mod, "_HOME_DIR", str(home))
+    monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
+
+    under_home = str(home / "downloads" / "$PLATE_ENV_CANARY.gcode")
+    shown = display_path(under_home)
+    assert shown == f"~{paths_mod.os.sep}downloads{paths_mod.os.sep}$PLATE_ENV_CANARY.gcode"
+    assert canary not in shown
+    assert path_for_message(under_home) == "~/downloads/$PLATE_ENV_CANARY.gcode"
+
+    braced = str(home / "downloads" / "${PLATE_ENV_CANARY}.gcode")
+    assert path_for_message(braced) == "~/downloads/${PLATE_ENV_CANARY}.gcode"
+
+    outside_home = str(tmp_path / "out" / "$PLATE_ENV_CANARY.gcode")
+    assert display_path(outside_home) == outside_home
+    assert canary not in display_path(outside_home)
+
+    # Unexpanded $HOME is not expanded by display_path either
+    assert display_path("$HOME/models/cube.stl") == "$HOME/models/cube.stl"
+
+    # Explicit user config / CLI expansion via expand_path still expands ~ and $VAR
+    assert expand_path("~/config.json") == str(home / "config.json")
+    assert canary in expand_path("$PLATE_ENV_CANARY/config.json")
 
 
 def test_exception_for_message_compacts_filename_attrs(tmp_path, monkeypatch):

@@ -30,12 +30,18 @@ def test_safe_remote_name_rejects_controls_and_paths():
     assert N._safe_remote_name("CON.3mf") is None
     assert N._safe_remote_name("a" * 200 + ".3mf") is None
     assert N._safe_remote_name("test\x7f.3mf") is None
+    assert N._safe_remote_name("$PLATE_ENV_CANARY.gcode") is None
+    assert N._safe_remote_name("${PLATE_ENV_CANARY}.3mf") is None
+    assert N._safe_remote_name("price$10.3mf") is None
 
 
 def test_sanitize_download_filename_reserved_and_controls():
     assert "\n" not in N._sanitize_download_filename("x\ny.stl")
     assert "\x7f" not in N._sanitize_download_filename("x\x7fy.stl")
     assert N._sanitize_download_filename("x\x7fy.stl") == "x_y.stl"
+    assert N._sanitize_download_filename("$PLATE_ENV_CANARY.gcode") == "_PLATE_ENV_CANARY.gcode"
+    assert "$" not in N._sanitize_download_filename("${PLATE_ENV_CANARY}.stl")
+    assert N._filename_from_content_disposition('attachment; filename="$SECRET.stl"') == "_SECRET.stl"
     name = N._sanitize_download_filename("CON.stl")
     assert name.upper().startswith("_") or name != "CON.stl"
 
@@ -78,6 +84,9 @@ _HOSTILE_NAMES = [
     "evil%0d%0aSTOR x.stl",
     "model\r\n.stl",
     "model\x00.stl",
+    "$PLATE_ENV_CANARY.gcode",
+    "${PLATE_ENV_CANARY}.stl",
+    "price$10.3mf",
     "C:\\Windows\\model.stl",
     "/abs/path/model.stl",
     # Degenerate.
@@ -117,7 +126,7 @@ def test_sanitize_is_idempotent(raw):
 def test_sanitized_names_carry_no_dangerous_characters(raw):
     """Separators and the FTP command delimiters must never survive repair."""
     fixed = N._sanitize_download_filename(raw)
-    for char in ("/", "\\", "\r", "\n", "\0"):
+    for char in ("/", "\\", "\r", "\n", "\0", "$"):
         assert char not in fixed, f"{raw!r} repaired to {fixed!r}, which still contains {char!r}"
     assert fixed == fixed.strip(" ."), f"{fixed!r} has a leading/trailing space or dot"
     assert fixed not in (".", "..", "")
