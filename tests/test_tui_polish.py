@@ -313,7 +313,7 @@ async def test_footer_advertises_only_keys_that_work_on_that_screen(tmp_path):
         await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare_keys = _footer_keys(app)
-        assert {"escape", "ctrl+s", "ctrl+o", "f1"} <= prepare_keys
+        assert {"escape", "ctrl+r", "ctrl+s", "ctrl+o", "f1"} <= prepare_keys
         # Single-character shortcuts are never advertised in the footer.
         assert "q" not in prepare_keys
         assert "r" not in prepare_keys

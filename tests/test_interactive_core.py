@@ -801,3 +801,25 @@ def test_ams_change_problem_verifies_specific_non_active_slot():
     problem = core.ams_change_problem(lambda _args: swapped, argparse.Namespace(), state)
     assert problem is not None and "it had PETG in AMS A2, now PLA in AMS A2" in problem
 
+
+def test_match_ams_tray_for_material_precedence_and_fallbacks():
+    trays = [
+        core.AmsTrayOption(slot=2, label="A3", material_type="PLA", preset="PLA", active=False),
+        core.AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", active=False),
+        core.AmsTrayOption(slot=3, label="A4", material_type="PLA", preset="PLA", active=True),
+        core.AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", active=False),
+        core.AmsTrayOption(slot=4, label="B1", material_type="PETG", preset="PETG", active=False),
+        core.AmsTrayOption(slot=5, label="B2", material_type="PLA-CF", preset=None, active=False),
+    ]
+    # 1. Active matching tray wins over preferred_slot and earlier slot order.
+    assert core.match_ams_tray_for_material(trays, "PLA", preferred_slot=0) == trays[2]
+    # 2. When no matching tray is active, preferred_slot wins over earlier slot order.
+    assert core.match_ams_tray_for_material(trays, "PETG", preferred_slot=4) == trays[4]
+    # 3. Without active or matching preferred_slot, first matching tray in ascending slot order wins.
+    assert core.match_ams_tray_for_material(trays, "petg") == trays[3]
+    # 4. Unmatched material / empty trays / None material return None.
+    assert core.match_ams_tray_for_material(trays, "ABS") is None
+    assert core.match_ams_tray_for_material(trays, None) is None
+    assert core.match_ams_tray_for_material([], "PLA") is None
+
+
