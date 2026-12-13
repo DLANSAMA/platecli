@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import zipfile
+from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Any
 
@@ -11,6 +13,13 @@ from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
 from bambu_cli.errors import FileError, SliceError
 from bambu_cli.fsutil import _remove_partial_file
+from bambu_cli.gcode_limits import (
+    MAX_GCODE_ARCHIVE_BYTES,
+    MAX_GCODE_MEMBER_BYTES,
+    FileFingerprint,
+    HeaterSummary,
+    inspect_gcode_stream,
+)
 from bambu_cli.jsonio import redact_url_credentials
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -18,9 +27,12 @@ from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json
+from bambu_cli.ziputil import ZIP_READ_ERRORS, ZipBudget, ZipSizeLimitError, open_bounded_member
 
 _GL_NOISE_MARKERS = ("glfw", "glew", "init opengl failed", "skip thumbnail")
 _SLICER_DIAGNOSTIC_TAIL_LIMIT = 10
+_PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
+_CRC_CHUNK_BYTES = 1 << 20
 
 
 def _sanitize_slicer_line(line: str) -> str:
@@ -99,6 +111,9 @@ class SliceResult(str):
     layer_height: str | None
     process_profile: str | None
     filament_profile: str | None
+    plates: tuple[int, ...] | None
+    heater_summary: HeaterSummary | None
+    file_fingerprint: FileFingerprint | None
 
     def __new__(
         cls,
@@ -109,6 +124,9 @@ class SliceResult(str):
         layer_height: str | None = None,
         process_profile: str | None = None,
         filament_profile: str | None = None,
+        plates: tuple[int, ...] | None = None,
+        heater_summary: HeaterSummary | None = None,
+        file_fingerprint: FileFingerprint | None = None,
     ) -> SliceResult:
         obj = super().__new__(cls, path)
         obj.orientation = orientation
@@ -116,7 +134,19 @@ class SliceResult(str):
         obj.layer_height = layer_height
         obj.process_profile = process_profile
         obj.filament_profile = filament_profile
+        obj.plates = plates
+        obj.heater_summary = heater_summary
+        obj.file_fingerprint = file_fingerprint
         return obj
+
+
+@dataclass(frozen=True)
+class _Sliced3mfValidation:
+    """Single-pass validation and heater inspection result for a sliced 3MF."""
+
+    valid: bool
+    plates: tuple[int, ...] = ()
+    heater_summary: HeaterSummary | None = None
 
 
 def _classify_slice_result(
@@ -154,31 +184,96 @@ def _classify_slice_result(
     return SliceOutcome.SUCCESS
 
 
-def _is_valid_sliced_3mf(path: str) -> bool:
-    """Return True if *path* is a non-corrupt 3MF zip with expected members.
+def _validate_sliced_3mf(path: str) -> _Sliced3mfValidation:
+    """Validate a sliced 3MF archive and inspect its G-code heaters in one pass.
 
     A sliced Bambu/Orca .3mf is an OPC zip package. We require:
-    - openable as a zip archive with no CRC errors (``testzip()`` is None)
+    - openable as a zip archive with no CRC errors across every member
     - ``[Content_Types].xml`` (OPC package marker)
     - either ``3D/3dmodel.model`` (core 3MF model) or a ``Metadata/plate_*.gcode``
       plate (what the printer print payload references)
-    """
 
+    Each ``.gcode`` member is streamed once through ``inspect_gcode_stream``
+    under ``ZipBudget`` so ``ZipExtFile`` checks CRC-32 during the same read
+    while collecting heater safety and peak-temperature metadata. All other
+    members are streamed to EOF to verify their CRC-32.
+    """
     try:
         if not zipfile.is_zipfile(path):
-            return False
+            return _Sliced3mfValidation(valid=False)
         with zipfile.ZipFile(path, "r") as zf:
-            if zf.testzip() is not None:
-                return False
             names = set(zf.namelist())
-    except (OSError, zipfile.BadZipFile, TypeError, ValueError):
-        return False
+            if "[Content_Types].xml" not in names:
+                return _Sliced3mfValidation(valid=False)
+            has_model = "3D/3dmodel.model" in names
+            has_plate = any(n.startswith("Metadata/plate_") and n.endswith(".gcode") for n in names)
+            if not (has_model or has_plate):
+                return _Sliced3mfValidation(valid=False)
 
-    if "[Content_Types].xml" not in names:
-        return False
-    has_model = "3D/3dmodel.model" in names
-    has_plate = any(n.startswith("Metadata/plate_") and n.endswith(".gcode") for n in names)
-    return has_model or has_plate
+            plate_set: set[int] = set()
+            for name in names:
+                match = _PLATE_GCODE_RE.match(name.replace("\\", "/"))
+                if match:
+                    plate_set.add(int(match.group(1)))
+            plates = tuple(sorted(plate_set))
+
+            budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
+            problem: str | None = None
+            peaks: dict[str, float] = {}
+            peaks_readable = True
+            gcode_budget_exhausted = False
+
+            for info in zf.infolist():
+                if info.filename.lower().endswith(".gcode"):
+                    if gcode_budget_exhausted:
+                        continue
+                    try:
+                        with open_bounded_member(zf, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
+                            member_problem, member_readable = inspect_gcode_stream(
+                                fh,
+                                info.filename,
+                                peaks,
+                                drain_on_line_too_long=True,
+                            )
+                    except ZipSizeLimitError as exc:
+                        if problem is None:
+                            problem = str(exc)
+                        peaks_readable = False
+                        gcode_budget_exhausted = True
+                        continue
+                    if problem is None and member_problem is not None:
+                        problem = member_problem
+                    if not member_readable:
+                        peaks_readable = False
+                else:
+                    with zf.open(info, "r") as member_fh:
+                        while member_fh.read(_CRC_CHUNK_BYTES):
+                            pass
+    except ZIP_READ_ERRORS + (TypeError, ValueError):
+        return _Sliced3mfValidation(valid=False)
+
+    heater_summary = HeaterSummary(
+        problem=problem,
+        peak_nozzle_c=peaks.get("nozzle") if peaks_readable else None,
+        peak_bed_c=peaks.get("bed") if peaks_readable else None,
+        peaks_readable=peaks_readable,
+    )
+    return _Sliced3mfValidation(valid=True, plates=plates, heater_summary=heater_summary)
+
+
+def _is_valid_sliced_3mf(path: str) -> bool:
+    """Return True if *path* is a non-corrupt 3MF zip with expected members."""
+    return _validate_sliced_3mf(path).valid
+
+
+_DEFAULT_IS_VALID_SLICED_3MF = _is_valid_sliced_3mf
+
+
+def _validate_3mf_for_slice(path: str) -> _Sliced3mfValidation:
+    """Run single-pass validation, honoring overrides of ``_is_valid_sliced_3mf``."""
+    if _is_valid_sliced_3mf is not _DEFAULT_IS_VALID_SLICED_3MF:
+        return _Sliced3mfValidation(valid=bool(_is_valid_sliced_3mf(path)))
+    return _validate_sliced_3mf(path)
 
 
 def _output_snapshot(outpath: str) -> tuple[bool, float, int] | None:
@@ -222,6 +317,7 @@ def _finalize_slice(
     process_profile: str | None = None,
     filament_profile: str | None = None,
     is_valid_3mf: bool | None = None,
+    validation: _Sliced3mfValidation | None = None,
 ) -> SliceResult:
     """Evaluate the OrcaSlicer result, emit success/error output, and return the .3mf path."""
     _fresh = _was_written_this_run(outpath, pre_snapshot)
@@ -240,7 +336,13 @@ def _finalize_slice(
             ) from exc
 
     if file_exists and file_size > 0 and _fresh:
-        is_valid = _is_valid_sliced_3mf(outpath) if is_valid_3mf is None else is_valid_3mf
+        if validation is not None:
+            is_valid = validation.valid if is_valid_3mf is None else is_valid_3mf
+        elif is_valid_3mf is None:
+            validation = _validate_3mf_for_slice(outpath)
+            is_valid = validation.valid
+        else:
+            is_valid = is_valid_3mf
     else:
         is_valid = False
     rc = result.returncode if result is not None else -1
@@ -309,6 +411,13 @@ def _finalize_slice(
                     filament_profile=filament_profile,
                 )
             )
+        plates: tuple[int, ...] | None = None
+        heater_summary: HeaterSummary | None = None
+        file_fingerprint: FileFingerprint | None = None
+        if validation is not None and validation.valid and validation.heater_summary is not None:
+            plates = validation.plates
+            heater_summary = validation.heater_summary
+            file_fingerprint = FileFingerprint.from_path(outpath)
         return SliceResult(
             outpath,
             orientation=orientation,
@@ -316,6 +425,9 @@ def _finalize_slice(
             layer_height=layer_height,
             process_profile=process_profile,
             filament_profile=filament_profile,
+            plates=plates,
+            heater_summary=heater_summary,
+            file_fingerprint=file_fingerprint,
         )
 
     # outcome == SliceOutcome.SLICER_ERROR

@@ -13,8 +13,10 @@ Rank 10: stdlib, ``constants``, and ``ziputil`` only.
 from __future__ import annotations
 
 import io
+import os
 import re
 import zipfile
+from dataclasses import dataclass
 
 from bambu_cli.constants import (
     MAX_BED_TEMP_C,
@@ -33,15 +35,73 @@ from bambu_cli.ziputil import (
 )
 
 __all__ = [
+    "FileFingerprint",
+    "HeaterSummary",
     "MAX_GCODE_ARCHIVE_BYTES",
     "MAX_GCODE_MEMBER_BYTES",
     "MAX_LINE_BYTES",
     "archive_heater_problem",
     "file_heater_problem",
     "heater_problem",
+    "inspect_archive_heaters",
+    "inspect_gcode_stream",
     "peak_heater_targets",
     "zip_member_heater_problem",
 ]
+
+
+@dataclass(frozen=True)
+class FileFingerprint:
+    """Immutable on-disk identity of a file used to detect TOCTOU changes."""
+
+    realpath: str
+    st_dev: int
+    st_ino: int
+    st_size: int
+    st_mtime_ns: int
+
+    @classmethod
+    def from_path(cls, path: str | os.PathLike[str]) -> FileFingerprint | None:
+        """Capture a live ``os.stat`` fingerprint for *path*, or None if unreadable."""
+        try:
+            realpath = os.path.realpath(path)
+            st = os.stat(realpath)
+        except (OSError, TypeError, ValueError):
+            return None
+        return cls(
+            realpath=realpath,
+            st_dev=st.st_dev,
+            st_ino=st.st_ino,
+            st_size=st.st_size,
+            st_mtime_ns=st.st_mtime_ns,
+        )
+
+    def matches(self, path: str | os.PathLike[str]) -> bool:
+        """Return True iff *path* still resolves to the exact same file state on disk."""
+        current = FileFingerprint.from_path(path)
+        return current is not None and current == self
+
+
+@dataclass(frozen=True)
+class HeaterSummary:
+    """Immutable result of a single-pass G-code heater safety and peak-target scan."""
+
+    problem: str | None = None
+    peak_nozzle_c: float | None = None
+    peak_bed_c: float | None = None
+    peaks_readable: bool = True
+
+    def peaks_dict(self) -> dict[str, float] | None:
+        """Return peak nozzle/bed targets matching ``peak_heater_targets`` semantics."""
+        if not self.peaks_readable:
+            return None
+        peaks: dict[str, float] = {}
+        if self.peak_nozzle_c is not None:
+            peaks["nozzle"] = self.peak_nozzle_c
+        if self.peak_bed_c is not None:
+            peaks["bed"] = self.peak_bed_c
+        return peaks
+
 
 # One G-code word: a letter and the numeric text right after it.
 _WORD = re.compile(r"([A-Za-z])[ \t]*([-+]?[0-9.]*)", re.ASCII)
@@ -288,6 +348,78 @@ def _gcode_members(archive):
     # infolist, not namelist: a name can appear twice, and open(name) returns
     # only the last entry with it, so the first would never be read.
     return [info for info in archive.infolist() if info.filename.lower().endswith(".gcode")]
+
+
+def inspect_gcode_stream(
+    fh,
+    member: str,
+    peaks: dict[str, float],
+    *,
+    max_bytes: int | None = None,
+    drain_on_line_too_long: bool = False,
+) -> tuple[str | None, bool]:
+    """Scan one G-code stream once for the first heater problem and peak targets.
+
+    Returns ``(problem, peaks_readable)``. Updates ``peaks`` in place with any
+    nozzle/bed targets seen. Raises ``ZipSizeLimitError`` or ``_READ_ERRORS``
+    to callers that need to distinguish archive budget or CRC failures.
+    """
+    problem: str | None = None
+    peaks_readable = True
+    try:
+        for number, code in _heater_codes(fh, max_bytes=max_bytes, member=member):
+            if problem is None:
+                found = heater_problem(code)
+                if found:
+                    problem = f"{member} line {number}: {found}"
+            if peaks_readable:
+                try:
+                    for label, value in _targets(code):
+                        if label == "chamber":  # confirmation screens show nozzle and bed only
+                            continue
+                        peaks[label] = max(value, peaks.get(label, value))
+                except ValueError:
+                    peaks_readable = False
+    except _LineTooLong as exc:
+        if problem is None:
+            problem = f"{member} line {exc.args[0]} is over {MAX_LINE_BYTES >> 20} MiB, too long to check"
+        peaks_readable = False
+        if drain_on_line_too_long:
+            while fh.read(_CHUNK):
+                pass
+    return problem, peaks_readable
+
+
+def inspect_archive_heaters(archive: zipfile.ZipFile) -> HeaterSummary:
+    """Inspect every ``.gcode`` entry in an open 3MF once for safety and peak targets."""
+    budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
+    problem: str | None = None
+    peaks: dict[str, float] = {}
+    peaks_readable = True
+    for info in _gcode_members(archive):
+        try:
+            with open_bounded_member(archive, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
+                member_problem, member_readable = inspect_gcode_stream(fh, info.filename, peaks)
+        except ZipSizeLimitError as exc:
+            if problem is None:
+                problem = str(exc)
+            peaks_readable = False
+            break
+        except _READ_ERRORS as exc:
+            if problem is None:
+                problem = f"could not read {info.filename} to check its temperatures ({type(exc).__name__})"
+            peaks_readable = False
+            continue
+        if problem is None and member_problem is not None:
+            problem = member_problem
+        if not member_readable:
+            peaks_readable = False
+    return HeaterSummary(
+        problem=problem,
+        peak_nozzle_c=peaks.get("nozzle") if peaks_readable else None,
+        peak_bed_c=peaks.get("bed") if peaks_readable else None,
+        peaks_readable=peaks_readable,
+    )
 
 
 def archive_heater_problem(archive: zipfile.ZipFile) -> str | None:
