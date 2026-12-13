@@ -24,6 +24,8 @@ BED_GRID: RGB = (60, 67, 76)
 MODEL: RGB = (126, 170, 214)
 OVERHANG: RGB = (232, 110, 80)
 _LIGHT = (-0.35, 0.45, 0.82)
+_MAX_GRID_LINES = 64
+_MAX_GRID_HALF_COUNT = (_MAX_GRID_LINES - 1) // 2
 
 # Camera yaw/pitch per named view (degrees). "iso" looks from the front-right, above.
 VIEWS: dict[str, tuple[float, float]] = {
@@ -321,6 +323,9 @@ def render(
     view_m = _view_matrix(view)
     full = matmul(view_m, pose)
     xs, ys, zs, tris = mesh.render_buffers()
+    isfinite = math.isfinite
+    if not (all(map(isfinite, xs)) and all(map(isfinite, ys)) and all(map(isfinite, zs))):
+        return img
 
     p00, p01, p02 = pose[0]
     p10, p11, p12 = pose[1]
@@ -387,6 +392,19 @@ def render(
 
     x_off = hw - (ox + mid_x) * scale
     y_off = hh + (oy + mid_y) * scale
+    if not (
+        isfinite(half)
+        and half > 0.0
+        and isfinite(scale)
+        and scale > 0.0
+        and isfinite(mid_x)
+        and isfinite(mid_y)
+        and isfinite(x_off)
+        and isfinite(y_off)
+        and isfinite(oz)
+        and all(map(isfinite, sz))
+    ):
+        return img
     screen_x = [x_off + v * scale for v in sx]
     screen_y = [y_off - v * scale for v in sy]
 
@@ -416,14 +434,17 @@ def render(
             zbuf,
             pixels,
         )
-    if grid:
+    if grid and isfinite(half) and half > 0.0:
         step = 10.0 if half < 150 else 50.0
-        g = -math.floor(half / step) * step
+        if half / step > _MAX_GRID_HALF_COUNT:
+            step = half / _MAX_GRID_HALF_COUNT
+        count = min(math.floor(half / step), _MAX_GRID_HALF_COUNT)
         bed_grid_thresh = oz - 1e5
         gr, gg, gb = BED_GRID
         v00, v01 = v0[0], v0[1]
         v10, v11 = v1[0], v1[1]
-        while g <= half:
+        for i in range(-count, count + 1):
+            g = i * step
             for start, end in (((g, -half), (g, half)), ((-half, g), (half, g))):
                 ax_ = hw + (v00 * start[0] + v01 * start[1] - mid_x) * scale
                 ay_ = hh - (v10 * start[0] + v11 * start[1] - mid_y) * scale
@@ -431,6 +452,8 @@ def render(
                 by_ = hh - (v10 * end[0] + v11 * end[1] - mid_y) * scale
                 dx_ = bx_ - ax_
                 dy_ = by_ - ay_
+                if not (isfinite(dx_) and isfinite(dy_)):
+                    continue
                 n = int(max(abs(dx_), abs(dy_))) + 1
                 inv_n = 1.0 / n
                 for k in range(n + 1):
@@ -444,7 +467,6 @@ def render(
                             pixels[o] = gr
                             pixels[o + 1] = gg
                             pixels[o + 2] = gb
-            g += step
 
     facets = mesh.facets()
     nxs, nys, nzs = facets.normal_tuples()

@@ -11,6 +11,7 @@ which rules out entity-expansion bombs; every zip member is size-checked first.
 
 from __future__ import annotations
 
+import math
 import re
 import zipfile
 from array import array
@@ -68,6 +69,8 @@ def parse_transform(text: str | None) -> Affine:
         raise MeshError(f"Malformed 3MF transform {text[:80]!r}.") from exc
     if len(m) != 12:
         raise MeshError(f"Malformed 3MF transform {text[:80]!r}: expected 12 numbers.")
+    if not all(math.isfinite(v) for v in m):
+        raise MeshError(f"Non-finite 3MF transform {text[:80]!r}.")
     rot: Matrix = ((m[0], m[3], m[6]), (m[1], m[4], m[7]), (m[2], m[5], m[8]))
     return rot, (m[9], m[10], m[11])
 
@@ -222,11 +225,16 @@ class _PartParser:
         obj = self._current
         if tag == "vertex" and obj is not None:
             try:
-                obj.xs.append(float(attrs["x"]))
-                obj.ys.append(float(attrs["y"]))
-                obj.zs.append(float(attrs["z"]))
+                x = float(attrs["x"])
+                y = float(attrs["y"])
+                z = float(attrs["z"])
             except (KeyError, ValueError) as exc:
                 raise MeshError(f"Malformed vertex in {self.part}.") from exc
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                raise MeshError(f"Non-finite vertex coordinate in {self.part}.")
+            obj.xs.append(x)
+            obj.ys.append(y)
+            obj.zs.append(z)
         elif tag == "triangle" and obj is not None:
             try:
                 obj.tris.extend((int(attrs["v1"]), int(attrs["v2"]), int(attrs["v3"])))
