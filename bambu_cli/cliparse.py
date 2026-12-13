@@ -699,6 +699,7 @@ def build_parser():
         help="Printer profile name (required for 'use' and 'remove')",
     )
     p_config.add_argument("--strict", action="store_true", help="validate: treat warnings as failures")
+    p_config.add_argument("--confirm", action="store_true", help="remove: confirm removing the printer profile")
 
     p_setup = sub.add_parser(
         "setup",

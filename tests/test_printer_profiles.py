@@ -415,8 +415,10 @@ class TestConfigSubcommands:
         assert used["default_printer"] == "beta"
         assert json.loads(cfg_path.read_text(encoding="utf-8"))["default_printer"] == "beta"
 
-        # remove alpha --json
-        exc = run_main(monkeypatch, tmp_path, ["config", "remove", "alpha", "--json"], config_path=str(cfg_path))
+        # remove alpha --confirm --json
+        exc = run_main(
+            monkeypatch, tmp_path, ["config", "remove", "alpha", "--confirm", "--json"], config_path=str(cfg_path)
+        )
         assert exc is None
         removed = read_json(capsys)
         assert removed["status"] == "ok"
@@ -428,11 +430,143 @@ class TestConfigSubcommands:
         assert list(on_disk["printers"]) == ["beta"]
 
         # remove beta (last profile) promotes default_printer to None
-        exc = run_main(monkeypatch, tmp_path, ["config", "remove", "beta", "--json"], config_path=str(cfg_path))
+        exc = run_main(
+            monkeypatch, tmp_path, ["config", "remove", "beta", "--confirm", "--json"], config_path=str(cfg_path)
+        )
         assert exc is None
         removed2 = read_json(capsys)
         assert removed2["remaining_printers"] == []
         assert "default_printer" not in json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    def test_config_remove_requires_confirm_json_and_human(self, monkeypatch, tmp_path, capsys):
+        cfg_path, _ = _write_multi_config(tmp_path)
+        before = cfg_path.read_text(encoding="utf-8")
+
+        # JSON mode without --confirm
+        exc = run_main(monkeypatch, tmp_path, ["config", "remove", "alpha", "--json"], config_path=str(cfg_path))
+        assert exc is not None
+        assert exc.code == EXIT_COMMAND_ERROR
+        payload = read_json(capsys)
+        assert payload["status"] == "confirmation_required"
+        assert payload["command"] == "config"
+        assert payload["action"] == "remove"
+        assert payload["printer"] == "alpha"
+        assert payload["next_command"] == ["config", "remove", "alpha", "--confirm", "--json"]
+        assert cfg_path.read_text(encoding="utf-8") == before
+
+        # Human mode without --confirm
+        exc_human = run_main(monkeypatch, tmp_path, ["config", "remove", "alpha"], config_path=str(cfg_path))
+        assert exc_human is not None
+        assert exc_human.code == EXIT_COMMAND_ERROR
+        captured = capsys.readouterr()
+        assert "plate config remove alpha --confirm" in " ".join(captured.err.split())
+        assert cfg_path.read_text(encoding="utf-8") == before
+
+    def test_config_remove_default_clears_default_when_multiple_remain(self, monkeypatch, tmp_path, capsys):
+        cfg_path, cfg = _write_multi_config(tmp_path)
+        code_gamma = tmp_path / "access_code_gamma"
+        code_gamma.write_text("GAMMA9999\n", encoding="utf-8")
+        if sys.platform != "win32":
+            code_gamma.chmod(0o600)
+        cfg["printers"]["gamma"] = {
+            "printer_ip": "192.168.1.30",
+            "serial": "SNGAMMA003",
+            "username": "bblp",
+            "model": "P1P",
+            "nozzle": "0.4",
+            "access_code_file": str(code_gamma),
+        }
+        cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+        # Remove active default 'alpha' while two profiles ('beta', 'gamma') remain (human mode)
+        exc = run_main(monkeypatch, tmp_path, ["config", "remove", "alpha", "--confirm"], config_path=str(cfg_path))
+        assert exc is None
+        captured = capsys.readouterr()
+        err_text = " ".join(captured.err.split())
+        assert "plate config use <name>" in err_text
+        assert "--printer <name>" in err_text
+        on_disk = json.loads(cfg_path.read_text(encoding="utf-8"))
+        assert "alpha" not in on_disk["printers"]
+        assert "default_printer" not in on_disk
+        assert sorted(on_disk["printers"]) == ["beta", "gamma"]
+
+        # Re-add alpha as default and verify JSON output clears default_printer
+        on_disk["printers"]["alpha"] = cfg["printers"]["alpha"]
+        on_disk["default_printer"] = "alpha"
+        cfg_path.write_text(json.dumps(on_disk, indent=2), encoding="utf-8")
+
+        exc_json = run_main(
+            monkeypatch, tmp_path, ["config", "remove", "alpha", "--confirm", "--json"], config_path=str(cfg_path)
+        )
+        assert exc_json is None
+        payload = read_json(capsys)
+        assert payload["status"] == "ok"
+        assert payload["removed"] == "alpha"
+        assert "default_printer" not in payload
+        assert sorted(payload["remaining_printers"]) == ["beta", "gamma"]
+        assert "default_printer" not in json.loads(cfg_path.read_text(encoding="utf-8"))
+
+    def test_config_remove_default_keeps_sole_remaining_profile(self, monkeypatch, tmp_path, capsys):
+        cfg_path, _ = _write_multi_config(tmp_path)
+        # alpha is default; removing alpha leaves only beta
+        exc = run_main(
+            monkeypatch, tmp_path, ["config", "remove", "alpha", "--confirm", "--json"], config_path=str(cfg_path)
+        )
+        assert exc is None
+        payload = read_json(capsys)
+        assert payload["removed"] == "alpha"
+        assert payload["default_printer"] == "beta"
+        assert payload["remaining_printers"] == ["beta"]
+        assert json.loads(cfg_path.read_text(encoding="utf-8"))["default_printer"] == "beta"
+
+    def test_config_show_scoped_to_printer_flag_and_env(self, monkeypatch, tmp_path, capsys):
+        cfg_path, cfg = _write_multi_config(tmp_path, include_inline=True)
+        cfg["printers"]["beta"]["camera_stream_url"] = (
+            "rtsp://" + "bblp:BETASECRET" + _AT + "192.168.1.20:322/live?token=TOK2"
+        )
+        cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+        # Via --printer flag (--json)
+        exc = run_main(
+            monkeypatch, tmp_path, ["config", "show", "--printer", "beta", "--json"], config_path=str(cfg_path)
+        )
+        assert exc is None
+        raw = capsys.readouterr()
+        for secret in ("ALPHA1234", "BETA5678", "BETASECRET", "TOK2"):
+            assert secret not in raw.out + raw.err
+        payload = json.loads(raw.out)
+        assert payload["status"] == "ok"
+        assert payload["action"] == "show"
+        assert payload["printer"] == "beta"
+        assert payload["config"]["printer_ip"] == "192.168.1.20"
+        assert payload["config"]["serial"] == "SNBETA002"
+        assert payload["config"]["network_timeout"] == 12
+        assert payload["config"]["access_code"] == "<redacted>"
+        assert payload["config"]["camera_stream_url"] == "rtsp://192.168.1.20:322/live?token=<redacted>"
+        assert "printers" not in payload["config"]
+
+        # Via PLATE_PRINTER env var (human mode)
+        monkeypatch.setenv("PLATE_PRINTER", "alpha")
+        exc_env = run_main(monkeypatch, tmp_path, ["config", "show"], config_path=str(cfg_path))
+        assert exc_env is None
+        raw_env = capsys.readouterr()
+        assert "ALPHA1234" not in raw_env.out + raw_env.err
+        assert "alpha" in raw_env.err
+        shown_env = json.loads(raw_env.out)
+        assert shown_env["printer_ip"] == "192.168.1.10"
+        assert shown_env["access_code"] == "<redacted>"
+        assert "printers" not in shown_env
+        monkeypatch.delenv("PLATE_PRINTER", raising=False)
+
+        # Unknown profile exits EXIT_CONFIG_ERROR
+        exc_missing = run_main(
+            monkeypatch, tmp_path, ["config", "show", "--printer", "ghost", "--json"], config_path=str(cfg_path)
+        )
+        assert exc_missing is not None
+        assert exc_missing.code == EXIT_CONFIG_ERROR
+        err_payload = read_json(capsys)
+        assert err_payload["status"] == "error"
+        assert "ghost" in err_payload["error"]
 
     def test_config_use_and_remove_errors(self, monkeypatch, tmp_path, capsys):
         cfg_path, _ = _write_multi_config(tmp_path)
@@ -619,6 +753,42 @@ class TestBackwardCompatAndEdgeCases:
         assert res["printers"][0]["name"] == "default"
         assert res["printers"][0]["default"] is True
         assert res["printers"][0]["model"] == "P1S"
+
+        # Human mode labels single-printer mode and points to `plate setup --printer <name>`
+        exc_human = run_main(monkeypatch, tmp_path, ["config", "list"], config_path=str(cfg_path))
+        assert exc_human is None
+        captured = capsys.readouterr()
+        err_text = " ".join(captured.err.split())
+        assert "single-printer" in err_text.lower()
+        assert "plate setup --printer <name>" in err_text
+
+    def test_config_use_and_remove_on_flat_config_give_single_printer_guidance(self, monkeypatch, tmp_path, capsys):
+        cfg_path = tmp_path / "config.json"
+        orca, profiles = _make_fake_orca(tmp_path)
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "printer_ip": "192.168.1.50",
+                    "serial": "SNFLAT001",
+                    "access_code": "FLATCODE1",
+                    "model": "P1S",
+                    "nozzle": "0.4",
+                    "orca_slicer": orca,
+                    "profiles_dir": profiles,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        for action in ("use", "remove"):
+            exc = run_main(monkeypatch, tmp_path, ["config", action, "default", "--json"], config_path=str(cfg_path))
+            assert exc is not None
+            assert exc.code == EXIT_CONFIG_ERROR
+            payload = read_json(capsys)
+            assert payload["status"] == "error"
+            assert "single-printer" in payload["error"].lower()
+            assert "plate setup --printer <name>" in payload["error"]
+            assert "Available profiles: (none)" not in payload["error"]
 
     def test_config_validate_reports_failing_profile_when_checking_all(self, monkeypatch, tmp_path, capsys):
         cfg_path, cfg = _write_multi_config(tmp_path)
