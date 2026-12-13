@@ -631,7 +631,7 @@ async def test_o_key_opens_orient_when_input_not_focused(tmp_path):
         screen = await _open_prepare(pilot)
         screen.query_one("#source-input", Input).value = stl
         screen.set_focus(None)
-        await pilot.press("ctrl+o")
+        await pilot.press("ctrl+b")
         await _settle(pilot)
         assert isinstance(app.screen, OrientScreen)
 
@@ -948,7 +948,7 @@ async def test_prepare_draws_the_auto_pose_and_says_how_it_turned(tmp_path):
         assert view.has_class("shown") and view.display
         assert "\u2580" in _text(view)
         line = screen.query_one("#pose-line", Static)
-        assert _text(line) == "Auto turned this model -90° about X · o, then 0, keeps the file's orientation"
+        assert _text(line) == "Auto turned this model -90° about X · ctrl+b, then 0, keeps the file's orientation"
         assert not line.has_class("warning")
         # Before anything can be confirmed: the print button is below the picture.
         assert not screen.query_one("#print-button", Button).disabled
@@ -978,7 +978,7 @@ async def test_kept_pose_on_an_edge_warns_by_the_picture(tmp_path):
         await _submit(pilot, screen)
         line = screen.query_one("#pose-line", Static)
         assert line.has_class("warning")
-        assert "o, then a" in _text(line)
+        assert "ctrl+b, then a" in _text(line)
         # No rotation reported: nothing to draw, the line still says it.
         assert not screen.query_one("#pose-view").has_class("shown")
 
@@ -1027,22 +1027,22 @@ async def test_failed_prepare_clears_the_pose(tmp_path):
     [
         (None, None, None),
         ({"mode": "keep", "presliced": True}, None, None),
-        (_TURNED, "Auto turned this model -90° about X · o, then 0, keeps the file's orientation", False),
+        (_TURNED, "Auto turned this model -90° about X · ctrl+b, then 0, keeps the file's orientation", False),
         (
             {"mode": "auto", "turned": None, "rotations": [], "stable": True},
-            "Auto: it already lies on its best face, as exported · o changes it",
+            "Auto: it already lies on its best face, as exported · ctrl+b changes it",
             False,
         ),
         (
             {"mode": "auto", "turned": "90° about Y", "rotations": [], "stable": False},
-            "Auto turned this model 90° about Y · o, then 0, keeps the file's orientation · it may tip over",
+            "Auto turned this model 90° about Y · ctrl+b, then 0, keeps the file's orientation · it may tip over",
             True,
         ),
-        ({"mode": "keep", "rotations": [], "stable": True}, "As exported · o changes it", False),
-        ({"mode": "keep", "rotations": [], "stable": False}, "As exported · it may tip over · o changes it", True),
+        ({"mode": "keep", "rotations": [], "stable": True}, "As exported · ctrl+b changes it", False),
+        ({"mode": "keep", "rotations": [], "stable": False}, "As exported · it may tip over · ctrl+b changes it", True),
         (
             {"mode": "keep", "rotations": [], "stable": False, "warning": "rests on a point"},
-            "As exported it rests on a point or an edge · o, then a, lays it on its best face",
+            "As exported it rests on a point or an edge · ctrl+b, then a, lays it on its best face",
             True,
         ),
         (
@@ -1052,17 +1052,17 @@ async def test_failed_prepare_clears_the_pose(tmp_path):
         ),
         (
             {"mode": "face", "face": 2, "rotations": ["z=15"], "turned": "15° about Z", "stable": True},
-            "Face 2 + z=15: turned 15° about Z from the file · o changes it",
+            "Face 2 + z=15: turned 15° about Z from the file · ctrl+b changes it",
             False,
         ),
         (
             {"mode": "keep", "rotations": ["x=0"], "turned": None, "stable": True},
-            "As exported + x=0: the file's own pose · o changes it",
+            "As exported + x=0: the file's own pose · ctrl+b changes it",
             False,
         ),
         (
             {"mode": "auto", "rotations": ["x=90"], "turned": "90° about X", "stable": True},
-            "Auto + x=90: turned 90° about X from the file · o changes it",
+            "Auto + x=90: turned 90° about X from the file · ctrl+b changes it",
             False,
         ),
     ],

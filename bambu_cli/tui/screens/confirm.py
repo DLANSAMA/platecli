@@ -38,6 +38,7 @@ from functools import partial
 from typing import Any
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Static
@@ -47,6 +48,7 @@ from bambu_cli.errors import BambuError
 from bambu_cli.interactive.core import ams_change_problem, build_job_namespace, cleanup_workdir, decline_message
 from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.tui.form_focus import FormScroll, focus_initial_control
+from bambu_cli.tui.keymap import BACK_KEY, HELP_ALT_KEY, HELP_KEY
 from bambu_cli.tui.widgets.busy import BusyStatus
 
 # Outcome kinds handed back to the prepare screen.
@@ -71,8 +73,9 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
     """Start print / Upload only / Cancel for an already-prepared file."""
 
     BINDINGS = [
-        ("escape", "back", "Back"),
-        ("f1", "app.help", "Help"),
+        (BACK_KEY, "back", "Back"),
+        (HELP_KEY, "app.help", "Help"),
+        Binding(HELP_ALT_KEY, "app.help", "Help", show=False),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: Any, state: Any, rows: Any = None) -> None:

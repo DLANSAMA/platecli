@@ -22,41 +22,70 @@ from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Static
 
+from bambu_cli.tui.keymap import (
+    BACK_KEY,
+    HELP_ALT_KEY,
+    HELP_KEY,
+    MONITOR_KEY,
+    NEW_PRINT_KEY,
+    ORIENT_AUTO_KEY,
+    ORIENT_KEY,
+    ORIENT_NEXT_FACE_KEY,
+    ORIENT_PREV_FACE_KEY,
+    ORIENT_RESET_KEY,
+    ORIENT_SPIN_LEFT_KEY,
+    ORIENT_SPIN_RIGHT_KEY,
+    ORIENT_TURN_X_KEY,
+    ORIENT_TURN_Y_KEY,
+    ORIENT_TURN_Z_KEY,
+    ORIENT_VIEW_KEY,
+    QUIT_KEY,
+    REFRESH_KEY,
+    SETTINGS_KEY,
+    SUBMIT_KEY,
+    SWITCH_PROFILE_KEY,
+    key_label,
+)
+
 # (screen label, [(key, what it does)]) — mirrored by the screens' BINDINGS.
 HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Anywhere",
         [
-            ("f1", "Show or close this help"),
-            ("ctrl+q", "Quit (waits for an upload)"),
+            (HELP_KEY, "Show or close this help"),
+            (HELP_ALT_KEY, "Show or close help (alt)"),
+            (QUIT_KEY, "Quit (waits for an upload)"),
         ],
     ),
     (
         "Dashboard",
         [
-            ("ctrl+r", "Refresh now"),
-            ("ctrl+p", "Switch printer"),
-            ("ctrl+n", "New print"),
-            ("ctrl+m", "Watch the running job"),
+            (REFRESH_KEY, "Refresh now"),
+            (SWITCH_PROFILE_KEY, "Switch printer"),
+            (NEW_PRINT_KEY, "New print"),
+            (MONITOR_KEY, "Watch the running job"),
         ],
     ),
     (
         "Prepare",
         [
-            ("enter", "Prepare the model"),
-            ("ctrl+o", "See or change how it lies"),
-            ("ctrl+s", "Slice settings"),
-            ("escape", "Cancel run, or go back"),
+            (SUBMIT_KEY, "Prepare the model"),
+            (ORIENT_KEY, "See or change how it lies"),
+            (SETTINGS_KEY, "Slice settings"),
+            (BACK_KEY, "Cancel run, or go back"),
         ],
     ),
     (
         # Focus-scoped keys when the model view is focused; buttons work via Tab/Enter.
         "Orientation (view focus)",
         [
-            ("f F", "Next / previous face"),
-            ("x y z", "Turn 90° (shift: back)"),
-            ("[ ] v", "Spin 15° / change view"),
-            ("a 0", "Auto / as exported"),
+            (f"{ORIENT_NEXT_FACE_KEY} {ORIENT_PREV_FACE_KEY}", "Next / previous face"),
+            (f"{ORIENT_TURN_X_KEY} {ORIENT_TURN_Y_KEY} {ORIENT_TURN_Z_KEY}", "Turn 90° (shift: back)"),
+            (
+                f"{key_label(ORIENT_SPIN_LEFT_KEY)} {key_label(ORIENT_SPIN_RIGHT_KEY)} {ORIENT_VIEW_KEY}",
+                "Spin 15° / change view",
+            ),
+            (f"{ORIENT_AUTO_KEY} {ORIENT_RESET_KEY}", "Auto / as exported"),
         ],
     ),
     (
@@ -64,8 +93,8 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
         # scrolling (six sections push the taller column past 19 rows).
         "Settings, confirm, monitor",
         [
-            ("ctrl+r", "Refresh now (monitor)"),
-            ("escape", "Back; nothing is sent"),
+            (REFRESH_KEY, "Refresh now (monitor)"),
+            (BACK_KEY, "Back; nothing is sent"),
         ],
     ),
 ]
@@ -88,8 +117,7 @@ def help_text() -> str:
 
 
 # The footer spells it "esc"; the overlay should agree with the footer.
-_KEY_NAMES = {"escape": "esc"}
-_KEY_WIDTH = max(len(_KEY_NAMES.get(key, key)) for _section_name, rows in HELP_ROWS for key, _desc in rows)
+_KEY_WIDTH = max(len(key_label(key)) for _section_name, rows in HELP_ROWS for key, _desc in rows)
 
 
 def _section(title: str, rows: list[tuple[str, str]]) -> Group:
@@ -99,7 +127,7 @@ def _section(title: str, rows: list[tuple[str, str]]) -> Group:
     table.add_column(no_wrap=True, style="bold", width=_KEY_WIDTH)
     table.add_column()
     for key, description in rows:
-        table.add_row(Text(_KEY_NAMES.get(key, key)), Text(description))
+        table.add_row(Text(key_label(key)), Text(description))
     # A span, not Text(style=...): a line style fills the whole column width,
     # which underlined empty space out to the next column.
     return Group(Text.assemble((title, "bold underline")), table)
@@ -140,11 +168,12 @@ def _spaced(tables: list[Group]) -> list[Any]:
 
 
 class HelpScreen(ModalScreen[None]):
-    """Key reference overlay (Esc / F1 close it)."""
+    """Key reference overlay (Esc / F1 / Ctrl+G close it)."""
 
     BINDINGS = [
-        ("escape", "close", "Close"),
-        ("f1", "close", "Close"),
+        (BACK_KEY, "close", "Close"),
+        (HELP_KEY, "close", "Close"),
+        (HELP_ALT_KEY, "close", "Close"),
     ]
 
     def on_mount(self) -> None:

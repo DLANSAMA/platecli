@@ -49,6 +49,7 @@ from textual.widgets.option_list import Option
 
 from bambu_cli.interactive.core import SliceOverrides, overrides_problem
 from bambu_cli.tui.form_focus import FormScroll, apply_form_errors, clear_field_error, focus_initial_control
+from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY
 from bambu_cli.tui.settings_model import (
     FILAMENT,
     PROCESS,
@@ -73,8 +74,8 @@ class SettingsScreen(Screen[SliceOverrides | None]):
     """Collect advanced slice overrides; dismisses with them, or None on cancel."""
 
     BINDINGS = [
-        ("escape", "cancel", "Cancel"),
-        ("f1", "app.help", "Help"),
+        (BACK_KEY, "cancel", "Cancel"),
+        (HELP_KEY, "app.help", "Help"),
     ]
 
     def __init__(self, overrides: SliceOverrides | None = None) -> None:
