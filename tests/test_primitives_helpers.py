@@ -72,6 +72,7 @@ def test_display_path_does_not_expand_env_vars_while_expand_path_does(monkeypatc
     home.mkdir()
     canary = "inert-canary-value-9f3a"
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("PLATE_ENV_CANARY", canary)
     import bambu_cli.paths as paths_mod
 
@@ -95,7 +96,7 @@ def test_display_path_does_not_expand_env_vars_while_expand_path_does(monkeypatc
     assert display_path("$HOME/models/cube.stl") == "$HOME/models/cube.stl"
 
     # Explicit user config / CLI expansion via expand_path still expands ~ and $VAR
-    assert expand_path("~/config.json") == str(home / "config.json")
+    assert paths_mod.os.path.normpath(expand_path("~/config.json")) == str(home / "config.json")
     assert canary in expand_path("$PLATE_ENV_CANARY/config.json")
 
 

@@ -41,6 +41,7 @@ def test_extract_zip_model_sanitizes_dollar_and_does_not_expand_env_in_log(monke
     zip_path = _make_gcode_zip(tmp_path / "benign.zip", "$PLATE_ENV_CANARY.gcode")
 
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("PLATE_ENV_CANARY", _CANARY)
     monkeypatch.setattr(paths_mod, "_HOME_DIR", str(home))
     monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
@@ -124,7 +125,7 @@ def test_cmd_upload_still_expands_direct_cli_env_paths(monkeypatch, tmp_path):
     args = Namespace(file="$PLATE_UPLOAD_DIR/direct.gcode", dry_run=False, json=False, progress=False)
     remote = cmd_upload(args, ctx=ctx)
     assert remote == "direct.gcode"
-    assert printer.upload_file.call_args[0][0] == str(gcode)
+    assert Path(printer.upload_file.call_args[0][0]) == gcode
 
 
 @pytest.mark.security
@@ -193,12 +194,15 @@ def test_sim_job_zip_with_env_var_member_never_leaks_canary(tmp_path, inside_hom
 
     env = os.environ.copy()
     env["HOME"] = str(tmp_home)
+    env["USERPROFILE"] = str(tmp_home)
     env["PLATE_ENV_CANARY"] = _CANARY
 
     proc = subprocess.run(
         [sys.executable, "-m", "bambu_cli.bambu", "--sim", "job", "--json", "--output", str(out_dir), str(zip_path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         env=env,
         timeout=30,
     )
