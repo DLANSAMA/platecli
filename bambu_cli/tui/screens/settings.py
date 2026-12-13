@@ -30,10 +30,12 @@ open. Nothing leaves this screen unvalidated.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from rich.text import Text
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import (
@@ -73,6 +75,7 @@ class SettingsScreen(Screen[SliceOverrides | None]):
     """Collect advanced slice overrides; dismisses with them, or None on cancel."""
 
     BINDINGS = [
+        Binding("ctrl+s", "apply", "Apply", priority=True),
         ("escape", "cancel", "Cancel"),
         ("f1", "app.help", "Help"),
     ]
@@ -89,6 +92,9 @@ class SettingsScreen(Screen[SliceOverrides | None]):
         # sets this first so the async Changed it triggers is a no-op and the
         # reloaded bucket survives.
         self._bucket_key: str | None = None
+        # Input values rejected by the latest validation pass, so an in-flight
+        # Input.Changed for the same value cannot clear the freshly set -invalid.
+        self._invalid_input_values: dict[str, str] = {}
 
     # --- composition --------------------------------------------------------
 
@@ -159,13 +165,12 @@ class SettingsScreen(Screen[SliceOverrides | None]):
             with Horizontal(id="settings-buttons"):
                 yield Button("Add / update", id="override-add")
                 yield Button("Remove selected", id="override-remove")
-                yield Button("Clear all", id="override-clear")
+                yield Button("Clear overrides", id="override-clear")
             yield Label("Pending overrides", classes="settings-label")
             yield OptionList(id="override-current")
-
-            with Horizontal(id="settings-actions"):
-                yield Button("Apply", id="settings-apply", variant="primary")
-                yield Button("Cancel", id="settings-cancel")
+        with Horizontal(id="settings-actions"):
+            yield Button("Apply", id="settings-apply", variant="primary")
+            yield Button("Cancel", id="settings-cancel")
         yield Footer()
 
     def _initial_choice(self, dest: str, choices: tuple[str, ...]) -> Any:
@@ -192,8 +197,14 @@ class SettingsScreen(Screen[SliceOverrides | None]):
         clear_field_error(event.select)
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        clear_field_error(event.input)
-        if event.input.id == "override-key":
+        widget_id = event.input.id
+        if widget_id and self._invalid_input_values.get(widget_id) == event.value:
+            self._invalid_input_values.pop(widget_id, None)
+        else:
+            if widget_id:
+                self._invalid_input_values.pop(widget_id, None)
+            clear_field_error(event.input)
+        if widget_id == "override-key":
             self._reset_bucket_for_new_key(event.value.strip())
 
     def _reset_bucket_for_new_key(self, key: str) -> None:
@@ -210,8 +221,16 @@ class SettingsScreen(Screen[SliceOverrides | None]):
         self.query_one("#override-bucket", Select).value = PROCESS
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        if event.input.id in ("override-key", "override-value"):
+        if event.input.id == "override-key":
+            value_input = self.query_one("#override-value", Input)
+            if not value_input.value.strip():
+                value_input.focus()
+            else:
+                self._add_override()
+        elif event.input.id == "override-value":
             self._add_override()
+        else:
+            self.action_apply()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "override-add":
@@ -229,25 +248,25 @@ class SettingsScreen(Screen[SliceOverrides | None]):
 
     # --- the override editor ------------------------------------------------
 
-    def _add_override(self) -> None:
+    def _apply_errors(self, errors: Sequence[tuple[str | None, str]]) -> None:
+        self._invalid_input_values.clear()
+        apply_form_errors(self, errors, "#settings-error", _TRACKED_ERROR_IDS)
+        for widget_id, _message in errors:
+            if not widget_id:
+                continue
+            widget = self.query_one(f"#{widget_id}")
+            if isinstance(widget, Input):
+                self._invalid_input_values[widget_id] = widget.value
+
+    def _add_override(self) -> bool:
         key = self.query_one("#override-key", Input).value.strip()
         if not key:
-            apply_form_errors(
-                self,
-                [("override-key", "Type the name of the setting to override.")],
-                "#settings-error",
-                _TRACKED_ERROR_IDS,
-            )
-            return
+            self._apply_errors([("override-key", "Type the name of the setting to override.")])
+            return False
         if "=" in key:
-            apply_form_errors(
-                self,
-                [("override-key", "Setting name cannot contain '='.")],
-                "#settings-error",
-                _TRACKED_ERROR_IDS,
-            )
-            return
-        apply_form_errors(self, [], "#settings-error", _TRACKED_ERROR_IDS)
+            self._apply_errors([("override-key", "Setting name cannot contain '='.")])
+            return False
+        self._apply_errors([])
         # The value is sent as typed -- an empty one included. Clearing a setting
         # (a custom g-code block, say) is a legitimate override, and this is what
         # `--set key=` does on the command line.
@@ -259,19 +278,19 @@ class SettingsScreen(Screen[SliceOverrides | None]):
         other = self._process if bucket == FILAMENT else self._filament
         other.pop(key, None)
         self._refresh_override_list()
+        self._bucket_key = None
+        self.query_one("#override-key", Input).value = ""
+        self.query_one("#override-value", Input).value = ""
+        self.query_one("#override-bucket", Select).value = PROCESS
+        return True
 
     def _remove_selected(self) -> None:
         option_list = self.query_one("#override-current", OptionList)
         index = option_list.highlighted
         if index is None:
-            apply_form_errors(
-                self,
-                [("override-current", "Select a pending override to remove.")],
-                "#settings-error",
-                _TRACKED_ERROR_IDS,
-            )
+            self._apply_errors([("override-current", "Select a pending override to remove.")])
             return
-        apply_form_errors(self, [], "#settings-error", _TRACKED_ERROR_IDS)
+        self._apply_errors([])
         option = option_list.get_option_at_index(index)
         self._forget(option.id or "")
         self._refresh_override_list()
@@ -319,20 +338,19 @@ class SettingsScreen(Screen[SliceOverrides | None]):
         raw = {field.dest: self._field_text(field) for field in SETTING_FIELDS}
         parsed, field_errors = collect_field_errors(raw)
         if field_errors:
-            apply_form_errors(self, field_errors, "#settings-error", _TRACKED_ERROR_IDS)
+            self._apply_errors(field_errors)
+            return
+        draft_key = self.query_one("#override-key", Input).value.strip()
+        draft_value = self.query_one("#override-value", Input).value.strip()
+        if (draft_key or draft_value) and not self._add_override():
             return
         overrides = SliceOverrides(fields=parsed, process=dict(self._process), filament=dict(self._filament))
         # The printer-safety bounds, checked by the same code the CLI runs.
         problem = overrides_problem(overrides)
         if problem:
-            apply_form_errors(
-                self,
-                [(widget_id_for_problem(problem), problem)],
-                "#settings-error",
-                _TRACKED_ERROR_IDS,
-            )
+            self._apply_errors([(widget_id_for_problem(problem), problem)])
             return
-        apply_form_errors(self, [], "#settings-error", _TRACKED_ERROR_IDS)
+        self._apply_errors([])
         self.dismiss(overrides)
 
     def action_cancel(self) -> None:
