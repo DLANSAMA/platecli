@@ -45,6 +45,23 @@ def _run_cli_and_collect_modules(argv: list[str], tmpdir: str) -> tuple[subproce
     return proc, data["modules"], data["stdout"]
 
 
+def _import_module_and_collect(module_name: str) -> list[str]:
+    """Import ``module_name`` in a fresh subprocess and return ``sorted(sys.modules)``."""
+    code = f"import importlib, json, sys\nimportlib.import_module({module_name!r})\nsys.stdout.write(json.dumps(sorted(sys.modules)))\n"
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=False,
+        cwd=str(ROOT),
+    )
+    assert proc.returncode == 0, f"subprocess failed ({proc.returncode}): {proc.stderr}"
+    return json.loads(proc.stdout)
+
+
 def _assert_not_loaded(loaded: list[str], forbidden: list[str]) -> None:
     loaded_set = set(loaded)
     present = [
@@ -53,6 +70,137 @@ def _assert_not_loaded(loaded: list[str], forbidden: list[str]) -> None:
         if name in loaded_set or any(mod.startswith(name + ".") for mod in loaded_set)
     ]
     assert not present, f"Unexpected modules loaded during CLI startup: {present}"
+
+
+def test_import_download_naming_skips_heavy_submodules():
+    modules = _import_module_and_collect("bambu_cli.download.naming")
+
+    _assert_not_loaded(
+        modules,
+        [
+            "bambu_cli.download.downloader",
+            "bambu_cli.download.html_links",
+            "bambu_cli.netsafety",
+            "bambu_cli.printables",
+            "http.client",
+            "html.parser",
+            "ssl",
+        ],
+    )
+
+
+def test_import_slicer_options_skips_heavy_submodules():
+    modules = _import_module_and_collect("bambu_cli.slicer.options")
+
+    _assert_not_loaded(
+        modules,
+        [
+            "bambu_cli.slicer.cmd",
+            "bambu_cli.slicer.orca",
+            "bambu_cli.slicer.profiles",
+            "bambu_cli.slicer.step_convert",
+            "bambu_cli.mesh",
+        ],
+    )
+
+
+def test_import_commands_files_skips_heavy_submodules():
+    modules = _import_module_and_collect("bambu_cli.commands.files")
+
+    _assert_not_loaded(
+        modules,
+        [
+            "bambu_cli.slicer",
+            "bambu_cli.mesh",
+            "bambu_cli.download.downloader",
+            "bambu_cli.download.html_links",
+            "bambu_cli.netsafety",
+            "bambu_cli.printables",
+            "http.client",
+            "html.parser",
+            "ssl",
+        ],
+    )
+
+
+def test_sim_files_json_skips_unused_imports():
+    with tempfile.TemporaryDirectory() as td:
+        _, modules, cli_stdout = _run_cli_and_collect_modules(["--sim", "files", "--json"], td)
+
+    payload = json.loads(cli_stdout)
+    assert payload["status"] == "ok"
+    assert payload["command"] == "files"
+    _assert_not_loaded(
+        modules,
+        [
+            "bambu_cli.slicer",
+            "bambu_cli.mesh",
+            "bambu_cli.download.downloader",
+            "bambu_cli.download.html_links",
+            "bambu_cli.netsafety",
+            "bambu_cli.printables",
+            "http.client",
+            "html.parser",
+        ],
+    )
+
+
+def test_sim_delete_json_skips_unused_imports():
+    with tempfile.TemporaryDirectory() as td:
+        _, modules, cli_stdout = _run_cli_and_collect_modules(
+            ["--sim", "delete", "foo.3mf", "--confirm", "--json"],
+            td,
+        )
+
+    payload = json.loads(cli_stdout)
+    assert payload["status"] == "deleted"
+    assert payload["command"] == "delete"
+    _assert_not_loaded(
+        modules,
+        [
+            "bambu_cli.slicer",
+            "bambu_cli.mesh",
+            "bambu_cli.download.downloader",
+            "bambu_cli.download.html_links",
+            "bambu_cli.netsafety",
+            "bambu_cli.printables",
+            "http.client",
+            "html.parser",
+        ],
+    )
+
+
+def test_config_show_json_skips_wizard_and_migrate():
+    with tempfile.TemporaryDirectory() as td:
+        cfg_dir = pathlib.Path(td) / "bambu"
+        cfg_dir.mkdir(parents=True)
+        cfg_path = cfg_dir / "config.json"
+        cfg_path.write_text(
+            json.dumps(
+                {
+                    "printer_ip": "192.0.2.10",
+                    "serial": "01P00A000000001",
+                    "access_code": "12345678",
+                    "model": "P1S",
+                }
+            ),
+            encoding="utf-8",
+        )
+        os.chmod(cfg_path, 0o600)
+        _, modules, cli_stdout = _run_cli_and_collect_modules(["config", "show", "--json"], td)
+
+    payload = json.loads(cli_stdout)
+    assert payload["status"] == "ok"
+    assert payload["command"] == "config"
+    _assert_not_loaded(
+        modules,
+        [
+            "bambu_cli.setup_cmd.wizard",
+            "bambu_cli.setup_cmd.migrate",
+            "bambu_cli.tlspin",
+            "ssl",
+        ],
+    )
 
 
 def test_version_skips_heavy_startup_imports():
@@ -126,11 +274,24 @@ def test_sim_status_json_skips_unused_imports():
 
 def test_lazy_facades_dir_and_unknown_attr():
     import bambu_cli.commands as commands_mod
+    import bambu_cli.download as download_mod
     import bambu_cli.protocols.mqtt as mqtt_mod
     import bambu_cli.protocols.mqtt_tls as mqtt_tls_mod
+    import bambu_cli.setup_cmd as setup_cmd_mod
+    import bambu_cli.slicer as slicer_mod
 
     assert "cmd_status" in dir(commands_mod)
     assert "get_status" in dir(mqtt_mod)
+
+    for mod, sample_attr in (
+        (download_mod, "_safe_remote_name"),
+        (slicer_mod, "_is_directory_input"),
+        (setup_cmd_mod, "_cmd_config"),
+    ):
+        assert mod.__all__ == sorted(mod._EXPORTS)
+        assert set(mod.__all__).issubset(set(dir(mod)))
+        resolved = getattr(mod, sample_attr)
+        assert mod.__dict__[sample_attr] is resolved
 
     with pytest.raises(AttributeError):
         getattr(commands_mod, "definitely_not_a_command")
@@ -138,6 +299,12 @@ def test_lazy_facades_dir_and_unknown_attr():
         getattr(mqtt_mod, "definitely_not_an_mqtt_export")
     with pytest.raises(AttributeError):
         getattr(mqtt_tls_mod, "definitely_not_an_mqtt_tls_attr")
+    with pytest.raises(AttributeError):
+        getattr(download_mod, "definitely_not_a_download_export")
+    with pytest.raises(AttributeError):
+        getattr(slicer_mod, "definitely_not_a_slicer_export")
+    with pytest.raises(AttributeError):
+        getattr(setup_cmd_mod, "definitely_not_a_setup_export")
 
 
 def test_setup_logging_json_mode_skips_rich():

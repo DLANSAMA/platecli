@@ -27,7 +27,6 @@ from bambu_cli.operation import OperationControl
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
-from bambu_cli.slicer import _directory_input_message, _is_directory_input
 from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json
 
@@ -93,6 +92,8 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
             failed_step="validate",
             extra={"file": filepath},
         )
+    from bambu_cli.slicer.options import _directory_input_message, _is_directory_input
+
     if _is_directory_input(filepath):
         message = _directory_input_message(filepath)
         abort(
