@@ -13,6 +13,11 @@ Headless Textual pilot tests that verify:
   least 4.5:1 contrast in both themes.
 - ``TempCard.-heating .temp-caption`` retains at least 4.5:1 contrast in both
   themes.
+- ``SettingsScreen`` ``OptionList#override-current`` switches ``border_top``
+  from ``round`` to ``heavy`` on focus and maintains >= 3.0:1 adjacent border
+  contrast, >= 3.0:1 unfocused-to-focused compositor contrast, and >= 4.5:1
+  border-title and option text contrast across empty/populated and
+  valid/invalid states in both themes.
 """
 
 from __future__ import annotations
@@ -24,11 +29,12 @@ import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import Input, Select, Static  # noqa: E402
+from textual.widgets import Input, OptionList, Select, Static  # noqa: E402
 from textual.widgets._footer import FooterKey  # noqa: E402
 from textual.widgets._select import SelectCurrent  # noqa: E402
 
 from bambu_cli import context as _context  # noqa: E402
+from bambu_cli.interactive.core import SliceOverrides  # noqa: E402
 from bambu_cli.tui.app import PlateApp  # noqa: E402
 from bambu_cli.tui.deps import TuiDeps  # noqa: E402
 from bambu_cli.tui.screens.settings import SettingsScreen  # noqa: E402
@@ -38,6 +44,7 @@ from bambu_cli.tui.widgets.temps import TempCard  # noqa: E402
 from bambu_cli.tui.widgets.topbar import TONES, TopBar  # noqa: E402
 
 _WCAG_AA_MIN_RATIO = 4.5
+_WCAG_NON_TEXT_MIN_RATIO = 3.0
 _THEME_NAMES = tuple(theme.name for theme in THEMES)
 
 
@@ -226,3 +233,132 @@ async def test_temp_card_heating_caption_meets_wcag_aa_contrast(theme_name: str)
             f"TempCard.-heating .temp-caption in {theme_name!r} failed WCAG AA: "
             f"{style.color.name} on {style.bgcolor.name} = {ratio:.2f}:1"
         )
+
+
+def _cropped_row_segments(app: PlateApp, row: int, x0: int, x1: int):
+    strips = app.screen._compositor.render_strips(app.size)
+    return list(strips[row].crop(x0, x1))
+
+
+def _segment_rgb(seg) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    assert seg.style is not None and seg.style.color is not None and seg.style.bgcolor is not None
+    return seg.style.color.triplet, seg.style.bgcolor.triplet
+
+
+@pytest.mark.parametrize("theme_name", _THEME_NAMES)
+async def test_settings_override_list_focus_meets_wcag_contrast(theme_name: str) -> None:
+    app = _app(theme_name)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+
+        for populated in (False, True):
+            overrides = SliceOverrides(process={"spiral_mode": "1"}) if populated else SliceOverrides()
+            app.push_screen(SettingsScreen(overrides=overrides))
+            await pilot.pause()
+
+            option_list = app.screen.query_one("#override-current", OptionList)
+            other = app.screen.query_one("#override-key", Input)
+            assert option_list.border_title == "Pending overrides"
+
+            for invalid in (False, True):
+                state = f"{'populated' if populated else 'empty'}/{'invalid' if invalid else 'valid'}"
+                option_list.set_class(invalid, "-invalid")
+                if populated:
+                    option_list.highlighted = None
+
+                # Unfocused state.
+                other.focus()
+                await pilot.pause()
+                option_list.scroll_visible(animate=False, immediate=True)
+                await pilot.pause()
+                assert not option_list.has_focus
+                assert option_list.styles.border_top[0] == "round", (
+                    f"Expected round unfocused border for {state} in {theme_name!r}"
+                )
+
+                unf_region = option_list.region
+                unf_top = _cropped_row_segments(app, unf_region.y, unf_region.x, unf_region.right)
+                unf_top_text = "".join(seg.text for seg in unf_top)
+                assert "Pending overrides" in unf_top_text, (
+                    f"Border title truncated for unfocused {state} in {theme_name!r}: {unf_top_text!r}"
+                )
+                unf_border_fg, unf_border_bg = _segment_rgb(unf_top[0])
+                unf_title_seg = next(seg for seg in unf_top if "Pending overrides" in seg.text)
+                unf_title_fg, unf_title_bg = _segment_rgb(unf_title_seg)
+
+                unf_border_adj = _contrast_ratio(unf_border_fg, unf_border_bg)
+                assert unf_border_adj >= _WCAG_NON_TEXT_MIN_RATIO, (
+                    f"Unfocused #override-current border ({state}) in {theme_name!r} failed 1.4.11: "
+                    f"{unf_border_adj:.2f}:1"
+                )
+                unf_title_ratio = _contrast_ratio(unf_title_fg, unf_title_bg)
+                assert unf_title_ratio >= _WCAG_AA_MIN_RATIO, (
+                    f"Unfocused #override-current title ({state}) in {theme_name!r} failed 1.4.3: "
+                    f"{unf_title_ratio:.2f}:1"
+                )
+
+                # Focused state.
+                option_list.focus()
+                await pilot.pause()
+                option_list.scroll_visible(animate=False, immediate=True)
+                await pilot.pause()
+                assert option_list.has_focus
+                assert option_list.styles.border_top[0] == "heavy", (
+                    f"Expected heavy focused border for {state} in {theme_name!r}"
+                )
+
+                foc_region = option_list.region
+                foc_top = _cropped_row_segments(app, foc_region.y, foc_region.x, foc_region.right)
+                foc_top_text = "".join(seg.text for seg in foc_top)
+                assert "Pending overrides" in foc_top_text, (
+                    f"Border title truncated for focused {state} in {theme_name!r}: {foc_top_text!r}"
+                )
+                foc_border_fg, foc_border_bg = _segment_rgb(foc_top[0])
+                foc_title_seg = next(seg for seg in foc_top if "Pending overrides" in seg.text)
+                foc_title_fg, foc_title_bg = _segment_rgb(foc_title_seg)
+
+                foc_border_adj = _contrast_ratio(foc_border_fg, foc_border_bg)
+                assert foc_border_adj >= _WCAG_NON_TEXT_MIN_RATIO, (
+                    f"Focused #override-current border ({state}) in {theme_name!r} failed 1.4.11: "
+                    f"{foc_border_adj:.2f}:1"
+                )
+                foc_title_ratio = _contrast_ratio(foc_title_fg, foc_title_bg)
+                assert foc_title_ratio >= _WCAG_AA_MIN_RATIO, (
+                    f"Focused #override-current title ({state}) in {theme_name!r} failed 1.4.3: "
+                    f"{foc_title_ratio:.2f}:1"
+                )
+
+                # Unfocused-to-focused compositor contrast (title pill shift, plus border shift in valid state).
+                pill_shift = _contrast_ratio(unf_title_bg, foc_title_bg)
+                assert pill_shift >= _WCAG_NON_TEXT_MIN_RATIO, (
+                    f"Title pill focus shift ({state}) in {theme_name!r} failed 1.4.11: {pill_shift:.2f}:1"
+                )
+                if not invalid:
+                    border_shift = _contrast_ratio(unf_border_fg, foc_border_fg)
+                    assert border_shift >= _WCAG_NON_TEXT_MIN_RATIO, (
+                        f"Border focus shift ({state}) in {theme_name!r} failed 1.4.11: {border_shift:.2f}:1"
+                    )
+
+                # Populated option text contrast: unhighlighted (including over invalid tints) and highlighted.
+                if populated:
+                    opt_row = _cropped_row_segments(app, foc_region.y + 1, foc_region.x, foc_region.right)
+                    opt_seg = next(seg for seg in opt_row if "spiral_mode" in seg.text)
+                    opt_fg, opt_bg = _segment_rgb(opt_seg)
+                    opt_ratio = _contrast_ratio(opt_fg, opt_bg)
+                    assert opt_ratio >= _WCAG_AA_MIN_RATIO, (
+                        f"Unhighlighted option text ({state}) in {theme_name!r} failed 1.4.3: {opt_ratio:.2f}:1"
+                    )
+
+                    if not invalid:
+                        option_list.highlighted = 0
+                        await pilot.pause()
+                        hl_row = _cropped_row_segments(app, option_list.region.y + 1, foc_region.x, foc_region.right)
+                        hl_seg = next(seg for seg in hl_row if "spiral_mode" in seg.text)
+                        hl_fg, hl_bg = _segment_rgb(hl_seg)
+                        hl_ratio = _contrast_ratio(hl_fg, hl_bg)
+                        assert hl_ratio >= _WCAG_AA_MIN_RATIO, (
+                            f"Highlighted option text ({state}) in {theme_name!r} failed 1.4.3: {hl_ratio:.2f}:1"
+                        )
+
+            app.pop_screen()
+            await pilot.pause()
