@@ -1537,3 +1537,174 @@ async def test_readonly_screens_keep_vertical_scroll_focusable(tmp_path):
         assert app.screen.query_one("#orient-side", VerticalScroll).can_focus is True
 
 
+async def test_overflowing_prepare_failure_is_keyboard_focusable_and_scrollable(tmp_path):
+    """Wide overflowing failure makes #prepare-output focusable after #settings-button with double accent border."""
+    from textual.color import Color
+
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    long_error = "\n".join(f"Slicer diagnostic line {i:02d}: extrusion mismatch detail" for i in range(1, 61))
+    steps = GoSteps(download=Recorder(), slice=Recorder(raises=BambuError(long_error)))
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=(110, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        output = screen.query_one("#prepare-output", FormScroll)
+        # Idle: no overflow, must not be a Tab stop.
+        assert output.max_scroll_y == 0
+        assert output.allow_focus() is False
+
+        await _submit_source(pilot, screen, stl)
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert screen.query_one("#cancel-button", Button).display is False
+        assert output.max_scroll_y > 0
+        assert output.allow_focus() is True
+
+        # #prepare-output joins the Tab ring immediately after #settings-button.
+        expected_ring = [
+            "source-input",
+            "material-set",
+            "quality-set",
+            "supports-check",
+            "prepare-button",
+            "orient-button",
+            "settings-button",
+            "prepare-output",
+        ]
+        screen.query_one("#source-input", Input).focus()
+        await pilot.pause()
+        seen = [screen.focused.id]
+        for _ in range(len(expected_ring)):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert screen.focused is not None
+            seen.append(screen.focused.id)
+
+        assert seen[:-1] == expected_ring
+        assert seen[-1] == "source-input"
+
+        # Shift+Tab back onto #prepare-output and verify visible focus style.
+        await pilot.press("shift+tab")
+        await pilot.pause()
+        assert screen.focused is output
+        accent = Color.parse(app.get_css_variables()["accent"])
+        assert output.styles.border_top[0] == "double"
+        assert output.styles.border_top[1] == accent
+        assert output.styles.border_title_color == accent
+
+        # Native VerticalScroll bindings scroll the pane directly.
+        assert output.scroll_y == 0
+        await pilot.press("pagedown")
+        await pilot.pause()
+        after_pagedown = output.scroll_y
+        assert after_pagedown > 0
+
+        await pilot.press("down")
+        await pilot.pause()
+        assert output.scroll_y > after_pagedown
+
+        await pilot.press("end")
+        await pilot.pause()
+        assert output.scroll_y == output.max_scroll_y
+
+        await pilot.press("pageup")
+        await pilot.pause()
+        assert output.scroll_y < output.max_scroll_y
+
+        await pilot.press("home")
+        await pilot.pause()
+        assert output.scroll_y == 0
+
+
+async def test_prepare_output_stays_non_focusable_when_print_enabled_or_narrow(tmp_path):
+    """#prepare-output is never focusable when a focusable child exists or in narrow layout."""
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps_ok = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+
+    # Enabled #print-button prevents #prepare-output from becoming a duplicate Tab stop,
+    # even when the pane overflows vertically.
+    app_ok = PlateApp(_args(), _deps(steps_ok))
+    async with app_ok.run_test(size=(110, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+        assert screen.query_one("#print-button", Button).disabled is False
+
+        output = screen.query_one("#prepare-output", FormScroll)
+        screen.query_one("#prepare-status", Static).update("\n".join(f"Note {i}" for i in range(40)))
+        await pilot.pause()
+        assert output.max_scroll_y > 0
+        assert output.allow_focus() is False
+        assert output not in screen.focus_chain
+
+    # Narrow (80x24) layout stacks #prepare-output with height: auto -> never focusable.
+    long_error = "\n".join(f"Narrow failure line {i:02d}" for i in range(1, 50))
+    steps_err = GoSteps(download=Recorder(), slice=Recorder(raises=BambuError(long_error)))
+    app_narrow = PlateApp(_args(), _deps(steps_err))
+    async with app_narrow.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+
+        output = screen.query_one("#prepare-output", FormScroll)
+        assert screen.query_one("#prepare-columns").has_class("narrow") is True
+        assert output.max_scroll_y == 0
+        assert output.allow_focus() is False
+        assert output not in screen.focus_chain
+
+
+async def test_prepare_output_releases_focus_when_resize_clears_overflow(tmp_path):
+    """If a terminal resize clears overflow while #prepare-output is focused, focus moves to a valid control."""
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    long_error = "\n".join(f"Overflowing error line {i:02d}" for i in range(1, 35))
+    steps = GoSteps(download=Recorder(), slice=Recorder(raises=BambuError(long_error)))
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=(110, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+
+        output = screen.query_one("#prepare-output", FormScroll)
+        assert output.max_scroll_y > 0
+        output.focus()
+        await pilot.pause()
+        assert screen.focused is output
+
+        # Narrowing below TWO_COLUMN_MIN_WIDTH sets height: auto and clears overflow.
+        await pilot.resize_terminal(80, 24)
+        await pilot.pause()
+        assert output.max_scroll_y == 0
+        assert output.allow_focus() is False
+        assert screen.focused is not None
+        assert screen.focused is not output
+        assert screen.focused.focusable is True
+
+        # Growing back to wide 110x24 restores overflow; growing tall to 110x60 clears it again.
+        await pilot.resize_terminal(110, 24)
+        await pilot.pause()
+        assert output.max_scroll_y > 0
+        output.focus()
+        await pilot.pause()
+        assert screen.focused is output
+
+        await pilot.resize_terminal(110, 60)
+        await pilot.pause()
+        assert output.max_scroll_y == 0
+        assert output.allow_focus() is False
+        assert screen.focused is not None
+        assert screen.focused is not output
+        assert screen.focused.focusable is True
+
+

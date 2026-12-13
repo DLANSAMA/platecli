@@ -256,6 +256,11 @@ TrayCard > .tray--muted { color: $text-muted; }
     padding: 0 1;
 }
 
+#prepare-output:focus {
+    border: double $accent;
+    border-title-color: $accent;
+}
+
 #prepare-inputs .settings-label {
     width: 14;
 }
