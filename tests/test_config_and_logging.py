@@ -54,17 +54,20 @@ class TestLoadConfig(unittest.TestCase):
 
     @patch("os.stat")
     @patch("os.path.exists")
-    @patch("bambu_cli.logging_utils._BACKEND")
-    @patch("sys.exit")
     @patch("builtins.open", new_callable=mock_open, read_data="invalid json")
-    def test_load_config_invalid_json(self, mock_file, mock_exit, mock_logger, mock_exists, mock_stat):
+    def test_load_config_invalid_json(self, mock_file, mock_exists, mock_stat):
+        from bambu_cli.errors import ConfigError
+
         mock_exists.return_value = True
 
-        with self.assertRaises((SystemExit, BambuError)) as cm:
+        with self.assertRaises(ConfigError) as cm:
             load_config()
 
-        self.assertEqual(getattr(cm.exception, "exit_code", getattr(cm.exception, "code", None)), 1)
-        self.assertTrue(any("Error loading config" in call[0][0] for call in mock_logger.error.call_args_list))
+        self.assertEqual(cm.exception.exit_code, 1)
+        self.assertEqual(cm.exception.failed_step, "config")
+        self.assertIn("Error loading config", str(cm.exception))
+        self.assertIn("not valid JSON", str(cm.exception))
+        self.assertIn("plate setup", str(cm.exception))
 
     @patch("os.path.exists")
     def test_load_config_not_found_no_exit(self, mock_exists):
@@ -79,10 +82,13 @@ class TestLoadConfig(unittest.TestCase):
     @patch("builtins.open", new_callable=mock_open, read_data="invalid json")
     def test_load_config_invalid_json_no_exit(self, mock_file, mock_exists, mock_stat):
         from bambu_cli.config import load_config
+        from bambu_cli.errors import ConfigError
 
         mock_exists.return_value = True
-        result = load_config(exit_on_fail=False)
-        self.assertIsNone(result)
+        with self.assertRaises(ConfigError) as cm:
+            load_config(exit_on_fail=False)
+        self.assertEqual(cm.exception.exit_code, 1)
+        self.assertEqual(cm.exception.failed_step, "config")
 
 
 class TestLoadAccessCode(unittest.TestCase):
@@ -377,11 +383,15 @@ class TestConfigErrorsAndSecurity(unittest.TestCase):
                 self.assertTrue(any("OrcaSlicer.app" in call[0][0] for call in mock_logger.info.call_args_list))
 
     def test_load_config_stat_oserror(self):
+        from bambu_cli.errors import ConfigError
+
         with patch("os.path.exists", return_value=True):
             with patch("sys.platform", "linux"):
                 with patch("os.stat", side_effect=OSError("stat error")):
-                    self.assertIsNone(load_config(exit_on_fail=False))
-                    with self.assertRaises(BambuError) as cm:
+                    with self.assertRaises(ConfigError) as cm_no_exit:
+                        load_config(exit_on_fail=False)
+                    self.assertEqual(cm_no_exit.exception.exit_code, 1)
+                    with self.assertRaises(ConfigError) as cm:
                         load_config(exit_on_fail=True)
                     self.assertEqual(cm.exception.exit_code, 1)
 
@@ -397,11 +407,15 @@ class TestConfigErrorsAndSecurity(unittest.TestCase):
                             self.assertIsNotNone(cfg)
 
     def test_load_config_generic_exception(self):
+        from bambu_cli.errors import ConfigError
+
         with patch("os.path.exists", return_value=True):
             with patch("sys.platform", "win32"):
                 with patch("builtins.open", side_effect=RuntimeError("unexpected crash")):
-                    self.assertIsNone(load_config(exit_on_fail=False))
-                    with self.assertRaises(BambuError) as cm:
+                    with self.assertRaises(ConfigError) as cm_no_exit:
+                        load_config(exit_on_fail=False)
+                    self.assertEqual(cm_no_exit.exception.exit_code, 1)
+                    with self.assertRaises(ConfigError) as cm:
                         load_config(exit_on_fail=True)
                     self.assertEqual(cm.exception.exit_code, 1)
 

@@ -184,9 +184,11 @@ def cmd_doctor(args, ctx=None):
         else:
             load_config()
         logger.info("   ✅ Config loaded successfully.")
-    except BambuError:
-        logger.error("   ❌ Config check failed.")
-        emit_doctor_failure("config", EXIT_CONFIG_ERROR, "Config check failed.")
+    except BambuError as exc:
+        raw_msg = str(exc).strip()
+        message = raw_msg if raw_msg and not raw_msg.startswith("Command failed (exit ") else "Config check failed."
+        logger.error(f"   ❌ {message}")
+        emit_doctor_failure("config", EXIT_CONFIG_ERROR, message)
         abort("", exit_code=EXIT_CONFIG_ERROR)
 
     verbose = bool(_namespace_get(args, "verbose", False))

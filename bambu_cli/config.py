@@ -5,7 +5,7 @@ import shutil
 import sys
 
 from bambu_cli import printer_models as _printer_models
-from bambu_cli.errors import BambuError, abort
+from bambu_cli.errors import BambuError, ConfigError, abort
 from bambu_cli.logging_utils import logger
 
 # Per-printer keys that belong inside ``printers.<name>`` in multi-printer
@@ -334,54 +334,56 @@ def load_config(exit_on_fail=True, printer_name=None, allow_unresolved_multi=Fal
                             "the config is still readable, but its permissions could not be secured."
                         )
             except OSError as e:
-                # stat() itself failed — we cannot even read the file; keep the
-                # original hard-fail semantics for that genuine error.
-                if not exit_on_fail:
-                    return None
-                logger.error(f"❌ Could not inspect config file permissions: {e}")
-                from bambu_cli.constants import EXIT_CONFIG_ERROR
-
-                abort("", exit_code=EXIT_CONFIG_ERROR)
+                # stat() itself failed — the file exists but cannot be inspected/read.
+                raise ConfigError(
+                    f"Error loading config: could not inspect {_display_path(config_path)}: "
+                    f"{_exception_for_message(e)}. "
+                    "Fix the file rather than re-running `plate setup`, which would overwrite it."
+                ) from e
         # utf-8-sig, not utf-8: PowerShell's `Set-Content -Encoding utf8`, Notepad's
         # "Save as UTF-8" and most Windows editors prepend a BOM. Plain utf-8 leaves
         # it as ﻿, json.load raises, and the user is told their config does not
         # exist. utf-8-sig reads BOM and BOM-less files identically.
         with open(config_path, encoding="utf-8-sig") as f:
             cfg = json.load(f)
-            if allow_unresolved_multi and printer_name is None and has_unresolved_multi_printer(cfg):
-                from bambu_cli.context import RuntimeContext, get_current, set_current
+        if not isinstance(cfg, dict):
+            raise ConfigError(
+                f"Error loading config: {_display_path(config_path)} must contain a JSON object. "
+                "Fix the file rather than re-running `plate setup`, which would overwrite it."
+            )
+        if allow_unresolved_multi and printer_name is None and has_unresolved_multi_printer(cfg):
+            from bambu_cli.context import RuntimeContext, get_current, set_current
 
-                prev = get_current()
-                set_current(
-                    RuntimeContext(
-                        raw_config=dict(cfg),
-                        printer_name=None,
-                        simulation=prev.simulation,
-                        json_mode=prev.json_mode,
-                        config_path=prev.config_path,
-                    )
+            prev = get_current()
+            set_current(
+                RuntimeContext(
+                    raw_config=dict(cfg),
+                    printer_name=None,
+                    simulation=prev.simulation,
+                    json_mode=prev.json_mode,
+                    config_path=prev.config_path,
                 )
-                return cfg
-            apply_config(cfg, printer_name=printer_name)
+            )
             return cfg
+        apply_config(cfg, printer_name=printer_name)
+        return cfg
 
     except BambuError:
         raise
     except json.JSONDecodeError as e:
-        # A malformed config is NOT a missing config. Always say so out loud —
-        # otherwise callers report "not configured" and send the user to
-        # `setup`, which would overwrite the very file they are repairing.
-        # Still returns None (rather than raising) when exit_on_fail is False,
-        # because `preflight` needs to *report* this, not die on it.
-        logger.error(f"Error loading config: {_display_path(config_path)} exists but is not valid JSON: {e}")
-        if not exit_on_fail:
-            return None
-        abort("", exit_code=EXIT_CONFIG_ERROR)
+        # A malformed config is NOT a missing config. Fail fast with a
+        # structured ConfigError so callers never report "not configured" or
+        # silently fall back to default printer settings.
+        raise ConfigError(
+            f"Error loading config: {_display_path(config_path)} exists but is not valid JSON: {e}. "
+            "Fix the file rather than re-running `plate setup`, which would overwrite it."
+        ) from e
     except Exception as e:
-        if not exit_on_fail:
-            return None
-        logger.error(f"Error loading config: {_exception_for_message(e)}")
-        abort("", exit_code=EXIT_CONFIG_ERROR)
+        raise ConfigError(
+            f"Error loading config: {_display_path(config_path)} could not be read: "
+            f"{_exception_for_message(e)}. "
+            "Fix the file rather than re-running `plate setup`, which would overwrite it."
+        ) from e
 
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))

@@ -176,6 +176,7 @@ def _require_localhost_streamer_url(args, streamer_url, outpath):
             failed_step="validate",
             extra={"output": outpath},
             command="snapshot",
+            logged=True,
         )
 
 
@@ -453,6 +454,7 @@ def cmd_snapshot(
                     failed_step="snapshot",
                     extra={"output": outpath},
                     command="snapshot",
+                    logged=True,
                 )
             _write_snapshot_atomic(outpath, data)
         size = os.path.getsize(outpath)

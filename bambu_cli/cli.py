@@ -258,11 +258,6 @@ def main():
             )
         except BambuError as exc:
             _handle_bambu_error(exc, args.cmd or "main")
-    elif not simulation and args.cmd != "setup":
-        try:
-            load_config(exit_on_fail=False)
-        except BambuError:
-            pass
 
     # load_config installs a RuntimeContext from the parsed config; layer the
     # request-scoped flags (simulation / json / SSRF override) onto it.

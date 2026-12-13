@@ -400,6 +400,7 @@ def collect_preflight_checks(printer_name=None, *, all_profiles=False):
         )
 
     cfg = None
+    config_error = None
     profile_error = None
     try:
         if printer_name is not None:
@@ -414,6 +415,7 @@ def collect_preflight_checks(printer_name=None, *, all_profiles=False):
             cfg = read_config_json(_config_path())
         except (OSError, ValueError):
             cfg = None
+            config_error = str(exc)
 
     validated_profiles = []
     if cfg:
@@ -463,6 +465,8 @@ def collect_preflight_checks(printer_name=None, *, all_profiles=False):
                     checks.extend(_collect_profile_checks(effective_cfg))
         else:
             checks.extend(_collect_profile_checks(cfg))
+    elif config_error is not None:
+        checks.append(_preflight_result("error", "config", config_error))
     elif os.path.exists(_config_path()):
         # The file is right there — it just did not parse. Saying "not found"
         # here sends the user to `setup`, which would overwrite it.
