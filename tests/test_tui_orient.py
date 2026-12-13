@@ -1473,21 +1473,31 @@ async def test_orient_single_char_keys_only_fire_when_model_view_is_focused(tmp_
         initial_request = orient.editor.request
         initial_view = orient.editor.view
 
-        # Move focus onto a side-panel button: single-character keys must do nothing.
+        # Move focus onto a side-panel button: single-character keys must do nothing,
+        # and #orient-view drops its active focus cue.
+        view = orient.query_one("#orient-view")
         orient.query_one("#orient-next-face", Button).focus()
         await pilot.pause()
+        assert view.styles.border_top[0] == "round"
+        assert view.border_subtitle == ""
+        unfocused_cells = view.cell_size()
         for key in ("f", "F", "x", "X", "y", "Y", "z", "Z", "left_square_bracket", "right_square_bracket", "a", "0", "v"):
             await pilot.press(key)
         await _settle(pilot)
         assert orient.editor.request == initial_request
         assert orient.editor.view == initial_view
 
-        # Focus back on #orient-view: focus-scoped keys work again.
-        orient.query_one("#orient-view").focus()
+        # Focus back on #orient-view: focus-scoped keys work again and the focus cue returns
+        # without changing cell_size or losing the subtitle after _refresh_panel updates border_title.
+        view.focus()
         await pilot.pause()
+        assert view.styles.border_top[0] == "double"
+        assert view.border_subtitle == "▸ Pose keys active"
+        assert view.cell_size() == unfocused_cells
         await pilot.press("f")
         await _settle(pilot)
         assert orient.editor.request.face == 2
+        assert view.border_subtitle == "▸ Pose keys active"
 
 
 async def test_orient_screen_with_buttons_fits_80x24(tmp_path):
@@ -1505,6 +1515,12 @@ async def test_orient_screen_with_buttons_fits_80x24(tmp_path):
         side = orient.query_one("#orient-side")
         assert side.outer_size.width <= 40
         assert orient.query_one("#orient-controls").outer_size.width <= 40
+        view = orient.query_one("#orient-view")
+        view.focus()
+        await pilot.pause()
+        assert view.styles.border_top[0] == "double"
+        assert view.border_subtitle == "▸ Pose keys active"
+        assert view.content_size.width >= len("▸ Pose keys active")
 
 
 # ---------------------------------------------------------------------------

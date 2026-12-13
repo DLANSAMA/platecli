@@ -750,14 +750,18 @@ ProfileSwitchModal {
 
 /* The picture takes what the side panel leaves; one cell is two pixels. */
 #orient-view {
-    border: round $primary;
+    border: round $ui-track;
     border-title-color: $secondary;
     border-title-style: bold;
 }
 
 #orient-view:focus {
-    border: round $accent;
-    border-title-color: $accent;
+    border: double $foreground;
+    border-title-color: $focus-fg;
+    border-title-background: $focus-bg;
+    border-subtitle-color: $focus-fg;
+    border-subtitle-background: $focus-bg;
+    border-subtitle-style: bold;
 }
 
 #orient-side {
