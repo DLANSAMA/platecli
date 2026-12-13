@@ -13,7 +13,7 @@ import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import Input, OptionList, Static  # noqa: E402
+from textual.widgets import Button, Input, OptionList, Static  # noqa: E402
 
 from bambu_cli import config as _config  # noqa: E402
 from bambu_cli import context as _context  # noqa: E402
@@ -21,6 +21,7 @@ from bambu_cli.context import RuntimeContext, Settings  # noqa: E402
 from bambu_cli.interactive.core import GoSteps  # noqa: E402
 from bambu_cli.tui.app import PlateApp  # noqa: E402
 from bambu_cli.tui.deps import TuiDeps  # noqa: E402
+from bambu_cli.tui.form_focus import FormScroll  # noqa: E402
 from bambu_cli.tui.screens.confirm import ConfirmModal  # noqa: E402
 from bambu_cli.tui.screens.dashboard import DashboardScreen  # noqa: E402
 from bambu_cli.tui.screens.help import HELP_ROWS, HelpScreen  # noqa: E402
@@ -391,3 +392,79 @@ async def test_help_documents_ctrl_p_and_fits_80x24(tmp_path):
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         assert app.screen.query_one("#help-body").max_scroll_y == 0
+
+
+@pytest.mark.parametrize("theme", ["platecli", "platecli-light"])
+async def test_profile_switch_modal_tab_traversal_populated(tmp_path, monkeypatch, theme):
+    """Tab and Shift+Tab on populated ProfileSwitchModal cycle strictly between list and cancel."""
+    monkeypatch.setenv("TEXTUAL_THEME", theme)
+    raw = _multi_raw_config(tmp_path, default_printer="left-p1s")
+    _config.apply_config(raw, printer_name="left-p1s")
+
+    provider = _ProfileAwareStatus({"left-p1s": _snap(), "right-p1s": _snap()})
+    app = PlateApp(_args(printer="left-p1s"), TuiDeps(status_provider=provider, poll_interval=0.01))
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        assert app.theme == theme
+
+        await pilot.press("ctrl+p")
+        await _settle(pilot)
+        modal = app.screen
+        assert isinstance(modal, ProfileSwitchModal)
+
+        body = modal.query_one("#profile-switch-body", FormScroll)
+        assert body.can_focus is False
+        assert isinstance(modal.focused, OptionList)
+        assert modal.focused.id == "profile-switch-list"
+
+        forward = [modal.focused.id]
+        for _ in range(2):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert modal.focused is not None
+            assert modal.focused is not body
+            forward.append(modal.focused.id)
+        assert forward == ["profile-switch-list", "profile-switch-cancel", "profile-switch-list"]
+
+        backward = [modal.focused.id]
+        for _ in range(2):
+            await pilot.press("shift+tab")
+            await pilot.pause()
+            assert modal.focused is not None
+            assert modal.focused is not body
+            backward.append(modal.focused.id)
+        assert backward == ["profile-switch-list", "profile-switch-cancel", "profile-switch-list"]
+
+
+@pytest.mark.parametrize("theme", ["platecli", "platecli-light"])
+async def test_profile_switch_modal_tab_traversal_empty(monkeypatch, theme):
+    """Tab and Shift+Tab on empty ProfileSwitchModal keep focus on #profile-switch-cancel."""
+    monkeypatch.setenv("TEXTUAL_THEME", theme)
+    _context.set_current(RuntimeContext(raw_config={"printer_ip": "192.168.1.10"}, printer_name=None))
+
+    provider = _ProfileAwareStatus({})
+    app = PlateApp(_args(), TuiDeps(status_provider=provider, poll_interval=0.01))
+
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        assert app.theme == theme
+
+        await pilot.press("ctrl+p")
+        await _settle(pilot)
+        modal = app.screen
+        assert isinstance(modal, ProfileSwitchModal)
+
+        body = modal.query_one("#profile-switch-body", FormScroll)
+        assert body.can_focus is False
+        assert isinstance(modal.focused, Button)
+        assert modal.focused.id == "profile-switch-cancel"
+
+        for key in ("tab", "tab", "shift+tab", "shift+tab"):
+            await pilot.press(key)
+            await pilot.pause()
+            assert modal.focused is not None
+            assert modal.focused is not body
+            assert isinstance(modal.focused, Button)
+            assert modal.focused.id == "profile-switch-cancel"
+

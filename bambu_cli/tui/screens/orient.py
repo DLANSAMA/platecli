@@ -22,12 +22,13 @@ from rich.text import Text
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Static
 
 from bambu_cli.mesh import OrientPlan, OrientRequest, plan_orientation
 from bambu_cli.mesh.render import RGB
+from bambu_cli.tui.form_focus import FormScroll
 from bambu_cli.tui.orient_model import (
     FACE_HEADER,
     QUARTER_TURN,
@@ -70,7 +71,7 @@ class OrientScreen(Screen[Any]):
         yield TopBar("Orientation", id="topbar")
         with Horizontal(id="orient-body"):
             yield InteractiveModelView("Loading the model…", id="orient-view")
-            with VerticalScroll(id="orient-side"):
+            with FormScroll(id="orient-side"):
                 yield Static("", id="orient-facts")
                 yield Static("", id="orient-faces", markup=False)
                 with Vertical(id="orient-controls"):
