@@ -85,10 +85,12 @@ class StatusService:
     def switch_profile(self, printer_name: str) -> None:
         """Switch the active printer profile and drop the held MQTT session.
 
-        Acquires ``self._lock``, releases any held MQTT client via
-        ``release_mqtt()``, applies ``printer_name`` against the raw config,
-        and clears ``_ctx`` / ``_printer`` so the next ``fetch()`` lazily
-        connects to the new printer.
+        Acquires ``self._lock``, applies ``printer_name`` against the raw
+        config, detaches ``_ctx`` / ``_printer`` so the next ``fetch()``
+        lazily connects to the new printer, and releases ``self._lock`` before
+        tearing down the old MQTT client via ``release_mqtt()``. Teardown
+        errors on the old printer are suppressed so they do not abort the
+        committed profile switch.
         """
         from bambu_cli.config import apply_config
         from bambu_cli.context import current_raw_config
@@ -96,12 +98,15 @@ class StatusService:
         with self._lock:
             if self._closed:
                 return
+            apply_config(current_raw_config(), printer_name=printer_name)
             printer = self._printer
             self._printer = None
             self._ctx = None
-            if printer is not None:
+        if printer is not None:
+            try:
                 printer.release_mqtt()
-            apply_config(current_raw_config(), printer_name=printer_name)
+            except Exception:  # noqa: BLE001 -- old-printer teardown must not abort the committed switch
+                pass
 
     def close(self) -> None:
         """Drop the held MQTT session. Safe to call twice or before any fetch."""
