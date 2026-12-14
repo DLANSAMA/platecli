@@ -15,6 +15,7 @@ computes the preview rows. Terminal conditions raise ``BambuError`` via
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import shutil
 import tempfile
@@ -415,7 +416,23 @@ def parse_loaded_ams_trays(data: Any) -> list[AmsTrayOption]:
     return [trays_by_slot[slot] for slot in sorted(trays_by_slot)]
 
 
-def read_loaded_ams_trays(args: argparse.Namespace) -> list[AmsTrayOption]:
+def _accepts_kwarg(func: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _call_printer_status(printer: Any, *, retries: int) -> Any:
+    status_fn = printer.status
+    if _accepts_kwarg(status_fn, "retries"):
+        return status_fn(retries=retries)
+    return status_fn()
+
+
+def read_loaded_ams_trays(args: argparse.Namespace, *, retries: int = 2) -> list[AmsTrayOption]:
     """Best-effort read of all loaded classic AMS trays from the printer.
 
     Never raises: returns ``[]`` on MQTT/timeout error, no AMS, or empty units.
@@ -424,7 +441,7 @@ def read_loaded_ams_trays(args: argparse.Namespace) -> list[AmsTrayOption]:
         from bambu_cli.context import RuntimeContext
 
         ctx = RuntimeContext.for_request(args)
-        data = ctx.printer().status()
+        data = _call_printer_status(ctx.printer(), retries=retries)
         if not data:
             return []
         return parse_loaded_ams_trays(data)
@@ -432,7 +449,12 @@ def read_loaded_ams_trays(args: argparse.Namespace) -> list[AmsTrayOption]:
         return []
 
 
-def read_loaded_ams_material(args: argparse.Namespace, on_active_slot=None) -> str | None:
+def read_loaded_ams_material(
+    args: argparse.Namespace,
+    on_active_slot=None,
+    *,
+    retries: int = 2,
+) -> str | None:
     """Best-effort read of the currently-loaded AMS filament type.
 
     Returns a ``MATERIAL_PRESETS`` key (e.g. ``"PLA"``) matching the active AMS
@@ -447,7 +469,7 @@ def read_loaded_ams_material(args: argparse.Namespace, on_active_slot=None) -> s
         from bambu_cli.context import RuntimeContext
 
         ctx = RuntimeContext.for_request(args)
-        data = ctx.printer().status()
+        data = _call_printer_status(ctx.printer(), retries=retries)
         if not data:
             return None
         # Hand the snapshot's Developer Mode state and full classic tray
@@ -580,12 +602,18 @@ class _DetectionProbe:
         self.trays = list(trays)
 
 
-def _run_detector(detector: Callable[..., Any], args: argparse.Namespace) -> tuple[str | None, _DetectionProbe]:
+def _run_detector(
+    detector: Callable[..., Any],
+    args: argparse.Namespace,
+    *,
+    retries: int | None = None,
+) -> tuple[str | None, _DetectionProbe]:
     probe = _DetectionProbe()
+    kwargs: dict[str, Any] = {"retries": retries} if retries is not None and _accepts_kwarg(detector, "retries") else {}
     try:
-        detected = detector(args, probe)
+        detected = detector(args, probe, **kwargs)
     except TypeError:
-        detected = detector(args)
+        detected = detector(args, **kwargs)
     if isinstance(detected, (list, tuple)) and all(isinstance(item, AmsTrayOption) for item in detected):
         probe.see_trays(list(detected))
         active = next((t for t in detected if t.active), None)
@@ -609,7 +637,12 @@ def detect_ams_material(detector: Callable[..., Any], args: argparse.Namespace) 
     return material, (probe.slot if material is not None else None)
 
 
-def detect_ams_inventory(detector: Callable[..., Any], args: argparse.Namespace) -> AmsInventory:
+def detect_ams_inventory(
+    detector: Callable[..., Any],
+    args: argparse.Namespace,
+    *,
+    retries: int | None = None,
+) -> AmsInventory:
     """Run an AMS detector and return all loaded classic trays plus active-slot info.
 
     When ``detector`` is the real reader (or an inventory-aware test seam),
@@ -617,7 +650,7 @@ def detect_ams_inventory(detector: Callable[..., Any], args: argparse.Namespace)
     Legacy 1-arg / 2-arg callables fall back to ``trays=()`` with
     ``detected_material`` and ``detected_slot`` populated as before.
     """
-    material, probe = _run_detector(detector, args)
+    material, probe = _run_detector(detector, args, retries=retries)
     detected_slot = probe.slot if material is not None else None
     if probe.trays is not None:
         return AmsInventory(
@@ -1040,7 +1073,13 @@ def _expected_ams_material(state: WizardState) -> str:
     return state.selected_ams_material or state.detected_ams_material or state.material
 
 
-def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, state: WizardState) -> str | None:
+def ams_change_problem(
+    detector: Callable[..., Any],
+    args: argparse.Namespace,
+    state: WizardState,
+    *,
+    retries: int | None = None,
+) -> str | None:
     """Re-read the AMS right before a print that feeds from it; why not to start, or None.
 
     When full AMS inventory is available, verifies that the specific chosen slot
@@ -1059,7 +1098,7 @@ def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, s
     slot = ams_feed_slot(state)
     if slot is None:
         try:
-            _material, probe = _run_detector(detector, args)
+            _material, probe = _run_detector(detector, args, retries=retries)
         except Exception:  # noqa: BLE001 -- fail open: the print start still catches Developer Mode
             return None
         if probe.developer_mode is False:
@@ -1067,7 +1106,7 @@ def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, s
 
             abort_developer_mode_off(before_send=True)
         return None
-    material, probe = _run_detector(detector, args)
+    material, probe = _run_detector(detector, args, retries=retries)
     if probe.developer_mode is False:
         # The re-read already holds the printer's status: if it says Developer
         # Mode is off the print would be refused after the upload, so stop now.

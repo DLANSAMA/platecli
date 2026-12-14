@@ -10,6 +10,7 @@ unit-tested without a Textual pilot. The screens call these from thread workers
 from __future__ import annotations
 
 import argparse
+import inspect
 import math
 import re
 import threading
@@ -40,6 +41,19 @@ class StatusSnapshot:
     @property
     def gcode_state(self) -> str:
         return str(self.raw.get("gcode_state", "UNKNOWN"))
+
+
+def _call_printer_status(printer: Any, *, retries: int) -> Any:
+    """Invoke ``printer.status(retries=retries)`` when accepted, else ``printer.status()``."""
+    status_fn = printer.status
+    try:
+        sig = inspect.signature(status_fn)
+    except (TypeError, ValueError):
+        return status_fn()
+    params = sig.parameters
+    if "retries" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return status_fn(retries=retries)
+    return status_fn()
 
 
 class StatusService:
@@ -74,7 +88,7 @@ class StatusService:
                     self._printer = self._ctx.printer()
                     self._printer.hold_mqtt()
                 printer = self._printer
-            data = printer.status()
+            data = _call_printer_status(printer, retries=0)
             if not isinstance(data, dict) or not data:
                 return StatusSnapshot(ok=False, error="Printer returned no status.")
             ams = parse_ams(data)

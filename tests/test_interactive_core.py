@@ -823,3 +823,40 @@ def test_match_ams_tray_for_material_precedence_and_fallbacks():
     assert core.match_ams_tray_for_material([], "PLA") is None
 
 
+def test_ams_readers_and_detectors_forward_retries_zero(tmp_path, monkeypatch):
+    _install_ready_settings(tmp_path)
+    recorded_retries: list[int] = []
+
+    class RecordingPrinter:
+        def status(self, timeout=None, retries=2, *, require_complete=True):
+            recorded_retries.append(retries)
+            return {
+                "gcode_state": "IDLE",
+                "mc_percent": 0,
+                "ams": {
+                    "tray_now": "0",
+                    "ams": [
+                        {
+                            "id": "0",
+                            "tray": [{"id": "0", "tray_type": "PLA", "tray_color": "FFFFFFFF", "remain": 80}],
+                        }
+                    ],
+                },
+            }
+
+    monkeypatch.setattr("bambu_cli.context.RuntimeContext.printer", lambda self: RecordingPrinter())
+
+    assert core.read_loaded_ams_material(_args()) == "PLA"
+    assert core.read_loaded_ams_material(_args(), retries=0) == "PLA"
+    assert len(core.read_loaded_ams_trays(_args(), retries=0)) == 1
+    inv = core.detect_ams_inventory(core.read_loaded_ams_material, _args(), retries=0)
+    assert inv.detected_material == "PLA"
+    state = core.WizardState(
+        material="PLA",
+        detected_ams_material="PLA",
+        detected_ams_slot=0,
+        selected_ams_slot=0,
+        selected_ams_material="PLA",
+    )
+    assert core.ams_change_problem(core.read_loaded_ams_material, _args(), state, retries=0) is None
+    assert recorded_retries == [2, 0, 0, 0, 0]
