@@ -90,7 +90,7 @@ def test_go_prompts_for_file_on_multi_file_zip_and_extracts_selected_part(tmp_pa
             "PLA",  # material
             "standard",  # quality
             False,  # supports
-            True,  # start print now?
+            "print",  # preview action
         ]
     )
 
@@ -117,7 +117,7 @@ def test_go_skips_file_picker_on_single_file_zip(tmp_path):
             "PLA",  # material
             "standard",  # quality
             False,  # supports
-            True,  # start print now?
+            "print",  # preview action
         ]
     )
 
@@ -155,7 +155,7 @@ def test_go_prompts_for_file_on_multi_file_printables_url_and_passes_file_to_dow
             "PLA",  # material
             "standard",  # quality
             False,  # supports
-            True,  # start print now?
+            "print",  # preview action
         ]
     )
 
