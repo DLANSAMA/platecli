@@ -29,6 +29,7 @@ from textual.widgets import Button, Footer, Static
 from bambu_cli.mesh import OrientPlan, OrientRequest, plan_orientation
 from bambu_cli.mesh.render import RGB
 from bambu_cli.tui.form_focus import FormScroll
+from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY, SUBMIT_KEY
 from bambu_cli.tui.orient_model import (
     FACE_HEADER,
     QUARTER_TURN,
@@ -53,9 +54,9 @@ class OrientScreen(Screen[Any]):
     """Dismisses with the chosen request (None: the default, when the model could not be read), or ``CANCELLED``."""
 
     BINDINGS = [
-        Binding("enter", "use", "Use this pose"),
-        Binding("escape", "cancel", "Cancel"),
-        Binding("f1", "app.help", "Help"),
+        Binding(SUBMIT_KEY, "use", "Use this pose"),
+        Binding(BACK_KEY, "cancel", "Cancel"),
+        Binding(HELP_KEY, "app.help", "Help"),
     ]
 
     def __init__(self, deps: Any, model_path: str, request: OrientRequest | None = None) -> None:
