@@ -254,6 +254,60 @@ def test_ams_set_rejects_one_sided_temps():
     assert sent == []
 
 
+@pytest.mark.parametrize(
+    ("temp_min", "temp_max"),
+    [
+        (-1, 220),
+        (190, -10),
+        (-20, -10),
+        (351, 400),
+        (500, 9999),
+        (190, 351),
+        (250, 200),
+        (250, -10),
+    ],
+)
+def test_ams_set_rejects_invalid_or_inverted_nozzle_temps(temp_min, temp_max):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "set"
+    args.unit = 0
+    args.slot = 0
+    args.tray_type = "PLA"
+    args.color = None
+    args.nozzle_temp_min = temp_min
+    args.nozzle_temp_max = temp_max
+    args.json = False
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert caught.value.failed_step == "config"
+    assert sent == []
+
+
+@pytest.mark.parametrize(("temp_min", "temp_max"), [(0, 350), (0, 0), (350, 350), (220, 220)])
+def test_ams_set_accepts_boundary_and_equal_nozzle_temps(temp_min, temp_max):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "set"
+    args.unit = 0
+    args.slot = 0
+    args.tray_type = "PLA"
+    args.color = None
+    args.nozzle_temp_min = temp_min
+    args.nozzle_temp_max = temp_max
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert len(sent) == 1
+    cmd = sent[0]["print"]
+    assert cmd["nozzle_temp_min"] == temp_min
+    assert cmd["nozzle_temp_max"] == temp_max
+
+
 @pytest.mark.parametrize("unit", [16, 200])
 def test_ams_set_rejects_unknown_units(unit):
     from bambu_cli import commands as commands_mod
@@ -367,6 +421,45 @@ def test_ams_change_without_temp_omits_target_temp():
     cmd = sent[0]["print"]
     assert cmd["command"] == "ams_change_filament"
     assert cmd["tar_temp"] == cmd["curr_temp"]  # no --temp: feed at current temp
+
+
+@pytest.mark.parametrize("temp", [-1, -10, 351, 9999])
+@pytest.mark.parametrize("confirm", [True, False])
+def test_ams_change_rejects_out_of_range_temp(temp, confirm):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = MagicMock()
+    args.ams_action = "change"
+    args.unit = 0
+    args.slot = 0
+    args.temp = temp
+    args.confirm = confirm
+    args.json = False
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert caught.value.failed_step == "config"
+    assert sent == []
+
+
+@pytest.mark.parametrize("temp", [0, 350])
+def test_ams_change_accepts_boundary_temps(temp):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "IDLE", "nozzle_temper": 215})
+    args = MagicMock()
+    args.ams_action = "change"
+    args.unit = 0
+    args.slot = 0
+    args.temp = temp
+    args.confirm = True
+    args.json = False
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert len(sent) == 1
+    cmd = sent[0]["print"]
+    assert cmd["command"] == "ams_change_filament"
+    assert cmd["tar_temp"] == temp
 
 
 def test_ams_change_json_envelope(capsys):
@@ -622,3 +715,142 @@ def test_ams_retry_load_confirmation_envelope(capsys):
     assert payload["status"] == "confirmation_required"
     assert payload["resumed"] is False
     assert payload["next_command"] == ["ams", "retry-load", "--confirm", "--json"]
+
+
+# --- unified tray label & multi-unit flat slot resolution ----------------------------------------
+
+
+@pytest.mark.parametrize("slot_arg", ["B2", "b2", "5"])
+def test_ams_set_multi_unit_label_and_flat_slot(slot_arg, capsys, caplog):
+    import logging
+
+    from bambu_cli import commands as commands_mod
+    from bambu_cli.cliparse import build_parser
+
+    snapshot = {
+        "gcode_state": "IDLE",
+        "ams": {
+            "ams": [
+                {
+                    "id": "1",
+                    "humidity": "4",
+                    "temp": "25.0",
+                    "tray": [{"id": "1", "tray_type": "PETG", "tray_color": "00FF00FF", "remain": 75}],
+                }
+            ]
+        },
+    }
+    fake, sent = _printer(snapshot)
+    args = build_parser().parse_args(["ams", "set", "--slot", slot_arg, "--type", "PETG", "--json"])
+    with caplog.at_level(logging.INFO, logger="bambu"):
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+
+    assert len(sent) == 1
+    cmd = sent[0]["print"]
+    assert cmd["command"] == "ams_filament_setting"
+    assert cmd["ams_id"] == 1
+    assert cmd["tray_id"] == 1
+    assert cmd["tray_type"] == "PETG"
+
+    payload = _json(capsys)
+    assert payload["status"] == "ams_filament_set"
+    assert payload["unit"] == 1
+    assert payload["slot"] == 1
+    assert payload["applied"] is True
+    assert "B2" in caplog.text
+    assert "1·2" not in caplog.text
+
+
+@pytest.mark.parametrize("slot_arg", ["B2", "b2", "5"])
+def test_ams_change_multi_unit_label_and_flat_slot(slot_arg, capsys, caplog):
+    import logging
+
+    from bambu_cli import commands as commands_mod
+    from bambu_cli.cliparse import build_parser
+
+    snapshot = {
+        "gcode_state": "PAUSE",
+        "ams": {
+            "tray_now": "5",
+            "ams": [{"id": "1", "humidity": "4", "temp": "25.0", "tray": []}],
+        },
+    }
+    fake, sent = _printer(snapshot)
+    args = build_parser().parse_args(["ams", "change", "--slot", slot_arg, "--confirm", "--json"])
+    with caplog.at_level(logging.INFO, logger="bambu"):
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+
+    assert len(sent) == 1
+    cmd = sent[0]["print"]
+    assert cmd["command"] == "ams_change_filament"
+    assert cmd["ams_id"] == 1
+    assert cmd["target"] == 5
+    assert cmd["slot_id"] == 1
+
+    payload = _json(capsys)
+    assert payload["status"] == "ams_tray_changed"
+    assert payload["changed"] is True
+    assert payload["applied"] is True
+    assert "B2" in caplog.text
+    assert "1·2" not in caplog.text
+
+
+def test_ams_change_multi_unit_confirmation_preserves_unit_and_logs_label(capsys, caplog):
+    import logging
+
+    from bambu_cli import commands as commands_mod
+    from bambu_cli.cliparse import build_parser
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = build_parser().parse_args(["ams", "change", "--slot", "B2", "--json"])
+    with caplog.at_level(logging.WARNING, logger="bambu"), pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+
+    assert caught.value.exit_code == 5
+    assert sent == []
+    assert "B2" in caplog.text
+    assert "slot 6" not in caplog.text
+    payload = _json(capsys)
+    assert payload["status"] == "confirmation_required"
+    assert payload["next_command"] == ["ams", "change", "--unit", "1", "--slot", "1", "--confirm", "--json"]
+    # Re-parsing next_command resolves back to unit 1, local slot 1.
+    replayed = build_parser().parse_args(payload["next_command"])
+    assert replayed.unit == 1
+    assert replayed.slot == "1"
+
+
+def test_ams_set_accepts_explicit_matching_unit_and_label():
+    from bambu_cli import commands as commands_mod
+    from bambu_cli.cliparse import build_parser
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = build_parser().parse_args(["ams", "set", "--unit", "1", "--slot", "B2", "--type", "PETG"])
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert sent[0]["print"]["ams_id"] == 1
+    assert sent[0]["print"]["tray_id"] == 1
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["ams", "set", "--unit", "1", "--slot", "5", "--type", "PETG"],
+        ["ams", "set", "--unit", "0", "--slot", "B2", "--type", "PETG"],
+        ["ams", "set", "--slot", "E1", "--type", "PETG"],
+        ["ams", "set", "--slot", "HT-A", "--type", "PETG"],
+        ["ams", "set", "--slot", "128", "--type", "PETG"],
+        ["ams", "change", "--unit", "1", "--slot", "5", "--confirm"],
+        ["ams", "change", "--unit", "0", "--slot", "B2", "--confirm"],
+        ["ams", "change", "--slot", "E1", "--confirm"],
+        ["ams", "change", "--slot", "HT-A", "--confirm"],
+    ],
+)
+def test_ams_commands_reject_invalid_conflicting_and_ht_addresses(argv):
+    from bambu_cli import commands as commands_mod
+    from bambu_cli.cliparse import build_parser
+
+    fake, sent = _printer({"gcode_state": "IDLE"})
+    args = build_parser().parse_args(argv)
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 5
+    assert sent == []

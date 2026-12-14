@@ -173,8 +173,9 @@ class SettingsScreen(Screen[SliceOverrides | None]):
                 yield Button("Add / update", id="override-add")
                 yield Button("Remove selected", id="override-remove")
                 yield Button("Clear overrides", id="override-clear")
-            yield Label("Pending overrides", classes="settings-label")
-            yield OptionList(id="override-current")
+            pending = OptionList(id="override-current")
+            pending.border_title = "Pending overrides"
+            yield pending
         with Horizontal(id="settings-actions"):
             yield Button("Apply", id="settings-apply", variant="primary")
             yield Button("Cancel", id="settings-cancel")

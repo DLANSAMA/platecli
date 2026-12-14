@@ -11,6 +11,7 @@ which rules out entity-expansion bombs; every zip member is size-checked first.
 
 from __future__ import annotations
 
+import math
 import re
 import zipfile
 from array import array
@@ -68,6 +69,8 @@ def parse_transform(text: str | None) -> Affine:
         raise MeshError(f"Malformed 3MF transform {text[:80]!r}.") from exc
     if len(m) != 12:
         raise MeshError(f"Malformed 3MF transform {text[:80]!r}: expected 12 numbers.")
+    if not all(math.isfinite(v) for v in m):
+        raise MeshError(f"Non-finite 3MF transform {text[:80]!r}.")
     rot: Matrix = ((m[0], m[3], m[6]), (m[1], m[4], m[7]), (m[2], m[5], m[8]))
     return rot, (m[9], m[10], m[11])
 
@@ -226,17 +229,23 @@ class _PartParser:
         ys_append = obj.ys.append
         zs_append = obj.zs.append
         to_float = float
+        is_finite = math.isfinite
         part = self.part
         start_handler = self.start
 
         def vertex_start(tag_name: str, attrs: dict[str, str]) -> None:
             if tag_name == vertex_tag or _local(tag_name) == "vertex":
                 try:
-                    xs_append(to_float(attrs["x"]))
-                    ys_append(to_float(attrs["y"]))
-                    zs_append(to_float(attrs["z"]))
+                    x = to_float(attrs["x"])
+                    y = to_float(attrs["y"])
+                    z = to_float(attrs["z"])
                 except (KeyError, ValueError) as exc:
                     raise MeshError(f"Malformed vertex in {part}.") from exc
+                if not (is_finite(x) and is_finite(y) and is_finite(z)):
+                    raise MeshError(f"Non-finite vertex coordinate in {part}.")
+                xs_append(x)
+                ys_append(y)
+                zs_append(z)
                 return
             parser.StartElementHandler = start_handler
             start_handler(tag_name, attrs)

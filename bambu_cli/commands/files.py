@@ -21,13 +21,12 @@ from bambu_cli.download.naming import (
 )
 from bambu_cli.errors import BambuError, abort
 from bambu_cli.fsutil import _portable_basename
-from bambu_cli.gcode_limits import file_heater_problem
+from bambu_cli.gcode_limits import FileFingerprint, file_heater_problem
 from bambu_cli.logging_utils import logger
 from bambu_cli.operation import OperationControl
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
-from bambu_cli.slicer import _directory_input_message, _is_directory_input
 from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json
 
@@ -93,6 +92,8 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
             failed_step="validate",
             extra={"file": filepath},
         )
+    from bambu_cli.slicer.options import _directory_input_message, _is_directory_input
+
     if _is_directory_input(filepath):
         message = _directory_input_message(filepath)
         abort(
@@ -138,7 +139,16 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
             extra={"file": filepath, "remote_name": filename, "bytes": filesize},
         )
     verified_path = getattr(args, "heater_verified_path", None)
-    heater = None if (isinstance(verified_path, str) and verified_path == filepath) else file_heater_problem(filepath)
+    verified_fp = getattr(args, "heater_verified_fingerprint", None)
+    if (
+        isinstance(verified_path, str)
+        and _expand_path(verified_path) == filepath
+        and isinstance(verified_fp, FileFingerprint)
+        and verified_fp.matches(filepath)
+    ):
+        heater = None
+    else:
+        heater = file_heater_problem(filepath)
     if heater:
         # A pre-sliced 3MF from a download or another slicer carries G-code
         # platecli never generated; hold it to the limits slicing obeys.
