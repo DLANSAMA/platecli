@@ -93,7 +93,22 @@ The wizard asks for a source, confirms the printer, offers material and quality 
 plate job "https://www.printables.com/model/3161-3d-benchy" --confirm
 ```
 
-`--confirm` is what starts the print. **Without it, `job` / `send` still download, slice, and upload the file to the printer** — they exit `0` with `"status": "uploaded_not_printed"`, and the file sits on the printer unstarted. The commands that act on the printer directly are stricter: `print`, `stop`, `pause`, `resume`, `gcode`, `delete`, `ams change`, and `ams retry-load` refuse without `--confirm` (exit code `5`) and do nothing. (`light` and `ams set` are exempt; an LED and a slot's label metadata are not physical actions.)
+`--confirm` is what starts the print. **Without it, `job` / `send` still download, slice, and upload the file to the printer** — they exit `0` with `"status": "uploaded_not_printed"`, and the file sits on the printer unstarted. The commands that act on the printer directly or delete a profile are stricter: `print`, `stop`, `pause`, `resume`, `gcode`, `delete`, `ams change`, `ams retry-load`, and `config remove` refuse without `--confirm` (exit code `5`) and do nothing. (`light` and `ams set` are exempt; an LED and a slot's label metadata are not physical actions.)
+
+### Multiple printers
+
+Manage more than one printer in `config.json` (stored under `printers` with an optional `default_printer`) using `plate setup --printer <name>` and `plate config`:
+
+```bash
+plate setup --printer office               # add or update a named profile
+plate config list                          # list profiles and the active default_printer
+plate config use office                    # set default_printer
+plate status --printer garage              # target a specific printer for one command
+PLATE_PRINTER=garage plate status          # or target via environment variable
+plate config show --printer garage         # inspect one redacted profile (or omit --printer for all)
+plate config validate                      # validate all profiles (or pass --printer <name>)
+plate config remove garage --confirm       # remove a profile (requires --confirm)
+```
 
 ## Try it in 30 seconds
 

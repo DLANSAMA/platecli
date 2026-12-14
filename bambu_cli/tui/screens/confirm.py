@@ -38,15 +38,23 @@ from functools import partial
 from typing import Any
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Static
 from textual.worker import Worker, WorkerState
 
 from bambu_cli.errors import BambuError
-from bambu_cli.interactive.core import ams_change_problem, build_job_namespace, cleanup_workdir, decline_message
+from bambu_cli.interactive.core import (
+    active_printer_capabilities,
+    ams_change_problem,
+    build_job_namespace,
+    cleanup_workdir,
+    decline_message,
+)
 from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.tui.form_focus import FormScroll, focus_initial_control
+from bambu_cli.tui.keymap import BACK_KEY, HELP_ALT_KEY, HELP_KEY
 from bambu_cli.tui.widgets.busy import BusyStatus
 
 # Outcome kinds handed back to the prepare screen.
@@ -57,6 +65,7 @@ BACK = "back"
 
 _PRINTED_MESSAGE = "Printing. Watching it live — leaving the monitor never stops the print."
 _UPLOADED_MESSAGE = "Uploaded, not started. Start it from the printer's screen or with 'plate print'."
+_UPLOADED_ONLY_MESSAGE = "Uploaded, not started. Start it from the printer's screen."
 
 
 class ConfirmOutcome:
@@ -71,8 +80,9 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
     """Start print / Upload only / Cancel for an already-prepared file."""
 
     BINDINGS = [
-        ("escape", "back", "Back"),
-        ("f1", "app.help", "Help"),
+        (BACK_KEY, "back", "Back"),
+        (HELP_KEY, "app.help", "Help"),
+        Binding(HELP_ALT_KEY, "app.help", "Help", show=False),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: Any, state: Any, rows: Any = None) -> None:
@@ -84,26 +94,45 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         self._owns = True
         self._job_running = False
         self._job_confirm = False
+        self._capabilities = active_printer_capabilities()
 
     def on_mount(self) -> None:
         self.query_one("#confirm-body").border_title = "Confirm"
-        focus_initial_control(self, "#confirm-print")
+        focus_initial_control(self, "#confirm-print" if self._capabilities.can_start_print else "#confirm-upload")
 
     def compose(self) -> ComposeResult:
-        yield FormScroll(
+        can_start = self._capabilities.can_start_print
+        children: list[Any] = [
             Static(_confirm_title(), id="confirm-title", markup=False),
             Static(_summary_table(self._rows), id="confirm-summary"),
             Static(str(self._state.printable_path or ""), id="confirm-path", markup=False),
-            Horizontal(
-                Button("Start print", id="confirm-print", variant="primary", compact=True),
-                Button("Upload only", id="confirm-upload", compact=True),
-                Button("Cancel", id="confirm-cancel", compact=True),
-                id="confirm-buttons",
-            ),
-            BusyStatus(id="confirm-busy"),
-            Static("", id="confirm-status", markup=False),
-            id="confirm-body",
+        ]
+        if not can_start and self._capabilities.print_start_refusal:
+            children.append(Static(self._capabilities.print_start_refusal, id="confirm-notice", markup=False))
+        children.extend(
+            [
+                Horizontal(
+                    Button(
+                        "Start print",
+                        id="confirm-print",
+                        variant="primary" if can_start else "default",
+                        disabled=not can_start,
+                        compact=True,
+                    ),
+                    Button(
+                        "Upload only",
+                        id="confirm-upload",
+                        variant="default" if can_start else "primary",
+                        compact=True,
+                    ),
+                    Button("Cancel", id="confirm-cancel", compact=True),
+                    id="confirm-buttons",
+                ),
+                BusyStatus(id="confirm-busy"),
+                Static("", id="confirm-status", markup=False),
+            ]
         )
+        yield FormScroll(*children, id="confirm-body")
         yield Footer()
 
     def on_unmount(self) -> None:
@@ -116,6 +145,8 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "confirm-print":
+            if not self._capabilities.can_start_print:
+                return
             # The one and only place the TUI starts a print.
             self._start_job(confirm=True)
         elif event.button.id == "confirm-upload":
@@ -262,15 +293,14 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
             # Keep ownership: the user can retry or cancel deliberately.
             if self.is_mounted:
                 for button in self.query(Button):
-                    button.disabled = False
+                    button.disabled = button.id == "confirm-print" and not self._capabilities.can_start_print
                 self.query_one("#confirm-status", Static).update(error)
             return
         # The file is on the printer now; the temp copy has done its job.
         cleanup_workdir(self._state)
         self._owns = False
-        self.dismiss(
-            ConfirmOutcome(PRINTED if confirm else UPLOADED, _PRINTED_MESSAGE if confirm else _UPLOADED_MESSAGE)
-        )
+        uploaded_msg = _UPLOADED_MESSAGE if self._capabilities.can_start_print else _UPLOADED_ONLY_MESSAGE
+        self.dismiss(ConfirmOutcome(PRINTED if confirm else UPLOADED, _PRINTED_MESSAGE if confirm else uploaded_msg))
 
     def _set_app_job_in_flight(self, value: bool) -> None:
         setter = getattr(self.app, "set_job_in_flight", None)

@@ -78,6 +78,7 @@ class ConfigCmd(Contract):
     printers: list[PrinterProfileSummary] | None = None
     removed: str | None = None
     remaining_printers: list[str] | None = None
+    next_command: list[str] | None = None
 
 
 @dataclass(frozen=True)
