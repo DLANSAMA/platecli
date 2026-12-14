@@ -649,13 +649,16 @@ So if you're editing the "right" platform path on macOS or Windows and nothing
 changes, check for a stray `~/.config/bambu/config.json`. `plate config show`
 always prints the path actually in use.
 
-There is no `plate config set`; `plate config` only supports `show` and
-`validate`. Change settings by re-running `plate setup` (it accepts every value
-as a flag for non-interactive use) or by editing `config.json` directly. With a
-config already present, `plate setup` updates only the values you pass and keeps
-the rest; the access code, certificate pin, address and model are kept only
-when `--serial` is unchanged, so a second printer never inherits the first
-one's pin or code.
+There is no `plate config set`; `plate config` supports `show`, `validate`,
+`list`, `use`, and `remove` (`remove` requires `--confirm`). Change settings by
+re-running `plate setup` (it accepts every value as a flag for non-interactive
+use, and `--printer <name>` adds or updates a named profile under `printers` in
+`config.json`) or by editing `config.json` directly. Use `plate config use
+<name>` to set `default_printer`, or target a profile per command with
+`--printer <name>` or `PLATE_PRINTER=<name>`. With a config already present,
+`plate setup` updates only the values you pass and keeps the rest; the access
+code, certificate pin, address and model are kept only when `--serial` is
+unchanged, so a second printer never inherits the first one's pin or code.
 
 ## Missing dependency: paho-mqtt
 
