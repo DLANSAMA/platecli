@@ -18,6 +18,7 @@ except ImportError:  # pragma: no cover -- lzma ships with CPython builds we sup
 from urllib.parse import unquote, urlparse
 
 from bambu_cli.argutils import namespace_get as _namespace_get
+from bambu_cli.catalog import CatalogEntry, FileCatalog
 from bambu_cli.constants import (
     ARCHIVE_DOWNLOAD_EXTENSIONS,
     DEFAULT_MAX_DOWNLOAD_MB,
@@ -56,9 +57,9 @@ def _is_archive_download(url, filename=None, content_type=None):
     ) or _is_zip_content_type(content_type)
 
 
-def _select_zip_model_member(archive):
-    """Pick the best supported model/print file from a ZIP without trusting paths."""
-    candidates = []
+def _zip_model_candidates(archive) -> list[tuple[int, zipfile.ZipInfo, str, str]]:
+    """Collect safe, non-empty, non-symlink model/print members from *archive*."""
+    candidates: list[tuple[int, zipfile.ZipInfo, str, str]] = []
     for index, info in enumerate(archive.infolist()):
         if info.is_dir() or info.file_size <= 0:
             continue
@@ -68,23 +69,80 @@ def _select_zip_model_member(archive):
         filename = _sanitize_download_filename(_portable_basename(info.filename))
         ext = _file_extension(filename)
         if ext in DOWNLOADABLE_EXTENSIONS:
-            candidates.append((DOWNLOAD_LINK_EXTENSION_PRIORITY.get(ext, 99), index, info, filename))
+            candidates.append((index, info, filename, ext))
+    return candidates
+
+
+def _catalog_from_zip_candidates(
+    candidates: list[tuple[int, zipfile.ZipInfo, str, str]],
+    source: str,
+) -> tuple[FileCatalog, dict[int, zipfile.ZipInfo]]:
+    if not candidates:
+        return FileCatalog(source=source, source_kind="zip", entries=()), {}
+    default_cand = min(candidates, key=lambda c: (DOWNLOAD_LINK_EXTENSION_PRIORITY.get(c[3], 99), c[0]))
+    entries: list[CatalogEntry] = []
+    info_by_index: dict[int, zipfile.ZipInfo] = {}
+    for catalog_idx, cand in enumerate(candidates, start=1):
+        _raw_idx, info, filename, ext = cand
+        entries.append(
+            CatalogEntry(
+                index=catalog_idx,
+                name=filename,
+                format=ext.lstrip("."),
+                size_bytes=info.file_size,
+                is_default=(cand is default_cand),
+                archive_path=info.filename,
+            )
+        )
+        info_by_index[catalog_idx] = info
+    return FileCatalog(source=source, source_kind="zip", entries=tuple(entries)), info_by_index
+
+
+def list_zip_files(zip_source, *, source: str | None = None) -> FileCatalog:
+    """List all supported, safe model/print members in a ZIP path or open ``ZipFile``."""
+    if isinstance(zip_source, zipfile.ZipFile):
+        label = source or getattr(zip_source, "filename", None) or "archive.zip"
+        catalog, _ = _catalog_from_zip_candidates(_zip_model_candidates(zip_source), str(label))
+        return catalog
+    label = source or str(zip_source)
+    try:
+        with zipfile.ZipFile(zip_source) as archive:
+            catalog, _ = _catalog_from_zip_candidates(_zip_model_candidates(archive), label)
+            return catalog
+    except zipfile.BadZipFile as exc:
+        raise ValueError("ZIP archive is invalid or corrupt.") from exc
+
+
+def _select_zip_model_member(archive, *, file_selector=None):
+    """Pick a supported model/print file from a ZIP without trusting paths.
+
+    When *file_selector* is omitted, picks the best member by extension
+    priority (then archive order). When *file_selector* is given, matches by
+    sanitized filename, archive path, or 1-based index and raises ``ValueError``
+    listing available files if nothing matches.
+    """
+    candidates = _zip_model_candidates(archive)
     if not candidates:
         return None, None
-    _, _, info, filename = min(candidates)
-    return info, filename
+    source = str(getattr(archive, "filename", None) or "archive.zip")
+    catalog, info_by_index = _catalog_from_zip_candidates(candidates, source)
+    chosen = catalog.select(file_selector)
+    return info_by_index[chosen.index], chosen.name
 
 
-def _extract_zip_model(zip_path, outdir, args, *, noncolliding_path=None):
+def _extract_zip_model(zip_path, outdir, args, *, noncolliding_path=None, file_selector=None):
     """Extract exactly one supported model/print file from a downloaded ZIP.
 
     ``noncolliding_path`` is injectable for tests (defaults to the real helper).
+    ``file_selector`` selects a specific member by sanitized filename, archive
+    path, or 1-based index (falling back to ``args.file`` if omitted).
     """
     _noncolliding = noncolliding_path if noncolliding_path is not None else _noncolliding_path
+    selector = file_selector if file_selector is not None else _namespace_get(args, "file")
 
     try:
         with zipfile.ZipFile(zip_path) as archive:
-            info, member_filename = _select_zip_model_member(archive)
+            info, member_filename = _select_zip_model_member(archive, file_selector=selector)
             if info is None:
                 raise ValueError("ZIP archive did not contain a supported model or printer-ready file.")
             max_bytes = int(_namespace_get(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)) * 1024 * 1024

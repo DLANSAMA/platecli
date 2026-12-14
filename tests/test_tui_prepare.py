@@ -544,6 +544,77 @@ async def test_manual_material_choice_survives_late_ams_detection(tmp_path):
     finally:
         gate.set()
 
+
+async def test_slicer_preflight_runs_off_event_loop_and_updates_notice(tmp_path, monkeypatch):
+    """PrepareScreen mounts and focuses #source-input while slicer preflight runs."""
+    import threading
+
+    _install_ready_settings(tmp_path)
+    started = threading.Event()
+    gate = threading.Event()
+
+    def slow_preflight(_settings):
+        started.set()
+        gate.wait(10)
+        return "OrcaSlicer not found"
+
+    monkeypatch.setattr("bambu_cli.tui.screens.prepare.slicer_preflight_problem", slow_preflight)
+    app = PlateApp(_args(), _deps())
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare_nowait(pilot)
+            await _wait_for(started.is_set, pilot)
+            # Screen is already mounted and focused while preflight is blocked.
+            assert app.focused is screen.query_one("#source-input", Input)
+            notice = screen.query_one("#slicer-notice", Static)
+            assert not notice.has_class("shown")
+
+            gate.set()
+            await pilot.app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert notice.has_class("shown")
+            assert "OrcaSlicer" in _text(notice)
+    finally:
+        gate.set()
+
+
+async def test_escaping_during_slicer_preflight_ignores_late_result(tmp_path, monkeypatch):
+    """Leaving PrepareScreen while slicer preflight is in flight discards the late result."""
+    import threading
+
+    _install_ready_settings(tmp_path)
+    started = threading.Event()
+    gate = threading.Event()
+
+    def slow_preflight(_settings):
+        started.set()
+        gate.wait(10)
+        return "OrcaSlicer not found"
+
+    monkeypatch.setattr("bambu_cli.tui.screens.prepare.slicer_preflight_problem", slow_preflight)
+    app = PlateApp(_args(), _deps())
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare_nowait(pilot)
+            notice = screen.query_one("#slicer-notice", Static)
+            await _wait_for(started.is_set, pilot)
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert not isinstance(app.screen, PrepareScreen)
+
+            gate.set()
+            await pilot.app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app.is_running is True
+            assert not notice.has_class("shown")
+    finally:
+        gate.set()
+
 def test_message_less_prepare_failure_is_not_diagnosed_as_unreachable(tmp_path):
     """A blank OSError from the slicer is a prepare failure, not a dead printer."""
     from bambu_cli.tui.services import PipelineService
@@ -1429,7 +1500,6 @@ async def test_readonly_screens_keep_vertical_scroll_focusable(tmp_path):
     from bambu_cli.tui.screens.dashboard import DashboardScreen
     from bambu_cli.tui.screens.help import HelpScreen
     from bambu_cli.tui.screens.monitor import MonitorScreen
-    from bambu_cli.tui.screens.orient import OrientScreen
 
     _install_ready_settings(tmp_path, printer_ip="0.0.0.0")
     app = PlateApp(_args(), _deps())
@@ -1459,10 +1529,62 @@ async def test_readonly_screens_keep_vertical_scroll_focusable(tmp_path):
         await pilot.press("escape")
         await _settle(pilot)
 
-        stl = _make_stl(tmp_path)
-        app.push_screen(OrientScreen(_deps(), stl, None))
+
+@pytest.mark.parametrize("model", ["H2C", "X2D"])
+async def test_dual_nozzle_prepare_opens_in_upload_only_mode(tmp_path, model):
+    from textual.widgets import Checkbox, RadioSet
+
+    # Even with valid OrcaSlicer installed, dual-nozzle opens in upload-only mode.
+    _install_ready_settings(tmp_path, printer_model=model)
+    stl = _make_stl(tmp_path)
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    slicer = Recorder()
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=slicer)))
+    async with app.run_test() as pilot:
         await _settle(pilot)
-        assert isinstance(app.screen, OrientScreen)
-        assert app.screen.query_one("#orient-side", VerticalScroll).can_focus is True
+        screen = await _open_prepare(pilot)
+
+        notice = screen.query_one("#slicer-notice", Static)
+        assert notice.has_class("shown")
+        assert "Upload-only mode" in _text(notice)
+        assert model in _text(notice)
+
+        # Slice-only controls are locked upfront.
+        assert screen.query_one("#material-set", RadioSet).disabled is True
+        assert screen.query_one("#quality-set", RadioSet).disabled is True
+        assert screen.query_one("#supports-check", Checkbox).disabled is True
+        assert screen.query_one("#orient-button", Button).disabled is True
+        assert screen.query_one("#settings-button", Button).disabled is True
+        assert screen.settings_lock_reason() is not None
+        assert "dual-nozzle" in screen.settings_lock_reason().lower()
+
+        # Print button is labeled "Upload…".
+        print_btn = screen.query_one("#print-button", Button)
+        assert str(print_btn.label) == "Upload…"
+        assert print_btn.disabled is True
+
+        # Pressing orient stays on PrepareScreen with a clear caveat.
+        screen.action_orient()
+        await pilot.pause()
+        assert app.screen is screen
+        assert "dual-nozzle" in _text(screen.query_one("#orient-summary", Static)).lower()
+
+        # Local .stl is rejected inline before starting a worker.
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is None
+        assert print_btn.disabled is True
+        assert model in _text(screen.query_one("#prepare-status", Static))
+        assert slicer.calls == []
+
+        # Pre-sliced .gcode.3mf succeeds, enables "Upload…", and keeps slice controls locked.
+        await _submit_source(pilot, screen, presliced)
+        assert screen.result is not None and screen.result.ok is True
+        assert print_btn.disabled is False
+        assert 'Press "Upload…" to confirm.' in _text(screen.query_one("#prepare-status", Static))
+        assert screen.query_one("#material-set", RadioSet).disabled is True
+        assert screen.query_one("#quality-set", RadioSet).disabled is True
+        assert screen.query_one("#supports-check", Checkbox).disabled is True
+        assert screen.query_one("#orient-button", Button).disabled is True
+        assert screen.query_one("#settings-button", Button).disabled is True
 
 

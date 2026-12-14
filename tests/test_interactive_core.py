@@ -801,3 +801,66 @@ def test_ams_change_problem_verifies_specific_non_active_slot():
     problem = core.ams_change_problem(lambda _args: swapped, argparse.Namespace(), state)
     assert problem is not None and "it had PETG in AMS A2, now PLA in AMS A2" in problem
 
+
+def test_slicer_preflight_problem_checks_dual_nozzle_capability_before_orca_paths():
+    settings = Settings(printer_model="H2D", orca_slicer="/no/such/orca", profiles_dir="/no/such/profiles")
+    caps = core.active_printer_capabilities(settings)
+    assert caps.can_slice is False
+    assert caps.can_start_print is False
+    assert caps.can_upload is True
+    assert core.slicer_preflight_problem(settings) == caps.slice_refusal
+
+
+def test_source_requires_slicing_classifies_local_and_url_sources(tmp_path):
+    stl = tmp_path / "cube.stl"
+    stl.write_text("solid cube\nendsolid cube\n", encoding="utf-8")
+    gcode = tmp_path / "ready.gcode"
+    gcode.write_text("G28\n", encoding="utf-8")
+    archive = tmp_path / "bundle.zip"
+    archive.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+    assert core.source_requires_slicing(str(stl)) is True
+    assert core.source_requires_slicing(str(gcode)) is False
+    assert core.source_requires_slicing(str(archive)) is False
+    assert core.source_requires_slicing("https://example.com/benchy.stl") is True
+    assert core.source_requires_slicing("https://example.com/benchy.gcode.3mf") is False
+    assert core.source_requires_slicing("https://www.printables.com/model/3161-3d-benchy") is False
+
+
+def test_ams_readers_and_detectors_forward_retries_zero(tmp_path, monkeypatch):
+    _install_ready_settings(tmp_path)
+    recorded_retries: list[int] = []
+
+    class RecordingPrinter:
+        def status(self, timeout=None, retries=2, *, require_complete=True):
+            recorded_retries.append(retries)
+            return {
+                "gcode_state": "IDLE",
+                "mc_percent": 0,
+                "ams": {
+                    "tray_now": "0",
+                    "ams": [
+                        {
+                            "id": "0",
+                            "tray": [{"id": "0", "tray_type": "PLA", "tray_color": "FFFFFFFF", "remain": 80}],
+                        }
+                    ],
+                },
+            }
+
+    monkeypatch.setattr("bambu_cli.context.RuntimeContext.printer", lambda self: RecordingPrinter())
+
+    assert core.read_loaded_ams_material(_args()) == "PLA"
+    assert core.read_loaded_ams_material(_args(), retries=0) == "PLA"
+    assert len(core.read_loaded_ams_trays(_args(), retries=0)) == 1
+    inv = core.detect_ams_inventory(core.read_loaded_ams_material, _args(), retries=0)
+    assert inv.detected_material == "PLA"
+    state = core.WizardState(
+        material="PLA",
+        detected_ams_material="PLA",
+        detected_ams_slot=0,
+        selected_ams_slot=0,
+        selected_ams_material="PLA",
+    )
+    assert core.ams_change_problem(core.read_loaded_ams_material, _args(), state, retries=0) is None
+    assert recorded_retries == [2, 0, 0, 0, 0]

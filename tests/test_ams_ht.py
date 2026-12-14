@@ -106,5 +106,8 @@ def test_mapping_ht_refused_by_name():
     mapping, err = _opts("128")
     assert mapping is None and "AMS HT trays (128-135)" in err
     assert "AMS HT" in _opts("0,135")[1]
+    assert "AMS HT" in _opts("HT-A")[1]
+    assert "AMS HT" in _opts("A1,ht-h")[1]
     assert "between 0 and 15" in _opts("16")[1]
     assert _opts("0,1") == ([0, 1], None)
+    assert _opts("A1,B2") == ([0, 5], None)

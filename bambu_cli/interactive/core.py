@@ -15,7 +15,9 @@ computes the preview rows. Terminal conditions raise ``BambuError`` via
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
+import re
 import shutil
 import tempfile
 import zipfile
@@ -32,12 +34,16 @@ from bambu_cli.constants import (
     SLICEABLE_EXTENSIONS,
 )
 from bambu_cli.errors import BambuError, abort
+from bambu_cli.gcode_limits import FileFingerprint, HeaterSummary, inspect_archive_heaters
 from bambu_cli.interactive.presets import parse_args_or_abort, preset_to_job_args
 from bambu_cli.operation import OperationCancelled, OperationControl, call_with_control
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.slicer.estimate import format_estimate, read_3mf_estimate
 from bambu_cli.textsafe import display_safe
+from bambu_cli.ziputil import ZIP_READ_ERRORS
+
+_PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
 
 MATERIAL_CHOICES = ["PLA", "PETG", "ABS", "TPU"]
 MATERIAL_GUIDANCE = {
@@ -150,6 +156,7 @@ class WizardState:
     quality: str = "standard"
     supports: bool = False
     workdir: str | None = None
+    model_path: str | None = None
     printable_path: str | None = None
     kept_path: str | None = None
     sliced: bool = False
@@ -178,6 +185,13 @@ class WizardState:
     # The ``orientation`` object the slice reported (contracts.Orientation
     # fields), or None when nothing was sliced or the slicer did not say.
     orientation_summary: dict | None = None
+    # File chosen from a multi-file Printables page or ZIP archive (None = default).
+    selected_file: str | None = None
+    # Single-pass 3MF inspection captured from slicing (or preview_rows for a
+    # pre-sliced 3MF) and forwarded to cmd_job / cmd_upload via build_job_namespace.
+    plates: tuple[int, ...] | None = None
+    heater_summary: HeaterSummary | None = None
+    file_fingerprint: FileFingerprint | None = None
 
 
 def normalize_source_text(raw: str) -> str:
@@ -264,6 +278,12 @@ def _default_ams_material() -> Callable[..., Any]:
     return read_loaded_ams_material
 
 
+def _default_list_files() -> Callable[..., Any]:
+    from bambu_cli.download import inspect_source_catalog
+
+    return inspect_source_catalog
+
+
 @dataclass
 class GoSteps:
     """Injectable pipeline collaborators for the wizard (mirrors ``JobSteps``)."""
@@ -273,6 +293,7 @@ class GoSteps:
     slice: Callable[..., Any] | None = None
     job: Callable[..., Any] | None = None
     ams_material: Callable[..., Any] | None = None
+    list_files: Callable[..., Any] | None = None
 
     def _resolve(
         self, value: Callable[..., Any] | None, factory: Callable[[], Callable[..., Any]]
@@ -293,6 +314,9 @@ class GoSteps:
 
     def get_ams_material(self) -> Callable[..., Any]:
         return self._resolve(self.ams_material, _default_ams_material)
+
+    def get_list_files(self) -> Callable[..., Any]:
+        return self._resolve(self.list_files, _default_list_files)
 
 
 # ---------------------------------------------------------------------------
@@ -414,7 +438,23 @@ def parse_loaded_ams_trays(data: Any) -> list[AmsTrayOption]:
     return [trays_by_slot[slot] for slot in sorted(trays_by_slot)]
 
 
-def read_loaded_ams_trays(args: argparse.Namespace) -> list[AmsTrayOption]:
+def _accepts_kwarg(func: Any, name: str) -> bool:
+    try:
+        sig = inspect.signature(func)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    return name in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _call_printer_status(printer: Any, *, retries: int) -> Any:
+    status_fn = printer.status
+    if _accepts_kwarg(status_fn, "retries"):
+        return status_fn(retries=retries)
+    return status_fn()
+
+
+def read_loaded_ams_trays(args: argparse.Namespace, *, retries: int = 2) -> list[AmsTrayOption]:
     """Best-effort read of all loaded classic AMS trays from the printer.
 
     Never raises: returns ``[]`` on MQTT/timeout error, no AMS, or empty units.
@@ -423,7 +463,7 @@ def read_loaded_ams_trays(args: argparse.Namespace) -> list[AmsTrayOption]:
         from bambu_cli.context import RuntimeContext
 
         ctx = RuntimeContext.for_request(args)
-        data = ctx.printer().status()
+        data = _call_printer_status(ctx.printer(), retries=retries)
         if not data:
             return []
         return parse_loaded_ams_trays(data)
@@ -431,7 +471,12 @@ def read_loaded_ams_trays(args: argparse.Namespace) -> list[AmsTrayOption]:
         return []
 
 
-def read_loaded_ams_material(args: argparse.Namespace, on_active_slot=None) -> str | None:
+def read_loaded_ams_material(
+    args: argparse.Namespace,
+    on_active_slot=None,
+    *,
+    retries: int = 2,
+) -> str | None:
     """Best-effort read of the currently-loaded AMS filament type.
 
     Returns a ``MATERIAL_PRESETS`` key (e.g. ``"PLA"``) matching the active AMS
@@ -446,7 +491,7 @@ def read_loaded_ams_material(args: argparse.Namespace, on_active_slot=None) -> s
         from bambu_cli.context import RuntimeContext
 
         ctx = RuntimeContext.for_request(args)
-        data = ctx.printer().status()
+        data = _call_printer_status(ctx.printer(), retries=retries)
         if not data:
             return None
         # Hand the snapshot's Developer Mode state and full classic tray
@@ -547,12 +592,18 @@ class _DetectionProbe:
         self.trays = list(trays)
 
 
-def _run_detector(detector: Callable[..., Any], args: argparse.Namespace) -> tuple[str | None, _DetectionProbe]:
+def _run_detector(
+    detector: Callable[..., Any],
+    args: argparse.Namespace,
+    *,
+    retries: int | None = None,
+) -> tuple[str | None, _DetectionProbe]:
     probe = _DetectionProbe()
+    kwargs: dict[str, Any] = {"retries": retries} if retries is not None and _accepts_kwarg(detector, "retries") else {}
     try:
-        detected = detector(args, probe)
+        detected = detector(args, probe, **kwargs)
     except TypeError:
-        detected = detector(args)
+        detected = detector(args, **kwargs)
     if isinstance(detected, (list, tuple)) and all(isinstance(item, AmsTrayOption) for item in detected):
         probe.see_trays(list(detected))
         active = next((t for t in detected if t.active), None)
@@ -576,7 +627,12 @@ def detect_ams_material(detector: Callable[..., Any], args: argparse.Namespace) 
     return material, (probe.slot if material is not None else None)
 
 
-def detect_ams_inventory(detector: Callable[..., Any], args: argparse.Namespace) -> AmsInventory:
+def detect_ams_inventory(
+    detector: Callable[..., Any],
+    args: argparse.Namespace,
+    *,
+    retries: int | None = None,
+) -> AmsInventory:
     """Run an AMS detector and return all loaded classic trays plus active-slot info.
 
     When ``detector`` is the real reader (or an inventory-aware test seam),
@@ -584,7 +640,7 @@ def detect_ams_inventory(detector: Callable[..., Any], args: argparse.Namespace)
     Legacy 1-arg / 2-arg callables fall back to ``trays=()`` with
     ``detected_material`` and ``detected_slot`` populated as before.
     """
-    material, probe = _run_detector(detector, args)
+    material, probe = _run_detector(detector, args, retries=retries)
     detected_slot = probe.slot if material is not None else None
     if probe.trays is not None:
         return AmsInventory(
@@ -602,19 +658,64 @@ def detect_ams_inventory(detector: Callable[..., Any], args: argparse.Namespace)
 
 
 # ---------------------------------------------------------------------------
-# Preflight
+# Preflight & printer capabilities
 # ---------------------------------------------------------------------------
+
+
+def active_printer_capabilities(settings: Any = None) -> Any:
+    """Return ``PrinterCapabilities`` for the active printer (or ``settings``).
+
+    Shared by ``plate go`` and ``plate tui`` so both interactive front-ends read
+    slicing and print-start support from the same Rank 10 capability model.
+    """
+    from bambu_cli.printer_models import capabilities_for_model
+
+    if settings is None:
+        from bambu_cli.context import current_settings
+
+        settings = current_settings()
+    return capabilities_for_model(getattr(settings, "printer_model", None))
+
+
+def source_requires_slicing(source: str | None) -> bool:
+    """Return True when ``source`` is a local sliceable file or known-sliceable URL.
+
+    Archives (``.zip``), ``.3mf`` URLs, and extensionless URLs (such as
+    Printables pages) cannot be judged until fetched, so this returns False for
+    them and lets the prepare pipeline decide after download/extraction.
+    """
+    from urllib.parse import urlparse
+
+    from bambu_cli.download import _is_http_url
+    from bambu_cli.download.naming import _file_extension
+    from bambu_cli.job.predict import _ext_would_slice, _path_would_slice
+
+    if not source:
+        return False
+    if _is_http_url(source):
+        url_ext = _file_extension(urlparse(source).path)
+        return _ext_would_slice(url_ext) and url_ext != ".3mf"
+    local_path = _expand_path(source)
+    ext = _file_extension(local_path)
+    if ext in ARCHIVE_DOWNLOAD_EXTENSIONS:
+        return False
+    return _path_would_slice(local_path, ext)
 
 
 def slicer_preflight_problem(settings: Any) -> str | None:
     """Return a message describing an unusable slicer/profiles setup, or None.
 
-    Shared by the wizard's step 0 and the TUI's pre-form preflight: the checks
-    that do not need a prompt (OrcaSlicer executable, profiles directory).
+    Shared by the wizard's step 0 and the TUI's pre-form preflight: checks
+    printer slicing capability first, then OrcaSlicer executable and profiles
+    directory.
     """
     from bambu_cli.errors import BambuError
     from bambu_cli.slicer.packed_profiles import resolve_profiles_dir
     from bambu_cli.slicer.profiles import _profiles_dir_diagnostic, _slicer_executable_problem
+
+    capabilities = active_printer_capabilities(settings)
+    if capabilities.slice_refusal:
+        return capabilities.slice_refusal
 
     orca_slicer = getattr(settings, "orca_slicer", None)
     problem = _slicer_executable_problem(orca_slicer)
@@ -685,6 +786,7 @@ def run_prepare_pipeline(
     workdir: str,
     *,
     model_path: str | None = None,
+    converted_step_stl: str | None = None,
     control: OperationControl | None = None,
 ) -> str:
     """Download (if needed), extract a zip member (if needed), then slice.
@@ -703,7 +805,49 @@ def run_prepare_pipeline(
         model_path = fetch_model(steps, state, workdir, control=control)
     if control is not None:
         control.check_cancelled()
-    return slice_fetched_model(steps, state, workdir, model_path, control=control)
+    return slice_fetched_model(
+        steps,
+        state,
+        workdir,
+        model_path,
+        converted_step_stl=converted_step_stl,
+        control=control,
+    )
+
+
+def needs_catalog_inspection(source: str) -> bool:
+    """True when *source* may contain multiple selectable files (Printables page or ZIP)."""
+    from bambu_cli.download import _is_archive_download, _is_http_url
+    from bambu_cli.download.naming import _file_extension
+    from bambu_cli.printables import is_printables_url
+
+    if not source:
+        return False
+    if is_printables_url(source):
+        return True
+    if _is_http_url(source):
+        return _is_archive_download(source)
+    return _file_extension(_expand_path(source)) in ARCHIVE_DOWNLOAD_EXTENSIONS
+
+
+def inspect_source_files(steps: Any, source: str) -> Any:
+    """Return a :class:`FileCatalog` if *source* has more than one supported file, else ``None``.
+
+    Plain synchronous helper shared by ``plate go`` and ``plate tui`` — no
+    prompts, no Textual widgets. Single-file sources return ``None`` so both
+    front-ends skip the picker. Inspection failures (e.g. a corrupt/empty local
+    ZIP or unreachable host) also return ``None`` so ``fetch_model`` surfaces
+    the normal prepare-step error.
+    """
+    if not needs_catalog_inspection(source):
+        return None
+    try:
+        catalog = steps.get_list_files()(source)
+    except (BambuError, ValueError, OSError):
+        return None
+    if catalog is None or len(catalog.entries) <= 1:
+        return None
+    return catalog
 
 
 def fetch_model(
@@ -726,16 +870,19 @@ def fetch_model(
     if _is_http_url(source):
         if control is not None:
             control.report("Downloading", None, source)
+        download_ns = argparse.Namespace(
+            url=source,
+            output=workdir,
+            name=None,
+            max_download_mb=DEFAULT_MAX_DOWNLOAD_MB,
+            json=False,
+            progress=(control is None),
+        )
+        if state.selected_file is not None:
+            download_ns.file = state.selected_file
         model_path = call_with_control(
             steps.get_download(),
-            argparse.Namespace(
-                url=source,
-                output=workdir,
-                name=None,
-                max_download_mb=DEFAULT_MAX_DOWNLOAD_MB,
-                json=False,
-                progress=(control is None),
-            ),
+            download_ns,
             control=control,
         )
     else:
@@ -766,7 +913,12 @@ def fetch_model(
             extracted_path, _filename, _entry, _size = _extract_zip_model(
                 model_path,
                 workdir,
-                argparse.Namespace(name=None, max_download_mb=DEFAULT_MAX_DOWNLOAD_MB),
+                argparse.Namespace(
+                    name=None,
+                    max_download_mb=DEFAULT_MAX_DOWNLOAD_MB,
+                    file=state.selected_file,
+                ),
+                file_selector=state.selected_file,
             )
         except zipfile.BadZipFile:
             abort("ZIP archive is invalid or corrupt.", exit_code=EXIT_FILE_ERROR, failed_step="extract")
@@ -790,6 +942,7 @@ def slice_fetched_model(
     workdir: str,
     model_path: str,
     *,
+    converted_step_stl: str | None = None,
     control: OperationControl | None = None,
 ) -> str:
     """Slice a fetched model with the state's presets, overrides and pose (or pass a printable through)."""
@@ -804,6 +957,9 @@ def slice_fetched_model(
     ext = _file_extension(model_path)
     preset_ns = preset_to_job_args(state.material, state.quality, state.supports, state.source)
     state.orientation_summary = None
+    state.plates = None
+    state.heater_summary = None
+    state.file_fingerprint = None
     orientation = state.orientation
 
     # An STL/STEP/OBJ, or a 3MF that holds a model but no sliced plate.
@@ -820,6 +976,8 @@ def slice_fetched_model(
         try:
             slice_ns = _slice_args_for_job(model_path, preset_ns, workdir)
             slice_ns.orient_preview = state.orient_preview
+            if converted_step_stl is not None:
+                slice_ns._converted_step_stl = converted_step_stl
             if orientation is not None:
                 slice_ns.orient = orientation.mode if orientation.face is None else None
                 slice_ns.face = orientation.face
@@ -835,6 +993,9 @@ def slice_fetched_model(
         if isinstance(slice_result, SliceResult):
             state.printable_path = str(slice_result)
             state.orientation_summary = slice_result.orientation
+            state.plates = slice_result.plates
+            state.heater_summary = slice_result.heater_summary
+            state.file_fingerprint = slice_result.file_fingerprint
         else:
             state.printable_path = slice_result
         state.sliced = True
@@ -936,12 +1097,15 @@ def preview_rows(state: WizardState, model_path: str) -> list[tuple[str, str]]:
     else:
         material_line = PRESLICED_MATERIAL_LINE
 
+    temp_path = state.printable_path or model_path
+    heater_summary = _resolve_preview_heater_summary(state, temp_path)
+
     rows = [
         ("Model", name),
         ("Printer", printer_line),
         ("Material", material_line),
         ("Feed", _feed_line(state)),
-        ("Temperatures", _temperatures_line(state.printable_path or model_path)),
+        ("Temperatures", _temperatures_line(temp_path, summary=heater_summary)),
         ("Estimate", estimate_line),
     ]
     orientation = orientation_line(state.orientation_summary) if state.sliced else None
@@ -996,7 +1160,13 @@ def _expected_ams_material(state: WizardState) -> str:
     return state.selected_ams_material or state.detected_ams_material or state.material
 
 
-def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, state: WizardState) -> str | None:
+def ams_change_problem(
+    detector: Callable[..., Any],
+    args: argparse.Namespace,
+    state: WizardState,
+    *,
+    retries: int | None = None,
+) -> str | None:
     """Re-read the AMS right before a print that feeds from it; why not to start, or None.
 
     When full AMS inventory is available, verifies that the specific chosen slot
@@ -1015,7 +1185,7 @@ def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, s
     slot = ams_feed_slot(state)
     if slot is None:
         try:
-            _material, probe = _run_detector(detector, args)
+            _material, probe = _run_detector(detector, args, retries=retries)
         except Exception:  # noqa: BLE001 -- fail open: the print start still catches Developer Mode
             return None
         if probe.developer_mode is False:
@@ -1023,7 +1193,7 @@ def ams_change_problem(detector: Callable[..., Any], args: argparse.Namespace, s
 
             abort_developer_mode_off(before_send=True)
         return None
-    material, probe = _run_detector(detector, args)
+    material, probe = _run_detector(detector, args, retries=retries)
     if probe.developer_mode is False:
         # The re-read already holds the printer's status: if it says Developer
         # Mode is off the print would be refused after the upload, so stop now.
@@ -1070,10 +1240,42 @@ def feed_line(state: WizardState) -> str:
 _feed_line = feed_line
 
 
-def _temperatures_line(path: str) -> str:
+def _resolve_preview_heater_summary(state: WizardState, path: str) -> HeaterSummary | None:
+    """Return a live-verified ``HeaterSummary`` for *path*, scanning a pre-sliced 3MF once."""
+    if state.heater_summary is not None and state.file_fingerprint is not None and state.file_fingerprint.matches(path):
+        return state.heater_summary
+    if not str(path).lower().endswith(".3mf"):
+        return None
+    fp_before = FileFingerprint.from_path(path)
+    try:
+        with zipfile.ZipFile(path) as zf:
+            plate_set: set[int] = set()
+            for name in zf.namelist():
+                match = _PLATE_GCODE_RE.match(name.replace("\\", "/"))
+                if match:
+                    plate_set.add(int(match.group(1)))
+            plates = tuple(sorted(plate_set))
+            summary = inspect_archive_heaters(zf)
+    except ZIP_READ_ERRORS:
+        state.plates = None
+        state.heater_summary = None
+        state.file_fingerprint = None
+        return HeaterSummary(problem=None, peaks_readable=False)
+    if plates and fp_before is not None and fp_before.matches(path):
+        state.plates = plates
+        state.heater_summary = summary
+        state.file_fingerprint = fp_before
+    else:
+        state.plates = None
+        state.heater_summary = None
+        state.file_fingerprint = None
+    return summary
+
+
+def _temperatures_line(path: str, *, summary: HeaterSummary | None = None) -> str:
     from bambu_cli.gcode_limits import peak_heater_targets
 
-    peaks = peak_heater_targets(path)
+    peaks = summary.peaks_dict() if summary is not None else peak_heater_targets(path)
     if peaks is None:
         return "could not read the G-code"
     parts = [f"{label} up to {peaks[label]:g} °C" for label in ("nozzle", "bed") if label in peaks]
@@ -1116,6 +1318,16 @@ def build_job_namespace(state: WizardState, args: argparse.Namespace, *, confirm
         job_ns.sim = True
     if bool(getattr(args, "verbose", False)):
         job_ns.verbose = True
+    if (
+        state.plates
+        and state.heater_summary is not None
+        and state.file_fingerprint is not None
+        and state.file_fingerprint.matches(state.printable_path)
+    ):
+        job_ns.heater_verified_path = state.printable_path
+        job_ns.heater_verified_fingerprint = state.file_fingerprint
+        job_ns.heater_verified_plates = state.plates
+        job_ns.heater_verified_summary = state.heater_summary
     return job_ns
 
 

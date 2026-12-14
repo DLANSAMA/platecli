@@ -41,9 +41,16 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Static
+from textual.worker import Worker, WorkerState
 
 from bambu_cli.errors import BambuError
-from bambu_cli.interactive.core import ams_change_problem, build_job_namespace, cleanup_workdir, decline_message
+from bambu_cli.interactive.core import (
+    active_printer_capabilities,
+    ams_change_problem,
+    build_job_namespace,
+    cleanup_workdir,
+    decline_message,
+)
 from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.tui.form_focus import FormScroll, focus_initial_control
 from bambu_cli.tui.widgets.busy import BusyStatus
@@ -56,6 +63,7 @@ BACK = "back"
 
 _PRINTED_MESSAGE = "Printing. Watching it live — leaving the monitor never stops the print."
 _UPLOADED_MESSAGE = "Uploaded, not started. Start it from the printer's screen or with 'plate print'."
+_UPLOADED_ONLY_MESSAGE = "Uploaded, not started. Start it from the printer's screen."
 
 
 class ConfirmOutcome:
@@ -82,26 +90,46 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         self._rows = list(rows or [])
         self._owns = True
         self._job_running = False
+        self._job_confirm = False
+        self._capabilities = active_printer_capabilities()
 
     def on_mount(self) -> None:
         self.query_one("#confirm-body").border_title = "Confirm"
-        focus_initial_control(self, "#confirm-print")
+        focus_initial_control(self, "#confirm-print" if self._capabilities.can_start_print else "#confirm-upload")
 
     def compose(self) -> ComposeResult:
-        yield FormScroll(
+        can_start = self._capabilities.can_start_print
+        children: list[Any] = [
             Static(_confirm_title(), id="confirm-title", markup=False),
             Static(_summary_table(self._rows), id="confirm-summary"),
             Static(str(self._state.printable_path or ""), id="confirm-path", markup=False),
-            Horizontal(
-                Button("Start print", id="confirm-print", variant="primary", compact=True),
-                Button("Upload only", id="confirm-upload", compact=True),
-                Button("Cancel", id="confirm-cancel", compact=True),
-                id="confirm-buttons",
-            ),
-            BusyStatus(id="confirm-busy"),
-            Static("", id="confirm-status", markup=False),
-            id="confirm-body",
+        ]
+        if not can_start and self._capabilities.print_start_refusal:
+            children.append(Static(self._capabilities.print_start_refusal, id="confirm-notice", markup=False))
+        children.extend(
+            [
+                Horizontal(
+                    Button(
+                        "Start print",
+                        id="confirm-print",
+                        variant="primary" if can_start else "default",
+                        disabled=not can_start,
+                        compact=True,
+                    ),
+                    Button(
+                        "Upload only",
+                        id="confirm-upload",
+                        variant="default" if can_start else "primary",
+                        compact=True,
+                    ),
+                    Button("Cancel", id="confirm-cancel", compact=True),
+                    id="confirm-buttons",
+                ),
+                BusyStatus(id="confirm-busy"),
+                Static("", id="confirm-status", markup=False),
+            ]
         )
+        yield FormScroll(*children, id="confirm-body")
         yield Footer()
 
     def on_unmount(self) -> None:
@@ -114,6 +142,8 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "confirm-print":
+            if not self._capabilities.can_start_print:
+                return
             # The one and only place the TUI starts a print.
             self._start_job(confirm=True)
         elif event.button.id == "confirm-upload":
@@ -143,6 +173,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         if self._job_running:
             return
         self._job_running = True
+        self._job_confirm = confirm
         self._set_app_job_in_flight(True)
         for button in self.query(Button):
             button.disabled = True
@@ -167,7 +198,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
             return
         self.query_one("#confirm-busy", BusyStatus).update_progress(stage, percent, detail)
 
-    def _job_worker(self, confirm: bool) -> None:
+    def _job_worker(self, confirm: bool) -> tuple[bool, str | None]:
         error: str | None = None
         # cmd_job logs to the console; inside a full-screen app that would draw
         # over the UI, so its output is captured here and a short tail of it is
@@ -180,7 +211,11 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         buffer = io.StringIO()
         control = OperationControl(on_progress=self._on_job_progress)
         try:
-            problem = ams_change_problem(self._deps.get_ams_detector(), self._args, self._state) if confirm else None
+            problem = (
+                ams_change_problem(self._deps.get_ams_detector(), self._args, self._state, retries=0)
+                if confirm
+                else None
+            )
             if problem is not None:
                 raise BambuError(problem)
             job_ns = build_job_namespace(self._state, self._args, confirm=confirm)
@@ -192,7 +227,33 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
             error = str(exc) or f"The job failed ({type(exc).__name__})."
         if error is not None:
             error = _with_output_tail(error, buffer.getvalue())
-        self.app.call_from_thread(self._job_done, confirm, error)
+        return confirm, error
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        """Finalize the job after its thread worker has exited cleanly.
+
+        Dismissing the modal from inside ``call_from_thread`` in ``_job_worker``
+        races with Textual's unmount cleanup (``workers.cancel_node(self)``),
+        which can cancel the still-returning worker thread. Handling completion
+        here guarantees the worker is already in a terminal state before
+        ``dismiss()`` unmounts this screen.
+        """
+        if event.worker.group != "job":
+            return
+        if event.state == WorkerState.SUCCESS:
+            result = event.worker.result
+            if isinstance(result, tuple) and len(result) == 2:
+                confirm, error = result
+                self._job_done(bool(confirm), error)
+            else:
+                self._job_done(self._job_confirm, None)
+        elif event.state == WorkerState.ERROR:
+            exc = event.worker.error
+            message = str(exc) if exc else "The job failed."
+            self._job_done(self._job_confirm, message)
+        elif event.state == WorkerState.CANCELLED:
+            self._job_running = False
+            self._set_app_job_in_flight(False)
 
     @property
     def busy_with_job(self) -> bool:
@@ -209,7 +270,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         Textual ignores ``dismiss()`` from a screen that is not on top, and the
         worker's completion callback would then be swallowed — leaving the modal
         frozen with its buttons disabled and the run's outcome lost. Runs on the
-        main thread (``call_from_thread``), so touching the stack is safe.
+        main thread (from ``on_worker_state_changed``), so touching the stack is safe.
         """
         app = self.app
         for _ in range(len(app.screen_stack)):
@@ -229,18 +290,20 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
             # Keep ownership: the user can retry or cancel deliberately.
             if self.is_mounted:
                 for button in self.query(Button):
-                    button.disabled = False
+                    button.disabled = button.id == "confirm-print" and not self._capabilities.can_start_print
                 status = self.query_one("#confirm-status", Static)
                 status.update(error)
                 status.scroll_visible(animate=False, immediate=True)
-                focus_initial_control(self, "#confirm-print" if confirm else "#confirm-upload")
+                focus_initial_control(
+                    self,
+                    "#confirm-print" if confirm and self._capabilities.can_start_print else "#confirm-upload",
+                )
             return
         # The file is on the printer now; the temp copy has done its job.
         cleanup_workdir(self._state)
         self._owns = False
-        self.dismiss(
-            ConfirmOutcome(PRINTED if confirm else UPLOADED, _PRINTED_MESSAGE if confirm else _UPLOADED_MESSAGE)
-        )
+        uploaded_msg = _UPLOADED_MESSAGE if self._capabilities.can_start_print else _UPLOADED_ONLY_MESSAGE
+        self.dismiss(ConfirmOutcome(PRINTED if confirm else UPLOADED, _PRINTED_MESSAGE if confirm else uploaded_msg))
 
     def _set_app_job_in_flight(self, value: bool) -> None:
         setter = getattr(self.app, "set_job_in_flight", None)
