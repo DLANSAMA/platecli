@@ -26,6 +26,7 @@ from textual.screen import ModalScreen
 
 from bambu_cli.interactive.core import preflight_problem
 from bambu_cli.tui.deps import TuiDeps
+from bambu_cli.tui.keymap import HELP_ALT_KEY, HELP_KEY, QUIT_KEY
 from bambu_cli.tui.screens.confirm import ConfirmModal
 from bambu_cli.tui.screens.dashboard import DashboardScreen
 from bambu_cli.tui.screens.help import HelpScreen
@@ -48,8 +49,9 @@ class PlateApp(App):
     # the specific screens that support them so modals and editing forms cannot
     # accidentally push screens or exit.
     BINDINGS = [
-        Binding("ctrl+q", "quit", "Quit", show=False, priority=True),
-        Binding("f1", "help", "Help", show=False),
+        Binding(QUIT_KEY, "quit", "Quit", show=False, priority=True),
+        Binding(HELP_KEY, "help", "Help", show=False),
+        Binding(HELP_ALT_KEY, "help", "Help", show=False),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: TuiDeps | None = None) -> None:

@@ -263,6 +263,19 @@ SAMPLES = [
         filename="a.stl",
         bytes=7,
     ),
+    contracts.FileList(
+        status="ok",
+        command="download",
+        action="list_files",
+        source="https://www.printables.com/model/123-demo",
+        source_kind="printables",
+        count=2,
+        files=[
+            contracts.CatalogFile(index=1, name="body.stl", format="stl", size_bytes=1024, default=True),
+            contracts.CatalogFile(index=2, name="lid.stl", format="stl", size_bytes=512, default=False),
+        ],
+        title="Demo",
+    ),
     contracts.Slice(
         status="sliced", command="slice", file="a.stl", path="/tmp/a.3mf", filename="a.3mf", bytes=9, step_converted=False
     ),

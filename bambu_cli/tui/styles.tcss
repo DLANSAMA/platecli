@@ -212,6 +212,21 @@ TrayCard > .tray--meter-low { color: $error; }
 TrayCard > .tray--track { color: $ui-track; }
 TrayCard > .tray--muted { color: $text-muted; }
 
+#dashboard-actions {
+    height: auto;
+    width: 100%;
+    align: left middle;
+}
+
+#dashboard-actions Button {
+    width: 1fr;
+    margin: 0 1 0 0;
+}
+
+#dashboard-actions Button:last-of-type {
+    margin: 0;
+}
+
 
 /* Prepare flow (Phase 2). */
 
@@ -466,6 +481,12 @@ ConfirmModal {
     padding: 0 0 1 0;
 }
 
+#confirm-notice {
+    color: $warning;
+    height: auto;
+    padding: 0 0 1 0;
+}
+
 #confirm-buttons {
     height: auto;
     align: left middle;
@@ -553,7 +574,7 @@ HelpScreen {
     border-title-color: $secondary;
     border-title-style: bold;
     background: $surface;
-    padding: 1 2;
+    padding: 0 2;
 }
 
 #help-keys {
@@ -761,45 +782,94 @@ ProfileSwitchModal {
 
 #override-current {
     height: 4;
-    border: round $secondary;
+    border: round $ui-track;
+    border-title-color: $secondary;
+    border-title-style: bold;
+}
+
+#override-current:focus {
+    border: heavy $foreground;
+    border-title-background: $primary;
+    border-title-color: $background;
+}
+
+.-light-mode #override-current:focus {
+    border-title-color: $surface;
 }
 
 #override-current.-invalid {
     border: round $error;
+    border-title-color: $error;
     background: $error 15%;
     text-style: bold;
 }
 
 .-light-mode #override-current.-invalid {
     border: round $error;
+    border-title-color: $error;
     background: $error 10%;
     text-style: bold;
 }
 
-
-#settings-error {
-    display: none;
-    color: $error;
+#override-current.-invalid:focus {
+    border: heavy $error;
+    border-title-background: $error;
+    border-title-color: $background;
     background: $error 25%;
-    text-style: bold;
 }
 
-#settings-error.shown {
+.-light-mode #override-current.-invalid:focus {
+    border: heavy $error;
+    border-title-background: $error;
+    border-title-color: $surface;
+    background: $error 20%;
+}
+
+
+#settings-error-scroll {
+    display: none;
+    background: $error 25%;
+}
+
+#settings-error-scroll.shown {
     display: block;
     height: auto;
     max-height: 5;
     overflow-y: auto;
+}
+
+.-light-mode #settings-error-scroll.shown {
+    background: $error 15%;
+}
+
+#settings-error-scroll:focus {
+    border-left: thick $primary;
+    padding: 0 1 0 0;
+}
+
+#settings-error {
+    height: auto;
+    color: $error;
+    text-style: bold;
     padding: 0 2;
 }
 
-.-light-mode #settings-error.shown {
-    background: $error 15%;
+.-light-mode #settings-error {
     color: $error;
     text-style: bold;
 }
 
-#settings-buttons, #settings-actions, #prepare-actions {
+#settings-buttons, #prepare-actions {
     height: auto;
+    align: left middle;
+}
+
+#settings-actions {
+    height: auto;
+    width: 100%;
+    padding: 0 2;
+    background: $surface;
+    border-top: solid $ui-track;
     align: left middle;
 }
 
@@ -820,14 +890,18 @@ ProfileSwitchModal {
 
 /* The picture takes what the side panel leaves; one cell is two pixels. */
 #orient-view {
-    border: round $primary;
+    border: round $ui-track;
     border-title-color: $secondary;
     border-title-style: bold;
 }
 
 #orient-view:focus {
-    border: round $accent;
-    border-title-color: $accent;
+    border: double $foreground;
+    border-title-color: $focus-fg;
+    border-title-background: $focus-bg;
+    border-subtitle-color: $focus-fg;
+    border-subtitle-background: $focus-bg;
+    border-subtitle-style: bold;
 }
 
 #orient-side {
@@ -899,4 +973,48 @@ ProfileSwitchModal {
 
 #pose-line.warning {
     color: $warning;
+}
+
+#file-summary {
+    height: auto;
+    color: $text-muted;
+}
+
+/* --- file picker modal -------------------------------------------------- */
+
+FilePickerModal {
+    align: center middle;
+    background: $background 70%;
+}
+
+#file-picker-body {
+    width: 72;
+    max-width: 92%;
+    max-height: 85%;
+    padding: 1 2;
+    background: $surface;
+    border: round $primary;
+    border-title-color: $primary;
+    border-title-style: bold;
+}
+
+#file-picker-title {
+    height: auto;
+    text-style: bold;
+    padding: 0 0 1 0;
+}
+
+#file-picker-set {
+    height: auto;
+    max-height: 16;
+    margin: 0 0 1 0;
+}
+
+#file-picker-buttons {
+    height: auto;
+    align: left middle;
+}
+
+#file-picker-buttons Button {
+    margin: 0 1 0 0;
 }

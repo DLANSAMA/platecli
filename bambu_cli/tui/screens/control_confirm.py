@@ -18,6 +18,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Static
 
 from bambu_cli.tui.form_focus import focus_initial_control
+from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY
 from bambu_cli.tui.services import ControlResult, _short_error
 
 PrintControlAction = Literal["pause", "resume", "stop"]
@@ -70,8 +71,8 @@ class ControlConfirmModal(ModalScreen[ControlResult | None]):
     """Confirm pause, resume, or stop before sending an MQTT command."""
 
     BINDINGS = [
-        ("escape", "cancel", "Cancel"),
-        ("f1", "app.help", "Help"),
+        (BACK_KEY, "cancel", "Cancel"),
+        (HELP_KEY, "app.help", "Help"),
     ]
 
     def __init__(

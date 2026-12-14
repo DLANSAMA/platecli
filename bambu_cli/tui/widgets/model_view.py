@@ -18,6 +18,21 @@ from textual.widgets import Static
 
 from bambu_cli.mesh import Matrix, Mesh
 from bambu_cli.mesh.render import BACKGROUND, RGB, Image, render
+from bambu_cli.tui.keymap import (
+    ORIENT_AUTO_KEY,
+    ORIENT_NEXT_FACE_KEY,
+    ORIENT_PREV_FACE_KEY,
+    ORIENT_RESET_KEY,
+    ORIENT_SPIN_LEFT_KEY,
+    ORIENT_SPIN_RIGHT_KEY,
+    ORIENT_TURN_X_BACK_KEY,
+    ORIENT_TURN_X_KEY,
+    ORIENT_TURN_Y_BACK_KEY,
+    ORIENT_TURN_Y_KEY,
+    ORIENT_TURN_Z_BACK_KEY,
+    ORIENT_TURN_Z_KEY,
+    ORIENT_VIEW_KEY,
+)
 
 _HALF = "▀"
 
@@ -138,17 +153,23 @@ class InteractiveModelView(ModelView):
     can_focus = True
 
     BINDINGS = [
-        Binding("f", "screen.face(1)", "Next face", show=False),
-        Binding("F", "screen.face(-1)", "Prev face", show=False),
-        Binding("x", "screen.turn('x', 1)", "Turn X +90°", show=False),
-        Binding("X", "screen.turn('x', -1)", "Turn X -90°", show=False),
-        Binding("y", "screen.turn('y', 1)", "Turn Y +90°", show=False),
-        Binding("Y", "screen.turn('y', -1)", "Turn Y -90°", show=False),
-        Binding("z", "screen.turn('z', 1)", "Turn Z +90°", show=False),
-        Binding("Z", "screen.turn('z', -1)", "Turn Z -90°", show=False),
-        Binding("left_square_bracket", "screen.spin(-1)", "Spin -15°", show=False),
-        Binding("right_square_bracket", "screen.spin(1)", "Spin +15°", show=False),
-        Binding("a", "screen.auto", "Auto", show=False),
-        Binding("0", "screen.reset", "As exported", show=False),
-        Binding("v", "screen.view", "View", show=False),
+        Binding(ORIENT_NEXT_FACE_KEY, "screen.face(1)", "Next face", show=False),
+        Binding(ORIENT_PREV_FACE_KEY, "screen.face(-1)", "Prev face", show=False),
+        Binding(ORIENT_TURN_X_KEY, "screen.turn('x', 1)", "Turn X +90°", show=False),
+        Binding(ORIENT_TURN_X_BACK_KEY, "screen.turn('x', -1)", "Turn X -90°", show=False),
+        Binding(ORIENT_TURN_Y_KEY, "screen.turn('y', 1)", "Turn Y +90°", show=False),
+        Binding(ORIENT_TURN_Y_BACK_KEY, "screen.turn('y', -1)", "Turn Y -90°", show=False),
+        Binding(ORIENT_TURN_Z_KEY, "screen.turn('z', 1)", "Turn Z +90°", show=False),
+        Binding(ORIENT_TURN_Z_BACK_KEY, "screen.turn('z', -1)", "Turn Z -90°", show=False),
+        Binding(ORIENT_SPIN_LEFT_KEY, "screen.spin(-1)", "Spin -15°", show=False),
+        Binding(ORIENT_SPIN_RIGHT_KEY, "screen.spin(1)", "Spin +15°", show=False),
+        Binding(ORIENT_AUTO_KEY, "screen.auto", "Auto", show=False),
+        Binding(ORIENT_RESET_KEY, "screen.reset", "As exported", show=False),
+        Binding(ORIENT_VIEW_KEY, "screen.view", "View", show=False),
     ]
+
+    def on_focus(self) -> None:
+        self.border_subtitle = "▸ Pose keys active"
+
+    def on_blur(self) -> None:
+        self.border_subtitle = ""

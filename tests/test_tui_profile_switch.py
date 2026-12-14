@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import threading
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +19,7 @@ from textual.widgets import Button, Input, OptionList, Static  # noqa: E402
 from bambu_cli import config as _config  # noqa: E402
 from bambu_cli import context as _context  # noqa: E402
 from bambu_cli.context import RuntimeContext, Settings  # noqa: E402
+from bambu_cli.errors import BambuError  # noqa: E402
 from bambu_cli.interactive.core import GoSteps  # noqa: E402
 from bambu_cli.tui.app import PlateApp  # noqa: E402
 from bambu_cli.tui.deps import TuiDeps  # noqa: E402
@@ -188,6 +190,210 @@ def test_status_service_switch_profile_releases_mqtt_and_reconnects_lazily(tmp_p
     created[1][1].release_mqtt.assert_called_once()
 
 
+def test_status_service_switch_profile_does_not_block_close_during_mqtt_teardown(tmp_path):
+    raw = _multi_raw_config(tmp_path)
+    _config.apply_config(raw, printer_name="left-p1s")
+
+    teardown_started = threading.Event()
+    allow_teardown = threading.Event()
+    created: list[MagicMock] = []
+
+    def fake_factory(ctx: RuntimeContext):
+        printer = MagicMock()
+        printer.status.return_value = {"gcode_state": "IDLE", "nozzle_temper": 25.0, "bed_temper": 25.0}
+
+        def blocking_release() -> None:
+            teardown_started.set()
+            allow_teardown.wait(timeout=5.0)
+
+        printer.release_mqtt.side_effect = blocking_release
+        created.append(printer)
+        return printer
+
+    _context.set_printer_factory(fake_factory)
+    service = StatusService()
+    assert service.fetch(_args()).ok is True
+
+    switch_errors: list[BaseException] = []
+
+    def run_switch() -> None:
+        try:
+            service.switch_profile("right-p1s")
+        except BaseException as exc:  # noqa: BLE001
+            switch_errors.append(exc)
+
+    switch_thread = threading.Thread(target=run_switch)
+    switch_thread.start()
+    try:
+        assert teardown_started.wait(timeout=2.0), "switch_profile did not enter release_mqtt"
+
+        # close() must return immediately without waiting for the old printer's teardown.
+        close_thread = threading.Thread(target=service.close)
+        close_thread.start()
+        close_thread.join(timeout=1.0)
+        assert not close_thread.is_alive(), "close() stalled on StatusService._lock during release_mqtt()"
+        assert service._closed is True
+    finally:
+        allow_teardown.set()
+        switch_thread.join(timeout=2.0)
+
+    assert not switch_thread.is_alive()
+    assert switch_errors == []
+    created[0].release_mqtt.assert_called_once()
+
+
+def test_status_service_switch_profile_does_not_block_fetch_during_mqtt_teardown(tmp_path):
+    raw = _multi_raw_config(tmp_path)
+    _config.apply_config(raw, printer_name="left-p1s")
+
+    teardown_started = threading.Event()
+    allow_teardown = threading.Event()
+    created: list[tuple[str | None, MagicMock]] = []
+
+    def fake_factory(ctx: RuntimeContext):
+        printer = MagicMock()
+        printer.status.return_value = {
+            "gcode_state": "IDLE",
+            "nozzle_temper": 210 if ctx.printer_name == "left-p1s" else 30,
+            "bed_temper": 60 if ctx.printer_name == "left-p1s" else 25,
+        }
+        if ctx.printer_name == "left-p1s":
+
+            def blocking_release() -> None:
+                teardown_started.set()
+                allow_teardown.wait(timeout=5.0)
+
+            printer.release_mqtt.side_effect = blocking_release
+        created.append((ctx.printer_name, printer))
+        return printer
+
+    _context.set_printer_factory(fake_factory)
+    service = StatusService()
+    assert service.fetch(_args()).ok is True
+
+    switch_errors: list[BaseException] = []
+
+    def run_switch() -> None:
+        try:
+            service.switch_profile("right-p1s")
+        except BaseException as exc:  # noqa: BLE001
+            switch_errors.append(exc)
+
+    switch_thread = threading.Thread(target=run_switch)
+    switch_thread.start()
+    try:
+        assert teardown_started.wait(timeout=2.0), "switch_profile did not enter release_mqtt"
+
+        # fetch() must proceed immediately against the newly switched profile.
+        fetched: list[StatusSnapshot] = []
+        fetch_thread = threading.Thread(target=lambda: fetched.append(service.fetch(_args())))
+        fetch_thread.start()
+        fetch_thread.join(timeout=1.0)
+        assert not fetch_thread.is_alive(), "fetch() stalled on StatusService._lock during release_mqtt()"
+        assert len(fetched) == 1
+        assert fetched[0].ok is True
+        assert fetched[0].raw["nozzle_temper"] == 30
+        assert len(created) == 2
+        assert created[1][0] == "right-p1s"
+    finally:
+        allow_teardown.set()
+        switch_thread.join(timeout=2.0)
+        service.close()
+
+    assert not switch_thread.is_alive()
+    assert switch_errors == []
+    created[0][1].release_mqtt.assert_called_once()
+    created[1][1].release_mqtt.assert_called_once()
+
+
+def test_status_service_switch_profile_apply_config_error_preserves_state(tmp_path):
+    raw = _multi_raw_config(tmp_path)
+    _config.apply_config(raw, printer_name="left-p1s")
+
+    created: list[MagicMock] = []
+
+    def fake_factory(ctx: RuntimeContext):
+        printer = MagicMock()
+        printer.status.return_value = {"gcode_state": "IDLE", "nozzle_temper": 25.0, "bed_temper": 25.0}
+        created.append(printer)
+        return printer
+
+    _context.set_printer_factory(fake_factory)
+    service = StatusService()
+    assert service.fetch(_args()).ok is True
+
+    prev_printer = service._printer
+    prev_ctx = service._ctx
+    assert prev_printer is created[0]
+    assert prev_ctx is not None
+
+    with pytest.raises(BambuError, match="unknown-printer"):
+        service.switch_profile("unknown-printer")
+
+    assert service._printer is prev_printer
+    assert service._ctx is prev_ctx
+    assert _context.current_printer_name() == "left-p1s"
+    prev_printer.release_mqtt.assert_not_called()
+
+    service.close()
+    prev_printer.release_mqtt.assert_called_once()
+
+
+def test_status_service_switch_profile_ignores_release_mqtt_error(tmp_path):
+    raw = _multi_raw_config(tmp_path)
+    _config.apply_config(raw, printer_name="left-p1s")
+
+    created: list[tuple[str | None, MagicMock]] = []
+
+    def fake_factory(ctx: RuntimeContext):
+        printer = MagicMock()
+        printer.status.return_value = {
+            "gcode_state": "IDLE",
+            "nozzle_temper": 210 if ctx.printer_name == "left-p1s" else 30,
+            "bed_temper": 60 if ctx.printer_name == "left-p1s" else 25,
+        }
+        if ctx.printer_name == "left-p1s":
+            printer.release_mqtt.side_effect = RuntimeError("disconnect failed")
+        created.append((ctx.printer_name, printer))
+        return printer
+
+    _context.set_printer_factory(fake_factory)
+    service = StatusService()
+    assert service.fetch(_args()).ok is True
+
+    # Must not raise even when old printer teardown fails.
+    service.switch_profile("right-p1s")
+    created[0][1].release_mqtt.assert_called_once()
+    assert _context.current_printer_name() == "right-p1s"
+    assert service._printer is None
+    assert service._ctx is None
+
+    snap = service.fetch(_args())
+    assert snap.ok is True
+    assert snap.raw["nozzle_temper"] == 30
+    assert len(created) == 2
+    assert created[1][0] == "right-p1s"
+
+    service.close()
+    created[1][1].release_mqtt.assert_called_once()
+
+    # Switching after close() is a no-op and leaves the active profile unchanged.
+    service.switch_profile("left-p1s")
+    assert _context.current_printer_name() == "right-p1s"
+
+
+def test_status_service_switch_profile_before_first_fetch_switches_config(tmp_path):
+    raw = _multi_raw_config(tmp_path)
+    _config.apply_config(raw, printer_name="left-p1s")
+
+    service = StatusService()
+    service.switch_profile("right-p1s")
+    assert _context.current_printer_name() == "right-p1s"
+    assert service._printer is None
+    assert service._ctx is None
+    service.close()
+
+
 # --- Pilot tests: live switching, guards, startup modal, TopBar, Confirm -----
 
 
@@ -276,7 +482,7 @@ async def test_profile_switch_blocked_during_prepare_confirm_monitor_and_job_in_
         app.set_job_in_flight(False)
 
         # Blocked on MonitorScreen
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _settle(pilot)
         assert isinstance(app.screen, MonitorScreen)
         assert "left-p1s · P1S · 192.168.1.21" in widget_text(app.screen.query_one("#topbar-printer", Static))

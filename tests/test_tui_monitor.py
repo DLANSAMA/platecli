@@ -213,7 +213,7 @@ async def test_monitor_progresses_and_stops_on_terminal_state(tmp_path):
     app = PlateApp(_args(), _deps(provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await pilot.pause()
         screen = app.screen
         assert isinstance(screen, MonitorScreen)
@@ -239,7 +239,7 @@ async def test_escape_detaches_without_stopping_anything(tmp_path):
     app = PlateApp(_args(), _deps(provider, steps=GoSteps(job=stop)))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -260,7 +260,7 @@ async def test_monitor_survives_an_unreadable_status(tmp_path):
     app = PlateApp(_args(), _deps(provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await pilot.pause()
         screen = app.screen
         # It kept polling past the unreadable status instead of calling the job
@@ -274,9 +274,9 @@ async def test_m_does_not_stack_monitor_screens(tmp_path):
     app = PlateApp(_args(), _deps(provider))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _settle(pilot)
         assert sum(isinstance(s, MonitorScreen) for s in app.screen_stack) == 1
 
@@ -491,7 +491,7 @@ async def test_monitor_refresh_wakes_active_wait_and_restarts_after_stop(tmp_pat
     app = PlateApp(_args(), _deps(provider, poll_interval=30.0))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _wait_until(lambda: provider.calls == 1, pilot)
         screen = app.screen
         assert isinstance(screen, MonitorScreen)
@@ -570,7 +570,7 @@ async def test_monitor_displays_wifi_signal_and_updated_timestamp(tmp_path):
     app = PlateApp(_args(), _deps(provider, poll_interval=30.0))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _wait_until(lambda: provider.calls == 1, pilot)
         screen = app.screen
         assert isinstance(screen, MonitorScreen)

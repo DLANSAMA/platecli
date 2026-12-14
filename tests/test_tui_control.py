@@ -511,7 +511,7 @@ async def test_chamber_light_toggle_runs_without_modal_on_dashboard_and_monitor(
         assert any("Chamber light turned on" in msg for msg, _sev in _notifications(app))
 
         # Switch to MonitorScreen and press alt+l (no lights_report -> uses session fallback -> off)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -569,7 +569,7 @@ async def test_monitor_pause_resume_stop_and_mqtt_failure_keeps_polling(tmp_path
 
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)

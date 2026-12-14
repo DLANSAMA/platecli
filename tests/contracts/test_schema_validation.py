@@ -83,12 +83,12 @@ _COMMAND_SCHEMAS = {
     "config": ["config_cmd.json"],
     "delete": ["delete.json"],
     "doctor": ["doctor.json"],
-    "download": ["download.json"],
+    "download": ["download.json", "file_list.json"],
     "files": ["files.json"],
     "gcode": ["gcode.json"],
     # `go` is interactive-only: `--json` always emits the error envelope in go.json.
     "go": ["go.json"],
-    "job": ["job_ok.json", "job_error.json"],
+    "job": ["job_ok.json", "job_error.json", "file_list.json"],
     "light": ["light.json"],
     "orient": ["orient.json"],
     "pause": ["pause.json"],
@@ -97,7 +97,7 @@ _COMMAND_SCHEMAS = {
     "print": ["print.json"],
     "resume": ["resume.json"],
     # `send` is first-class but emits the same envelopes as `job`.
-    "send": ["job_ok.json", "job_error.json"],
+    "send": ["job_ok.json", "job_error.json", "file_list.json"],
     "setup": ["setup.json"],
     "slice": ["slice.json", "slice_list_settings.json"],
     "snapshot": ["snapshot.json"],
@@ -537,6 +537,34 @@ def test_config_validate_matches_schema(monkeypatch, tmp_path, capsys):
     assert payload["action"] == "validate"
     assert payload["command"] == "config"
     assert isinstance(payload.get("checks"), list)
+
+def test_config_remove_confirmation_required_matches_schema(monkeypatch, tmp_path, capsys):
+    config_path = tmp_path / "config" / "cfg.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        json.dumps(
+            {
+                "default_printer": "office",
+                "printers": {
+                    "office": {"printer_ip": "192.168.1.10", "serial": "SN001"},
+                    "garage": {"printer_ip": "192.168.1.20", "serial": "SN002"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "argv", ["plate", "config", "remove", "office", "--json"])
+    monkeypatch.setattr("bambu_cli.config.CONFIG_PATH", str(config_path))
+    monkeypatch.setattr("bambu_cli.setup_cmd.common.CONFIG_PATH", str(config_path))
+    monkeypatch.setattr("bambu_cli.cli.setup_logging", lambda *a, **k: None)
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+    assert exc_info.value.code == 5
+    payload = json.loads(capsys.readouterr().out)
+    _validate(payload, _load_schema("config_cmd.json"))
+    assert payload["status"] == "confirmation_required"
+    assert payload["action"] == "remove"
+    assert payload["next_command"] == ["config", "remove", "office", "--confirm", "--json"]
 
 def test_download_error_matches_error_envelope(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(sys, "argv", ["plate", "download", "not-a-url", "--json"])

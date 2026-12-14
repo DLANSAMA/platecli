@@ -43,6 +43,7 @@ RANKS: dict[str, int] = {
     "jsonio": 10,
     "tlspin": 10,
     "fsutil": 10,
+    "catalog": 10,
     "ziputil": 10,
     "textsafe": 10,
     "gcode_limits": 10,
@@ -50,6 +51,7 @@ RANKS: dict[str, int] = {
     # functions, stdlib only, so every layer can ask what a model supports.
     "printer_models": 10,
     "report_compat": 10,
+    "fault_catalog": 10,
     # Typed --json payload shapes. Pure data: stdlib only, imports nothing from
     # the package, and generates docs/schemas/. Any layer may build one.
     "contracts": 10,

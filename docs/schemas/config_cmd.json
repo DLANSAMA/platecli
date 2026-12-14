@@ -98,6 +98,12 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "next_command": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "additionalProperties": true
