@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from rich.text import Text
@@ -34,12 +35,30 @@ from bambu_cli.tui.keymap import (
     HELP_KEY,
     MONITOR_KEY,
     NEW_PRINT_KEY,
+    PAUSE_RESUME_KEY,
     QUIT_KEY,
     REFRESH_KEY,
+    STOP_PRINT_KEY,
     SWITCH_PROFILE_KEY,
+    TOGGLE_LIGHT_KEY,
     key_label,
 )
-from bambu_cli.tui.services import HEATERS, StatusSnapshot, TempHistory, ams_view, job_view, temp_view, wifi_text
+from bambu_cli.tui.screens.control_confirm import ControlConfirmModal
+from bambu_cli.tui.services import (
+    HEATERS,
+    ControlResult,
+    DeviceControlService,
+    StatusSnapshot,
+    TempHistory,
+    _short_error,
+    ams_view,
+    can_stop_job,
+    job_name,
+    job_view,
+    pause_or_resume_action,
+    temp_view,
+    wifi_text,
+)
 from bambu_cli.tui.widgets.ams_strip import AmsStrip
 from bambu_cli.tui.widgets.job_hero import JobHero
 from bambu_cli.tui.widgets.temps import TempCard
@@ -56,20 +75,37 @@ class DashboardScreen(Screen):
         (SWITCH_PROFILE_KEY, "app.switch_profile", "Printer"),
         (NEW_PRINT_KEY, "app.new_print", "New print"),
         (MONITOR_KEY, "app.monitor", "Monitor"),
+        (PAUSE_RESUME_KEY, "pause_resume", "Pause/Resume"),
+        (STOP_PRINT_KEY, "stop_print", "Stop"),
+        (TOGGLE_LIGHT_KEY, "toggle_light", "Light"),
         (HELP_KEY, "app.help", "Help"),
         Binding(QUIT_KEY, "quit", "Quit", priority=True),
     ]
 
-    def __init__(self, args: argparse.Namespace, status_provider: Any) -> None:
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        status_provider: Any,
+        *,
+        control_service: Any = None,
+    ) -> None:
         super().__init__()
         self._args = args
         self._status_provider = status_provider
+        self._control_service = control_service
         self._timer: Any = None
         self._fetching = False
+        self._light_busy = False
+        self._latest_snapshot: StatusSnapshot | None = None
         self._profile_epoch = 0
         self._history = TempHistory()
         # Injected by tests that pin the ETA clock; the real screen asks the OS.
         self.clock = datetime.now
+
+    def _get_control_service(self) -> Any:
+        if self._control_service is None:
+            self._control_service = DeviceControlService(self._status_provider)
+        return self._control_service
 
     def compose(self) -> ComposeResult:
         yield TopBar("Dashboard", id="topbar")
@@ -103,6 +139,7 @@ class DashboardScreen(Screen):
         """Reset heater history, refresh TopBar, and fetch status for the newly active profile."""
         self._profile_epoch += 1
         self._history = TempHistory()
+        self._latest_snapshot = None
         self._fetching = False
         if self.is_mounted:
             self.query_one("#topbar", TopBar).refresh_printer()
@@ -127,7 +164,7 @@ class DashboardScreen(Screen):
         # Cancel the interval so no timer outlives the screen (ResourceWarning).
         self._disarm_timer()
 
-    # --- refresh plumbing ---------------------------------------------------
+    # --- refresh & device-control actions -----------------------------------
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         button_id = event.button.id
@@ -143,6 +180,67 @@ class DashboardScreen(Screen):
 
     def action_refresh(self) -> None:
         self.refresh_status()
+
+    def action_pause_resume(self) -> None:
+        action, reason = pause_or_resume_action(self._latest_snapshot)
+        if action is None:
+            self.notify(reason or "No active or paused print.", severity="warning")
+            return
+        label = job_name(self._latest_snapshot) if self._latest_snapshot is not None else ""
+        self.app.push_screen(
+            ControlConfirmModal(self._args, self._get_control_service(), action, job_label=label),
+            callback=self._on_control_result,
+        )
+
+    def action_stop_print(self) -> None:
+        allowed, reason = can_stop_job(self._latest_snapshot)
+        if not allowed:
+            self.notify(reason or "No active or paused print to stop.", severity="warning")
+            return
+        label = job_name(self._latest_snapshot) if self._latest_snapshot is not None else ""
+        self.app.push_screen(
+            ControlConfirmModal(self._args, self._get_control_service(), "stop", job_label=label),
+            callback=self._on_control_result,
+        )
+
+    def action_toggle_light(self) -> None:
+        if self._light_busy:
+            return
+        self._light_busy = True
+        snapshot = self._latest_snapshot
+        self.run_worker(
+            partial(self._light_worker, snapshot),
+            thread=True,
+            exclusive=True,
+            group="device-light",
+            exit_on_error=False,
+        )
+
+    def _light_worker(self, snapshot: StatusSnapshot | None) -> None:
+        try:
+            result = self._get_control_service().toggle_chamber_light(self._args, snapshot)
+        except Exception as exc:  # noqa: BLE001 -- never crash the UI
+            result = ControlResult(ok=False, action="light", message=_short_error(exc))
+        self.app.call_from_thread(self._on_light_done, result)
+
+    def _on_light_done(self, result: ControlResult) -> None:
+        self._light_busy = False
+        if not self.is_mounted:
+            return
+        if result.ok:
+            self.notify(result.message)
+            self.refresh_status()
+        else:
+            self.notify(result.message, severity="warning")
+
+    def _on_control_result(self, result: ControlResult | None) -> None:
+        if result is None or not self.is_mounted:
+            return
+        if result.ok:
+            self.notify(result.message)
+            self.refresh_status()
+        else:
+            self.notify(result.message, severity="warning")
 
     async def action_quit(self) -> None:
         # Route through the app so the in-flight-job guard applies here too.
@@ -178,6 +276,7 @@ class DashboardScreen(Screen):
         self._fetching = False
         if not self.is_mounted:
             return
+        self._latest_snapshot = snapshot
         now = self.clock()
         self._history.add(snapshot)
         view = job_view(snapshot, now)

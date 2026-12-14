@@ -16,7 +16,13 @@ import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from bambu_cli.tui.services import DEFAULT_STARTUP_GRACE_POLLS, MonitorService, PipelineService, StatusService
+from bambu_cli.tui.services import (
+    DEFAULT_STARTUP_GRACE_POLLS,
+    DeviceControlService,
+    MonitorService,
+    PipelineService,
+    StatusService,
+)
 
 if TYPE_CHECKING:
     from bambu_cli.interactive.core import GoSteps
@@ -37,7 +43,8 @@ class TuiDeps:
     ``steps`` is the shared ``GoSteps`` pipeline seam; ``pipeline`` and
     ``ams_detector`` default to adapters built on top of it, and can be replaced
     wholesale by a pilot test that wants scripted prepare results. The monitor
-    polls through ``monitor_service`` at ``poll_interval`` seconds.
+    polls through ``monitor_service`` at ``poll_interval`` seconds, and device
+    controls (pause/resume/stop/light) go through ``control_service``.
     """
 
     status_provider: Any = None
@@ -45,6 +52,7 @@ class TuiDeps:
     pipeline: Any = field(default=None)
     ams_detector: Any = field(default=None)
     monitor_service: Any = field(default=None)
+    control_service: Any = field(default=None)
     # Seconds between monitor polls. Injected so pilot tests never sleep.
     poll_interval: float = 3.0
     # Stale IDLE/FINISH polls tolerated after starting a print before pausing.
@@ -72,6 +80,11 @@ class TuiDeps:
         if self.monitor_service is None:
             self.monitor_service = MonitorService(self.get_status_provider())
         return self.monitor_service
+
+    def get_control_service(self) -> Any:
+        if self.control_service is None:
+            self.control_service = DeviceControlService(self.get_status_provider())
+        return self.control_service
 
     def get_poll_interval(self) -> float:
         return self.poll_interval
