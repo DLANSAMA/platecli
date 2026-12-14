@@ -393,7 +393,7 @@ class TestRecoveryPaths:
                 "ams_action": "change",
                 "printer": "office",
                 "unit": 1,
-                "slot": 2,
+                "slot": "2",
                 "temp": 220,
                 "confirm": True,
                 "json": True,
@@ -401,7 +401,15 @@ class TestRecoveryPaths:
         ),
         (
             ["ams", "change", "--unit", "1", "--slot", "2", "--temp", "220", "--confirm", "--json"],
-            {"cmd": "ams", "ams_action": "change", "unit": 1, "slot": 2, "temp": 220, "confirm": True, "json": True},
+            {
+                "cmd": "ams",
+                "ams_action": "change",
+                "unit": 1,
+                "slot": "2",
+                "temp": 220,
+                "confirm": True,
+                "json": True,
+            },
         ),
         (
             ["--printer", "office", "ams", "retry-load", "--confirm", "--json"],

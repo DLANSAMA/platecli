@@ -22,7 +22,7 @@ from bambu_cli.download.naming import (
 )
 from bambu_cli.errors import BambuError, abort
 from bambu_cli.fsutil import _portable_basename
-from bambu_cli.gcode_limits import file_heater_problem
+from bambu_cli.gcode_limits import FileFingerprint, file_heater_problem
 from bambu_cli.logging_utils import logger
 from bambu_cli.operation import OperationControl
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -77,7 +77,7 @@ def _printing_this_file(printer, filename):
 def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
     """Upload a file to the printer via FTPS with binary retry/resume."""
     ctx = ctx or RuntimeContext.for_request(args)
-    filepath = _expand_path(args.file)
+    filepath = str(args.file) if _namespace_get(args, "_resolved_paths", False) is True else _expand_path(args.file)
     if filepath.startswith("-"):
         message = f"Invalid filepath: {_path_for_message(filepath)}"
         abort(
@@ -139,7 +139,16 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
             extra={"file": filepath, "remote_name": filename, "bytes": filesize},
         )
     verified_path = getattr(args, "heater_verified_path", None)
-    heater = None if (isinstance(verified_path, str) and verified_path == filepath) else file_heater_problem(filepath)
+    verified_fp = getattr(args, "heater_verified_fingerprint", None)
+    if (
+        isinstance(verified_path, str)
+        and _expand_path(verified_path) == filepath
+        and isinstance(verified_fp, FileFingerprint)
+        and verified_fp.matches(filepath)
+    ):
+        heater = None
+    else:
+        heater = file_heater_problem(filepath)
     if heater:
         # A pre-sliced 3MF from a download or another slicer carries G-code
         # platecli never generated; hold it to the limits slicing obeys.
