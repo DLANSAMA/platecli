@@ -58,22 +58,24 @@ class TestConfigBom(unittest.TestCase):
             self.assertEqual(f.read(3), b"\xef\xbb\xbf")
 
     def test_malformed_config_is_not_reported_as_missing(self):
+        from bambu_cli.errors import ConfigError
+
         fd, path = tempfile.mkstemp(suffix=".json")
         os.close(fd)
         with open(path, "w", encoding="utf-8") as f:
             f.write("{ this is not json")
         self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
 
-        # exit_on_fail=False still returns None — `preflight` needs to report
-        # this rather than die on it — but the parse failure must be logged
-        # out loud, so no caller can silently downgrade it to "not configured"
-        # and send the user to `setup`, which would overwrite the file.
+        # A malformed config must fail fast with a structured ConfigError even
+        # when exit_on_fail=False so callers never downgrade it to "not
+        # configured" or silently fall back to default settings.
         with patch.object(config_mod, "CONFIG_PATH", path):
-            with patch("bambu_cli.logging_utils._BACKEND") as mock_logger:
-                self.assertIsNone(config_mod.load_config(exit_on_fail=False))
-        logged = " ".join(str(c[0][0]) for c in mock_logger.error.call_args_list)
-        self.assertIn("not valid JSON", logged)
-        self.assertNotIn("not configured", logged)
+            with pytest.raises(ConfigError) as exc_info:
+                config_mod.load_config(exit_on_fail=False)
+        message = str(exc_info.value)
+        self.assertIn("not valid JSON", message)
+        self.assertIn("plate setup", message)
+        self.assertNotIn("not configured", message)
 
     def test_malformed_config_aborts_when_exit_on_fail(self):
         fd, path = tempfile.mkstemp(suffix=".json")

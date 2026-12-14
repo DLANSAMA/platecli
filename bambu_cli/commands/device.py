@@ -2,6 +2,7 @@
 
 import json
 
+from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.context import RuntimeContext
@@ -63,6 +64,7 @@ def cmd_light(args, ctx=None):
             failed_step="mqtt",
             extra={"action": action, "changed": False},
             command="light",
+            logged=True,
         )
     logger.info(f"💡 Light turned {action}")
     if bool(_namespace_get(args, "json", False)):
@@ -85,7 +87,7 @@ def cmd_pause(args, ctx=None):
                     status="confirmation_required",
                     command="pause",
                     paused=False,
-                    next_command=["pause", "--confirm", "--json"],
+                    next_command=build_next_command(["pause", "--confirm", "--json"], args=args, ctx=ctx),
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
@@ -105,6 +107,7 @@ def cmd_pause(args, ctx=None):
             failed_step="mqtt",
             extra={"paused": False},
             command="pause",
+            logged=True,
         )
     logger.info("⏸️  Print paused")
     if bool(_namespace_get(args, "json", False)):
@@ -127,7 +130,7 @@ def cmd_resume(args, ctx=None):
                     status="confirmation_required",
                     command="resume",
                     resumed=False,
-                    next_command=["resume", "--confirm", "--json"],
+                    next_command=build_next_command(["resume", "--confirm", "--json"], args=args, ctx=ctx),
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
@@ -147,6 +150,7 @@ def cmd_resume(args, ctx=None):
             failed_step="mqtt",
             extra={"resumed": False},
             command="resume",
+            logged=True,
         )
     logger.info("▶️  Print resumed")
     if bool(_namespace_get(args, "json", False)):
@@ -169,7 +173,7 @@ def cmd_stop(args, ctx=None):
                     status="confirmation_required",
                     command="stop",
                     stopped=False,
-                    next_command=["stop", "--confirm", "--json"],
+                    next_command=build_next_command(["stop", "--confirm", "--json"], args=args, ctx=ctx),
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
@@ -189,6 +193,7 @@ def cmd_stop(args, ctx=None):
             failed_step="mqtt",
             extra={"stopped": False},
             command="stop",
+            logged=True,
         )
     logger.info("⏹️  Print stopped")
     if bool(_namespace_get(args, "json", False)):

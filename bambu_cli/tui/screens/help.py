@@ -18,10 +18,10 @@ from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Static
 
+from bambu_cli.tui.form_focus import ReadOnlyScroll
 from bambu_cli.tui.keymap import (
     BACK_KEY,
     HELP_ALT_KEY,
@@ -73,9 +73,20 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
         ],
     ),
     (
+        # Grouped with Dashboard on the left column so the two-column layout
+        # fits inside an 80x24 terminal without scrolling.
+        "Settings, confirm, monitor",
+        [
+            ("ctrl+s", "Apply (settings)"),
+            (REFRESH_KEY, "Refresh now (monitor)"),
+            (BACK_KEY, "Back; nothing is sent"),
+        ],
+    ),
+    (
         "Prepare",
         [
             (SUBMIT_KEY, "Prepare the model"),
+            (REFRESH_KEY, "Refresh AMS trays"),
             (ORIENT_KEY, "See or change how it lies"),
             (SETTINGS_KEY, "Slice settings"),
             (BACK_KEY, "Cancel run, or go back"),
@@ -92,16 +103,6 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
                 "Spin 15° / change view",
             ),
             (f"{ORIENT_AUTO_KEY} {ORIENT_RESET_KEY}", "Auto / as exported"),
-        ],
-    ),
-    (
-        # One section: keeps the overlay inside an 80x24 terminal without
-        # scrolling (six sections push the taller column past 19 rows).
-        "Settings, confirm, monitor",
-        [
-            ("ctrl+s", "Apply (settings)"),
-            (REFRESH_KEY, "Refresh now (monitor)"),
-            (BACK_KEY, "Back; nothing is sent"),
         ],
     ),
 ]
@@ -187,7 +188,7 @@ class HelpScreen(ModalScreen[None]):
         self.query_one("#help-body").border_title = "Keys"
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll(id="help-body"):
+        with ReadOnlyScroll(id="help-body"):
             yield Static(help_grid(), id="help-keys")
         yield Footer()
 

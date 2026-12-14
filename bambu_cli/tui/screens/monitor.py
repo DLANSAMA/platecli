@@ -29,10 +29,11 @@ from typing import Any
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
+from bambu_cli.tui.form_focus import ReadOnlyScroll
 from bambu_cli.tui.keymap import (
     BACK_KEY,
     HELP_KEY,
@@ -109,7 +110,7 @@ class MonitorScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield TopBar("Monitor", id="topbar")
-        with VerticalScroll(id="monitor-body"):
+        with ReadOnlyScroll(id="monitor-body"):
             yield Static(self._title, id="monitor-title", markup=False)
             yield JobHero(id="job-progress")
             with Horizontal(id="monitor-temps"):

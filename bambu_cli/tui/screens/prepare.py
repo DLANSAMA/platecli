@@ -38,7 +38,7 @@ from typing import Any
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import Button, Checkbox, Footer, Input, Label, RadioButton, RadioSet, Static
 
@@ -52,9 +52,11 @@ from bambu_cli.interactive.core import (
     AmsTrayOption,
     SliceOverrides,
     active_printer_capabilities,
+    ams_feed_slot,
     detect_ams_inventory,
     feed_line,
     make_workdir,
+    match_ams_tray_for_material,
     needs_catalog_inspection,
     normalize_source_text,
     slicer_preflight_problem,
@@ -70,12 +72,13 @@ from bambu_cli.printer_models import PrinterCapabilities
 from bambu_cli.textsafe import display_safe
 from bambu_cli.tui.form_focus import (
     FormScroll,
+    ReadOnlyScroll,
     apply_form_errors,
     clear_field_error,
     focus_initial_control,
     restore_focus_to_enabled,
 )
-from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY, ORIENT_KEY, QUIT_KEY, SETTINGS_KEY
+from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY, ORIENT_KEY, QUIT_KEY, REFRESH_KEY, SETTINGS_KEY
 from bambu_cli.tui.orient_model import DEFAULT_REQUEST, pose_line
 from bambu_cli.tui.services import PrepareResult, carry_fetched_model, needs_fetch
 from bambu_cli.tui.widgets.busy import BusyStatus
@@ -132,7 +135,7 @@ class PreflightErrorScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield TopBar("New print", id="topbar")
-        with VerticalScroll(id="preflight-body"):
+        with ReadOnlyScroll(id="preflight-body"):
             yield Static("Not ready to prepare a print", id="preflight-title")
             yield Static(self._problem, id="preflight-problem", markup=False)
             yield Static(_SETUP_HINT, id="preflight-hint")
@@ -155,6 +158,7 @@ class PrepareScreen(Screen):
     # time and a text input rightly swallows a printable "?".
     BINDINGS = [
         (BACK_KEY, "back", "Back"),
+        (REFRESH_KEY, "refresh", "Refresh AMS"),
         (SETTINGS_KEY, "settings", "Settings"),
         (ORIENT_KEY, "orient", "Orient"),
         (HELP_KEY, "app.help", "Help"),
@@ -183,6 +187,7 @@ class PrepareScreen(Screen):
         self._feed_detection_button: RadioButton | None = None
         self._feed_options: list[AmsTrayOption | None] = []
         self._has_feed_inventory = False
+        self._external_spool_pinned = False
         # Set while the confirm modal owns the run, so a "back" outcome can put
         # the preview (and the workdir handle) back exactly as it was.
         self._handed_result: PrepareResult | None = None
@@ -274,7 +279,7 @@ class PrepareScreen(Screen):
                 yield Static("", id="settings-summary", markup=False)
                 yield Static("", id="orient-summary", markup=False)
                 yield Static("", id="file-summary", markup=False)
-            with FormScroll(id="prepare-output"):
+            with FormScroll(id="prepare-output", focus_when_overflowing=True):
                 yield BusyStatus(id="prepare-busy")
                 yield Static(_RESULTS_PLACEHOLDER, id="prepare-status", markup=False)
                 yield Button("Cancel", id="cancel-button", variant="error", compact=True, disabled=True)
@@ -331,13 +336,7 @@ class PrepareScreen(Screen):
         )
         # The AMS read blocks on MQTT; do it off the UI thread and apply the
         # pre-selection when (and only when) it comes back with a known material.
-        self.run_worker(
-            self._detect_worker,
-            thread=True,
-            exclusive=True,
-            group="ams-detect",
-            exit_on_error=False,
-        )
+        self.refresh_status()
 
     def _apply_upload_only_mode(self) -> None:
         """Show dual-nozzle upload-only notice and lock slice-only controls."""
@@ -471,16 +470,62 @@ class PrepareScreen(Screen):
 
     # --- AMS detection ------------------------------------------------------
 
+    def action_refresh(self) -> None:
+        """Re-read AMS trays on demand (``ctrl+r``)."""
+        self.refresh_status()
+
+    def refresh_status(self) -> None:
+        """Re-read AMS trays/material off the UI thread."""
+        if self._left_screen or self._preparing or self._fetching:
+            return
+        self.run_worker(
+            self._detect_worker,
+            thread=True,
+            exclusive=True,
+            group="ams-detect",
+            exit_on_error=False,
+        )
+
     def _detect_worker(self) -> None:
         detector = self._deps.get_ams_detector()
         inventory = detect_ams_inventory(detector, self._args, retries=0)
-        self.app.call_from_thread(self._apply_detection, inventory)
+        try:
+            self.app.call_from_thread(self._apply_detection, inventory)
+        except RuntimeError:
+            pass
 
-    def _apply_detection(self, inventory: AmsInventory) -> None:
+    def _result_ams_is_stale(self, inventory: AmsInventory) -> bool:
+        """True when a prepared AMS-fed result references a tray that disappeared or changed."""
+        if self.result is None:
+            return False
+        state = self.result.state
+        slot = ams_feed_slot(state)
+        if slot is None:
+            return False
+        expected = (state.selected_ams_material or state.detected_ams_material or state.material or "").strip().upper()
+        if inventory.from_inventory:
+            tray = next((item for item in inventory.trays if item.slot == slot), None)
+            if tray is None:
+                return True
+            return tray.material_type.strip().upper() != expected
+        return inventory.detected_slot != slot or (inventory.detected_material or "").strip().upper() != expected
+
+    async def _apply_detection(self, inventory: AmsInventory) -> None:
         if self._left_screen:
             return
+        had_feed_inventory = self._has_feed_inventory
+        previous_tray = self.selected_tray() if had_feed_inventory else None
+        previous_external = had_feed_inventory and previous_tray is None
+
         self._detected_material = inventory.detected_material
         self._detected_slot = inventory.detected_slot
+
+        for name in MATERIAL_CHOICES:
+            self.query_one(f"#material-{name.lower()}", RadioButton).label = _material_label(name, detected=False)
+
+        if self._result_ams_is_stale(inventory):
+            self._invalidate_result("AMS changed — prepare again for the loaded filament.")
+
         user_busy = (
             self._material_touched
             or self._feed_touched
@@ -488,11 +533,51 @@ class PrepareScreen(Screen):
             or self.result is not None
             or self._handed_result is not None
         )
+
+        selected_default_tray: AmsTrayOption | None = None
         if inventory.trays:
             self._has_feed_inventory = True
             self._feed_options = [*inventory.trays, None]
             active_tray = next((tray for tray in inventory.trays if tray.active), None)
-            default_slot = active_tray.slot if (active_tray is not None and not user_busy) else None
+            default_slot: int | None = None
+            if had_feed_inventory:
+                if previous_external:
+                    default_slot = None
+                elif previous_tray is not None:
+                    matching_prev = next(
+                        (
+                            tray
+                            for tray in inventory.trays
+                            if tray.slot == previous_tray.slot
+                            and tray.material_type.strip().upper() == previous_tray.material_type.strip().upper()
+                        ),
+                        None,
+                    )
+                    if matching_prev is not None:
+                        default_slot = matching_prev.slot
+                    else:
+                        reconciled = match_ams_tray_for_material(
+                            inventory.trays,
+                            self.selected_material(),
+                            preferred_slot=previous_tray.slot,
+                        )
+                        if reconciled is not None:
+                            default_slot = reconciled.slot
+                        elif not user_busy:
+                            selected_default_tray = (
+                                active_tray
+                                or match_ams_tray_for_material(inventory.trays, inventory.detected_material)
+                                or inventory.trays[0]
+                            )
+                            default_slot = selected_default_tray.slot
+            elif not user_busy:
+                selected_default_tray = (
+                    active_tray
+                    or match_ams_tray_for_material(inventory.trays, inventory.detected_material)
+                    or inventory.trays[0]
+                )
+                default_slot = selected_default_tray.slot
+
             buttons: list[RadioButton] = [
                 RadioButton(
                     _tray_radio_label(tray),
@@ -509,28 +594,51 @@ class PrepareScreen(Screen):
             )
             self._feed_detection_button = default_btn
             feed_set = self.query_one("#feed-set", RadioSet)
-            feed_set.remove_children()
-            feed_set.mount(*buttons)
+            await feed_set.remove_children()
+            if self._left_screen:
+                return
+            await feed_set.mount(*buttons)
+            if self._left_screen:
+                return
             default_btn.value = True
             self.query_one("#feed-label", Label).set_class(True, "shown")
             feed_set.set_class(True, "shown")
+        elif inventory.from_inventory and had_feed_inventory:
+            self._has_feed_inventory = False
+            self._feed_options = []
+            self._external_spool_pinned = False
+            feed_set = self.query_one("#feed-set", RadioSet)
+            await feed_set.remove_children()
+            if self._left_screen:
+                return
+            self.query_one("#feed-label", Label).set_class(False, "shown")
+            feed_set.set_class(False, "shown")
+
         material = inventory.detected_material
-        if material is None:
-            return
-        button = self.query_one(f"#material-{material.lower()}", RadioButton)
-        # Always tag what the AMS reports, even when we leave the choice alone.
-        button.label = _material_label(material, detected=True)
-        if user_busy:
-            # The user already chose, or a prepare has already started/finished,
-            # while the (blocking) AMS read was in flight — silently flipping
-            # their material would mismatch or slice the wrong filament profile.
-            return
-        # Remember the button we are about to press so the Changed message this
-        # produces is not mistaken for a user interaction (Textual delivers it
-        # asynchronously, so a transient flag around the assignment would be
-        # cleared long before the handler runs).
-        self._detection_button = button
-        button.value = True
+        if material is not None:
+            button = self.query_one(f"#material-{material.lower()}", RadioButton)
+            # Always tag what the AMS reports, even when we leave the choice alone.
+            button.label = _material_label(material, detected=True)
+            if user_busy:
+                # The user already chose, or a prepare has already started/finished,
+                # while the (blocking) AMS read was in flight — silently flipping
+                # their material would mismatch or slice the wrong filament profile.
+                return
+            # Remember the button we are about to press so the Changed message this
+            # produces is not mistaken for a user interaction (Textual delivers it
+            # asynchronously, so a transient flag around the assignment would be
+            # cleared long before the handler runs).
+            self._detection_button = button
+            button.value = True
+        elif (
+            not user_busy
+            and selected_default_tray is not None
+            and selected_default_tray.preset is not None
+            and self.selected_material() != selected_default_tray.preset
+        ):
+            button = self.query_one(f"#material-{selected_default_tray.preset.lower()}", RadioButton)
+            self._detection_button = button
+            button.value = True
 
     def _sync_feed_to_prepared_result(self, chosen: AmsTrayOption | None) -> None:
         """Update the prepared preview's Feed row in place when only the tray changed."""
@@ -566,6 +674,7 @@ class PrepareScreen(Screen):
             self._feed_detection_button = None
             self._feed_touched = True
             chosen = self.selected_tray()
+            self._external_spool_pinned = chosen is None
             if chosen is not None and chosen.preset is not None and self.selected_material() != chosen.preset:
                 button = self.query_one(f"#material-{chosen.preset.lower()}", RadioButton)
                 # Textual's RadioSet posts Changed from inside ``prevent(RadioButton.Changed)``,
@@ -585,11 +694,27 @@ class PrepareScreen(Screen):
                 return
             self._detection_button = None
             self._material_touched = True
-            if self._has_feed_inventory:
+            if self._has_feed_inventory and not self._external_spool_pinned:
+                trays = [tray for tray in self._feed_options if tray is not None]
                 chosen = self.selected_tray()
-                if chosen is not None and chosen.preset is not None and self.selected_material() != chosen.preset:
-                    external_btn = self.query_one("#feed-external", RadioButton)
-                    self.call_after_refresh(partial(self._select_synced_button, external_btn, is_feed=True))
+                preferred_slot = chosen.slot if chosen is not None else None
+                matched = match_ams_tray_for_material(
+                    trays,
+                    self.selected_material(),
+                    preferred_slot=preferred_slot,
+                )
+                target_id = f"#feed-slot-{matched.slot}" if matched is not None else "#feed-external"
+                current_id = f"#feed-slot-{chosen.slot}" if chosen is not None else "#feed-external"
+                if target_id != current_id:
+                    target_btn = self.query_one(target_id, RadioButton)
+                    self.call_after_refresh(partial(self._select_synced_button, target_btn, is_feed=True))
+                    if (
+                        not self._preparing
+                        and not self._fetching
+                        and self.result is not None
+                        and not getattr(self.result.state, "sliced", False)
+                    ):
+                        self._sync_feed_to_prepared_result(matched)
             if (
                 not self._preparing
                 and not self._fetching
@@ -1081,6 +1206,8 @@ class PrepareScreen(Screen):
             if handed is not None:
                 self.adopt_result(handed)
             self.query_one("#prepare-status", Static).update("Back at the preview — nothing has been sent.")
+            if getattr(outcome, "ams_mismatch", False):
+                self.refresh_status()
             return
         # The modal consumed the run: the preview no longer describes a file we
         # own, so the print action goes back to disabled.
@@ -1092,6 +1219,8 @@ class PrepareScreen(Screen):
         else:
             restore_focus_to_enabled(self, "#prepare-button", "#source-input", scroll_visible=False)
             self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
+            if getattr(outcome, "ams_mismatch", False):
+                self.refresh_status()
 
     # --- prepare ------------------------------------------------------------
 

@@ -21,7 +21,7 @@ import re
 import shutil
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -565,6 +565,38 @@ def match_material_preset(loaded_type: str | None) -> str | None:
         if normalized == key:
             return key
     return None
+
+
+def match_ams_tray_for_material(
+    trays: Sequence[AmsTrayOption],
+    material: str | None,
+    *,
+    preferred_slot: int | None = None,
+) -> AmsTrayOption | None:
+    """Select the best loaded classic AMS tray matching a material preset, or None.
+
+    Preference order among loaded trays whose preset matches ``material``:
+    1. Active tray (``tray.active`` is True)
+    2. Tray matching ``preferred_slot`` (if provided)
+    3. First matching tray in ascending slot order.
+    """
+    if not material or not trays:
+        return None
+    target = str(material).strip().upper()
+    matching = sorted(
+        (tray for tray in trays if tray.preset is not None and tray.preset.strip().upper() == target),
+        key=lambda tray: tray.slot,
+    )
+    if not matching:
+        return None
+    for tray in matching:
+        if tray.active:
+            return tray
+    if preferred_slot is not None:
+        for tray in matching:
+            if tray.slot == preferred_slot:
+                return tray
+    return matching[0]
 
 
 class _DetectionProbe:

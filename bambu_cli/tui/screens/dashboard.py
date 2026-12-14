@@ -26,10 +26,11 @@ from typing import Any
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import Button, Footer
 
+from bambu_cli.tui.form_focus import ReadOnlyScroll
 from bambu_cli.tui.keymap import (
     HELP_KEY,
     MONITOR_KEY,
@@ -108,7 +109,7 @@ class DashboardScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield TopBar("Dashboard", id="topbar")
-        with VerticalScroll(id="dashboard-body"):
+        with ReadOnlyScroll(id="dashboard-body"):
             yield JobHero(id="job-hero")
             with Horizontal(id="temps"):
                 for key, title, *_ in HEATERS:
