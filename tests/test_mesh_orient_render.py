@@ -1262,6 +1262,151 @@ def test_coarse_pruning_and_height_first_contact_filter():
     assert all(t < 12 for t in read_indices), f"unexpected normal reads for floating triangles: {read_indices}"
 
 
+# ---------------------------------------------------------------- bounded grid & non-finite guards
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("span", [1e8, 1e20])
+def test_render_extreme_coordinates_finishes_with_bounded_grid(span):
+    from tests.mesh_shapes import make_mesh
+
+    m = make_mesh([(0.0, 0.0, 0.0), (span, 0.0, 0.0), (0.0, span, 0.0)], [(0, 1, 2)])
+    img = render(m, IDENTITY, 120, 90, view="iso", grid=True)
+    assert img.png()[:8] == b"\x89PNG\r\n\x1a\n"
+    assert _count(img, MODEL) > 0
+
+
+def test_render_preserves_10mm_and_50mm_grid_for_normal_models():
+    for m in (box(20, 20, 20), box(400, 400, 20), box(900, 900, 20)):
+        got = render(m, IDENTITY, 120, 90, view="iso", grid=True)
+        want = _reference_render(m, IDENTITY, 120, 90, view="iso", grid=True)
+        assert got.pixels == want.pixels
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    "verts",
+    [
+        [(-1e308, 0.0, 0.0), (1e308, 0.0, 0.0), (0.0, 1e308, 0.0)],
+        [(0.0, 0.0, 0.0), (float("nan"), 0.0, 0.0), (0.0, 10.0, 0.0)],
+        [(0.0, 0.0, 0.0), (float("inf"), 0.0, 0.0), (0.0, 10.0, 0.0)],
+        [(0.0, 0.0, 0.0), (float("-inf"), 0.0, 0.0), (0.0, 10.0, 0.0)],
+    ],
+)
+def test_render_nonfinite_and_overflowing_in_memory_meshes_return_blank(verts):
+    from tests.mesh_shapes import make_mesh
+
+    m = make_mesh(verts, [(0, 1, 2)])
+    img = render(m, IDENTITY, 60, 40, view="iso", grid=True)
+    assert img.pixels == Image.blank(60, 40, BACKGROUND).pixels
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    ("kind", "coord"),
+    [
+        ("ascii_stl", 1e20),
+        ("ascii_stl", 1e8),
+        ("binary_stl", 1e20),
+        ("obj", 1e20),
+        ("obj", 1e8),
+        ("3mf", 1e20),
+        ("3mf", 1e8),
+    ],
+)
+def test_preview_extreme_coordinates_across_formats(tmp_path, kind, coord):
+    import argparse
+
+    from bambu_cli.commands.orient import cmd_preview
+    from tests.mesh_shapes import make_mesh
+
+    if kind == "ascii_stl":
+        src = tmp_path / f"extreme_{coord:.0e}.stl"
+        src.write_text(
+            f"solid tiny\n"
+            f"  facet normal 0 0 1\n"
+            f"    outer loop\n"
+            f"      vertex 0 0 0\n"
+            f"      vertex {coord} 0 0\n"
+            f"      vertex 0 {coord} 0\n"
+            f"    endloop\n"
+            f"  endfacet\n"
+            f"endsolid tiny\n"
+        )
+    elif kind == "binary_stl":
+        src = tmp_path / f"extreme_{coord:.0e}_bin.stl"
+        rec = struct.pack("<12fH", 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, coord, 0.0, 0.0, 0.0, coord, 0.0, 0)
+        src.write_bytes(b"\0" * 80 + struct.pack("<I", 1) + rec)
+    elif kind == "obj":
+        src = tmp_path / f"extreme_{coord:.0e}.obj"
+        src.write_text(f"v 0 0 0\nv {coord} 0 0\nv 0 {coord} 0\nf 1 2 3\n")
+    else:
+        m = make_mesh([(0.0, 0.0, 0.0), (coord, 0.0, 0.0), (0.0, coord, 0.0)], [(0, 1, 2)])
+        src = tmp_path / f"extreme_{coord:.0e}.3mf"
+        write_3mf(src, {"1": m}, [("1", None)])
+
+    out = tmp_path / f"out_{kind}_{coord:.0e}.png"
+    args = argparse.Namespace(file=str(src), json=False, orient=None, face=None, rotate=None, output=str(out))
+    result = cmd_preview(args)
+    assert result == str(out)
+    assert out.is_file()
+    assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("bad_str", ["nan", "inf", "-inf", "1e500"])
+def test_text_loaders_reject_nonfinite_coordinates(tmp_path, bad_str):
+    from bambu_cli.mesh.formats import load_obj
+
+    stl = tmp_path / "bad.stl"
+    stl.write_text(
+        f"solid x\n  facet normal 0 0 1\n    outer loop\n"
+        f"      vertex 0 0 0\n      vertex {bad_str} 0 0\n      vertex 0 1 0\n"
+        f"    endloop\n  endfacet\nendsolid x\n"
+    )
+    with pytest.raises(MeshError, match="non-finite"):
+        load_stl(str(stl))
+
+    obj = tmp_path / "bad.obj"
+    obj.write_text(f"v 0 0 0\nv {bad_str} 0 0\nv 0 1 0\nf 1 2 3\n")
+    with pytest.raises(MeshError, match="non-finite"):
+        load_obj(str(obj))
+
+    xml_vert = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        f'<object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="{bad_str}" y="0" z="0"/>'
+        '<vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/>'
+        '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>'
+    )
+    p_vert = write_3mf(tmp_path / "bad_v.3mf", {}, [], xml=xml_vert)
+    with pytest.raises(MeshError, match="Non-finite"):
+        load_3mf(p_vert)
+
+    xml_xf = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        '<object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/>'
+        '<vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/>'
+        f'</triangles></mesh></object></resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 {bad_str} 0 0"/>'
+        "</build></model>"
+    )
+    p_xf = write_3mf(tmp_path / "bad_xf.3mf", {}, [], xml=xml_xf)
+    with pytest.raises(MeshError, match="Non-finite"):
+        load_3mf(p_xf)
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("slot", [0, 1, 2])
+def test_binary_stl_rejects_nonfinite_coordinates(tmp_path, bad_val, slot):
+    verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    verts[slot][0] = bad_val
+    rec = struct.pack("<12fH", 0.0, 0.0, 1.0, *verts[0], *verts[1], *verts[2], 0)
+    path = tmp_path / "bad_bin.stl"
+    path.write_bytes(b"\0" * 80 + struct.pack("<I", 1) + rec)
+    with pytest.raises(MeshError, match="non-finite"):
+        load_stl(str(path))
+
+
 def _brute_extents(mesh: Mesh, d: tuple[float, float, float]) -> tuple[float, float]:
     verts = mesh._vertex_tuples()
     a, b, c = d
@@ -1473,6 +1618,3 @@ def test_spatial_cells_threshold_invalidation_and_empty_error():
     del sphere.zs[10:]
     assert sphere._project_extents(d) == _brute_extents(sphere, d)
     assert sphere._spatial_cells is None
-
-
-
