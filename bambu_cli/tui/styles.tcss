@@ -721,19 +721,47 @@ ProfileSwitchModal {
 
 #override-current {
     height: 4;
-    border: round $secondary;
+    border: round $ui-track;
+    border-title-color: $secondary;
+    border-title-style: bold;
+}
+
+#override-current:focus {
+    border: heavy $foreground;
+    border-title-background: $primary;
+    border-title-color: $background;
+}
+
+.-light-mode #override-current:focus {
+    border-title-color: $surface;
 }
 
 #override-current.-invalid {
     border: round $error;
+    border-title-color: $error;
     background: $error 15%;
     text-style: bold;
 }
 
 .-light-mode #override-current.-invalid {
     border: round $error;
+    border-title-color: $error;
     background: $error 10%;
     text-style: bold;
+}
+
+#override-current.-invalid:focus {
+    border: heavy $error;
+    border-title-background: $error;
+    border-title-color: $background;
+    background: $error 25%;
+}
+
+.-light-mode #override-current.-invalid:focus {
+    border: heavy $error;
+    border-title-background: $error;
+    border-title-color: $surface;
+    background: $error 20%;
 }
 
 
