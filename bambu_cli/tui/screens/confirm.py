@@ -211,7 +211,11 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         buffer = io.StringIO()
         control = OperationControl(on_progress=self._on_job_progress)
         try:
-            problem = ams_change_problem(self._deps.get_ams_detector(), self._args, self._state) if confirm else None
+            problem = (
+                ams_change_problem(self._deps.get_ams_detector(), self._args, self._state, retries=0)
+                if confirm
+                else None
+            )
             if problem is not None:
                 raise BambuError(problem)
             job_ns = build_job_namespace(self._state, self._args, confirm=confirm)

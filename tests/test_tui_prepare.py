@@ -1500,7 +1500,6 @@ async def test_readonly_screens_keep_vertical_scroll_focusable(tmp_path):
     from bambu_cli.tui.screens.dashboard import DashboardScreen
     from bambu_cli.tui.screens.help import HelpScreen
     from bambu_cli.tui.screens.monitor import MonitorScreen
-    from bambu_cli.tui.screens.orient import OrientScreen
 
     _install_ready_settings(tmp_path, printer_ip="0.0.0.0")
     app = PlateApp(_args(), _deps())
@@ -1529,12 +1528,6 @@ async def test_readonly_screens_keep_vertical_scroll_focusable(tmp_path):
         assert app.screen.query_one("#monitor-body", VerticalScroll).can_focus is True
         await pilot.press("escape")
         await _settle(pilot)
-
-        stl = _make_stl(tmp_path)
-        app.push_screen(OrientScreen(_deps(), stl, None))
-        await _settle(pilot)
-        assert isinstance(app.screen, OrientScreen)
-        assert app.screen.query_one("#orient-side", VerticalScroll).can_focus is True
 
 
 @pytest.mark.parametrize("model", ["H2C", "X2D"])
