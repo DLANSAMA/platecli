@@ -167,3 +167,9 @@ class InteractiveModelView(ModelView):
         Binding(ORIENT_RESET_KEY, "screen.reset", "As exported", show=False),
         Binding(ORIENT_VIEW_KEY, "screen.view", "View", show=False),
     ]
+
+    def on_focus(self) -> None:
+        self.border_subtitle = "▸ Pose keys active"
+
+    def on_blur(self) -> None:
+        self.border_subtitle = ""
