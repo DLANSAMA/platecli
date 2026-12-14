@@ -24,6 +24,7 @@ from .cliparse import (  # noqa: F401
     build_parser,
     first_run_text,
     get_global_parser,
+    parse_cli_args,
 )
 from .constants import (
     EXIT_COMMAND_ERROR,
@@ -176,8 +177,7 @@ def _safe_log_error(message, **kwargs):
 def main():
     utils._JSON_EMITTED = False
     utils._LAST_ERROR_PAYLOAD = None
-    parser = build_parser()
-    args = parser.parse_args()
+    args = parse_cli_args()
     if getattr(args, "version", False):
         from bambu_cli.constants import VERSION
 
