@@ -67,9 +67,20 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
         ],
     ),
     (
+        # Grouped with Dashboard on the left column so the two-column layout
+        # fits inside an 80x24 terminal without scrolling.
+        "Settings, confirm, monitor",
+        [
+            ("ctrl+s", "Apply (settings)"),
+            (REFRESH_KEY, "Refresh now (monitor)"),
+            (BACK_KEY, "Back; nothing is sent"),
+        ],
+    ),
+    (
         "Prepare",
         [
             (SUBMIT_KEY, "Prepare the model"),
+            (REFRESH_KEY, "Refresh AMS trays"),
             (ORIENT_KEY, "See or change how it lies"),
             (SETTINGS_KEY, "Slice settings"),
             (BACK_KEY, "Cancel run, or go back"),
@@ -86,16 +97,6 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
                 "Spin 15° / change view",
             ),
             (f"{ORIENT_AUTO_KEY} {ORIENT_RESET_KEY}", "Auto / as exported"),
-        ],
-    ),
-    (
-        # One section: keeps the overlay inside an 80x24 terminal without
-        # scrolling (six sections push the taller column past 19 rows).
-        "Settings, confirm, monitor",
-        [
-            ("ctrl+s", "Apply (settings)"),
-            (REFRESH_KEY, "Refresh now (monitor)"),
-            (BACK_KEY, "Back; nothing is sent"),
         ],
     ),
 ]

@@ -1402,6 +1402,144 @@ async def test_feed_selector_external_spool_overrides_matching_ams_tray_and_fits
         assert "External spool" in _text(screen.query_one("#preview", Static))
 
 
+async def test_material_change_matches_loaded_ams_tray_and_falls_back_to_external(tmp_path):
+    """Switching Material selects a matching AMS tray and only falls back to External spool when unmatched."""
+    _install_ready_settings(tmp_path)
+    trays = _sample_ams_trays()
+    app = PlateApp(_args(), _deps(ams_detector=lambda _args: trays))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen.selected_ams_slot() == 0
+        assert screen.selected_material() == "PLA"
+
+        # Select PETG -> matches loaded tray A2 (#feed-slot-1).
+        screen.query_one("#material-petg", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_material() == "PETG"
+        assert screen.selected_ams_slot() == 1
+
+        # Select ABS (not in AMS) -> falls back to External spool.
+        screen.query_one("#material-abs", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_material() == "ABS"
+        assert screen.selected_ams_slot() is None
+
+        # Select PLA again -> switches back to active PLA tray A1 (#feed-slot-0).
+        screen.query_one("#material-pla", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_material() == "PLA"
+        assert screen.selected_ams_slot() == 0
+
+
+async def test_explicit_external_spool_pin_survives_material_change(tmp_path):
+    """Once the user explicitly selects External spool, changing Material keeps External spool active."""
+    _install_ready_settings(tmp_path)
+    trays = _sample_ams_trays()
+    app = PlateApp(_args(), _deps(ams_detector=lambda _args: trays))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen.selected_ams_slot() == 0
+
+        screen.query_one("#feed-external", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_ams_slot() is None
+
+        # Switching to PETG (even though A2 holds PETG) must keep External spool pinned.
+        screen.query_one("#material-petg", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_material() == "PETG"
+        assert screen.selected_ams_slot() is None
+
+
+async def test_idle_ams_tray_now_255_defaults_to_matching_ams_tray_and_tag(tmp_path):
+    """When AMS is idle (tray_now=255), PrepareScreen selects the matching tray and tags its material."""
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    idle_trays = [
+        AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FFFFFF", remain=80, active=False),
+        AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", color="0000FF", remain=60, active=False),
+    ]
+
+    def idle_detector(_args, on_active_slot=None):
+        if hasattr(on_active_slot, "see_trays"):
+            on_active_slot.see_trays(idle_trays)
+        return "PLA"
+
+    app = PlateApp(_args(), _deps(ams_detector=idle_detector))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen.selected_ams_slot() == 0
+        assert screen.selected_material() == "PLA"
+        assert "(detected in AMS)" in str(screen.query_one("#material-pla", RadioButton).label)
+
+
+async def test_prepare_ctrl_r_and_app_refresh_update_ams_tags_and_invalidate_stale_result(tmp_path):
+    """ctrl+r and PlateApp.action_refresh() re-query AMS, clear stale tags, and invalidate changed trays."""
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+
+    snapshots = [
+        [
+            AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", remain=80, active=True),
+            AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", remain=60, active=False),
+        ],
+        [
+            AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", remain=75, active=True),
+            AmsTrayOption(slot=1, label="A2", material_type="ABS", preset="ABS", remain=90, active=False),
+        ],
+        [
+            AmsTrayOption(slot=0, label="A1", material_type="PETG", preset="PETG", remain=95, active=True),
+        ],
+    ]
+    reads = {"n": 0}
+
+    def detector(_args):
+        idx = min(reads["n"], len(snapshots) - 1)
+        reads["n"] += 1
+        return snapshots[idx]
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=detector))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert reads["n"] == 1
+        assert screen.selected_ams_slot() == 0
+        assert "(detected in AMS)" in str(screen.query_one("#material-pla", RadioButton).label)
+        assert "(detected in AMS)" not in str(screen.query_one("#material-petg", RadioButton).label)
+
+        # Prepare with A1 (PLA).
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+
+        # Refresh via ctrl+r: A1 is still PLA, A2 changed to ABS -> result stays valid, A2 label updates.
+        await pilot.press("ctrl+r")
+        await _settle(pilot)
+        assert reads["n"] == 2
+        assert screen.result is not None
+        assert screen.selected_ams_slot() == 0
+        assert "ABS" in str(screen.query_one("#feed-slot-1", RadioButton).label)
+
+        # Refresh via PlateApp.action_refresh(): A1 swapped to PETG -> stale result invalidated & tags updated.
+        app.action_refresh()
+        await _settle(pilot)
+        assert reads["n"] == 3
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert "(detected in AMS)" not in str(screen.query_one("#material-pla", RadioButton).label)
+        assert "(detected in AMS)" in str(screen.query_one("#material-petg", RadioButton).label)
+        assert "PETG" in str(screen.query_one("#feed-slot-0", RadioButton).label)
+        assert screen.selected_ams_slot() == 0
+        assert screen.selected_material() == "PETG"
+
+
 @pytest.mark.parametrize("size", [(100, 30), (80, 24)])
 async def test_prepare_screen_tab_traversal_skips_scroll_containers(tmp_path, size):
     """Tab traversal cycles through interactive controls only and never focuses FormScroll containers."""
