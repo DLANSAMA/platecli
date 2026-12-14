@@ -569,3 +569,281 @@ def test_guided_setup_mdns_discovery_error(tmp_path, monkeypatch):
     data = json.loads(cfg.read_text(encoding="utf-8"))
     assert data["printer_ip"] == "192.168.1.100"
     assert data["serial"] == "03000A222"
+
+
+def test_guided_setup_mdns_choice_retries_and_recovers(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.json"
+    answers = iter(["abc", "9", "1", "11223344", "", ""])
+
+    def fake_prompt(msg, args=None, default=None):
+        return next(answers, default or "")
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    args = Namespace(json=False, migrate_access_code=False, scan_timeout=0.01, config=str(cfg))
+    services = [
+        ("BBLP-X1C-00M00A000._bblp._tcp.local.", "10.0.0.60"),
+        ("BBLP-A1-03000A111._bblp._tcp.local.", "10.0.0.70"),
+    ]
+
+    import builtins
+
+    real_import = builtins.__import__
+
+    def guarded(name, *a, **k):
+        if name == "zeroconf":
+            mock_zc_module = MagicMock()
+            mock_zc_module.Zeroconf = create_mock_zeroconf(services)
+            mock_zc_module.ServiceBrowser = mock_service_browser(services)
+            return mock_zc_module
+        return real_import(name, *a, **k)
+
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", side_effect=fake_prompt),
+        patch.object(wizard_mod, "_prompt_secret", side_effect=fake_prompt),
+        patch.object(wizard_mod, "_prompt_access_code_file_path", return_value=None),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="dd:ee:ff"),
+        patch("builtins.__import__", side_effect=guarded),
+    ):
+        wizard_mod._cmd_setup(args)
+
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["printer_ip"] == "10.0.0.70"
+    assert data["serial"] == "03000A111"
+
+
+def test_guided_setup_manual_ip_and_serial_validate_immediately(tmp_path, monkeypatch):
+    """Invalid serial fails at the serial prompt before access code, model, nozzle, or TLS probe run."""
+    cfg = tmp_path / "config.json"
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    args = Namespace(json=False, manual=True, config=str(cfg))
+
+    # Two bad IPs then valid IP, followed by 3 invalid serials (blank, placeholder, bad chars).
+    prompts = iter(["not-an-ip", "PRINTER_IP", "192.168.1.42", "", "YOUR_SERIAL", "BAD SERIAL!"])
+    mock_secret = MagicMock(return_value="12345678")
+    mock_probe = MagicMock(return_value="aa:bb:cc")
+
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", side_effect=lambda msg, a=None: next(prompts)),
+        patch.object(wizard_mod, "_prompt_secret", mock_secret),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", mock_probe),
+    ):
+        raised = None
+        try:
+            wizard_mod._cmd_setup(args)
+        except BambuError as exc:
+            raised = exc
+
+    assert raised is not None
+    assert raised.exit_code == 1
+    assert not cfg.exists()
+    mock_secret.assert_not_called()
+    mock_probe.assert_not_called()
+
+
+def test_guided_setup_nozzle_and_profile_name_retry_loop(tmp_path, monkeypatch):
+    """Invalid nozzle size re-prompts instead of silently falling back to 0.4; invalid profile name retries."""
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "printer_ip": "192.168.1.10",
+                "serial": "01P00AOLD",
+                "model": "P1P",
+                "nozzle": "0.4",
+                "access_code": "11112222",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    args = Namespace(json=False, manual=True, config=str(cfg))
+
+    # New printer IP + serial, model, 2 invalid nozzles then 0.6, 2 invalid profile names then 'workshop'
+    prompts = iter(
+        [
+            "192.168.1.99",
+            "01P00ANEW",
+            "P1S",
+            "0.5",
+            "bad",
+            "0.6",
+            "bad name!",
+            "../oops",
+            "workshop",
+        ]
+    )
+
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", side_effect=lambda msg, a=None: next(prompts)),
+        patch.object(wizard_mod, "_prompt_secret", return_value="87654321"),
+        patch.object(wizard_mod, "_prompt_access_code_file_path", return_value=None),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="11:22:33"),
+    ):
+        wizard_mod._cmd_setup(args)
+
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert "printers" in data
+    assert data["printers"]["workshop"]["nozzle"] == "0.6"
+    assert data["printers"]["workshop"]["printer_ip"] == "192.168.1.99"
+
+
+def test_guided_setup_rerun_prefills_defaults_and_keeps_existing_secret(tmp_path, monkeypatch):
+    """Re-running setup pre-fills saved values and preserves unchanged fields on Enter without logging the secret."""
+    cfg = tmp_path / "config.json"
+    secret_file = tmp_path / "access_code"
+    secret_file.write_text("KEEPME99\n", encoding="utf-8")
+    cfg.write_text(
+        json.dumps(
+            {
+                "printer_ip": "192.168.1.50",
+                "serial": "01P00A123",
+                "model": "P1S",
+                "nozzle": "0.6",
+                "access_code_file": str(secret_file),
+                "cert_fingerprint": "aa:bb:cc",
+                "orca_slicer": "/opt/orca",
+                "profiles_dir": "/opt/profiles",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    args = Namespace(json=False, manual=True, config=str(cfg))
+
+    asked_text = []
+    asked_secret = []
+    # Only change IP; press Enter for serial, model, nozzle, profile name, and access code file.
+    text_answers = iter(["192.168.1.88", "", "", "", "", ""])
+
+    def fake_text(msg, a=None):
+        asked_text.append(msg)
+        return next(text_answers)
+
+    def fake_secret(msg, a=None):
+        asked_secret.append(msg)
+        return ""
+
+    mock_logger = MagicMock()
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "logger", mock_logger),
+        patch.object(wizard_mod, "_prompt_text", side_effect=fake_text),
+        patch.object(wizard_mod, "_prompt_secret", side_effect=fake_secret),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="aa:bb:cc"),
+    ):
+        wizard_mod._cmd_setup(args)
+
+    assert "[default: 192.168.1.50]" in asked_text[0]
+    assert "[default: 01P00A123]" in asked_text[1]
+    assert "[default: P1S]" in asked_text[2]
+    assert "[default: 0.6]" in asked_text[3]
+    assert "keep existing" in asked_secret[0].lower()
+    assert "KEEPME99" not in asked_secret[0]
+
+    logged = " ".join(str(c.args[0]) for c in mock_logger.method_calls if c.args)
+    assert "KEEPME99" not in logged
+    assert "Trust-on-first-use" not in logged
+    assert "Confirm the fingerprint on the printer" not in logged
+    assert "unexpected network changes" in logged
+
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["printer_ip"] == "192.168.1.88"
+    assert data["serial"] == "01P00A123"
+    assert data["model"] == "P1S"
+    assert data["nozzle"] == "0.6"
+    assert data["access_code_file"] == str(secret_file)
+    assert secret_file.read_text(encoding="utf-8").strip() == "KEEPME99"
+    assert data["cert_fingerprint"] == "aa:bb:cc"
+
+
+def test_guided_setup_tls_fingerprint_change_requires_confirmation(tmp_path, monkeypatch):
+    """When an existing printer's TLS fingerprint changes, warn and require explicit confirmation."""
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "printer_ip": "192.168.1.50",
+                "serial": "01P00A123",
+                "model": "P1S",
+                "nozzle": "0.4",
+                "access_code": "12345678",
+                "cert_fingerprint": "aa:bb:cc",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    args = Namespace(json=False, manual=True, config=str(cfg))
+
+    # Decline replacing changed fingerprint (default NO on Enter) -> aborts without saving
+    decline_prompts = iter(["", "", "", "", "", ""])
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", side_effect=lambda msg, a=None: next(decline_prompts)),
+        patch.object(wizard_mod, "_prompt_secret", return_value=""),
+        patch.object(wizard_mod, "_prompt_access_code_file_path", return_value=None),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="ff:ee:dd"),
+    ):
+        raised = None
+        try:
+            wizard_mod._cmd_setup(args)
+        except BambuError as exc:
+            raised = exc
+    assert raised is not None
+    assert raised.exit_code == 1
+    assert json.loads(cfg.read_text(encoding="utf-8"))["cert_fingerprint"] == "aa:bb:cc"
+
+    # Confirm replacing changed fingerprint ("y") -> updates fingerprint
+    accept_prompts = iter(["", "", "", "", "", "y"])
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", side_effect=lambda msg, a=None: next(accept_prompts)),
+        patch.object(wizard_mod, "_prompt_secret", return_value=""),
+        patch.object(wizard_mod, "_prompt_access_code_file_path", return_value=None),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="ff:ee:dd"),
+    ):
+        wizard_mod._cmd_setup(args)
+    assert json.loads(cfg.read_text(encoding="utf-8"))["cert_fingerprint"] == "ff:ee:dd"
+
+
+def test_write_setup_config_prints_plate_doctor_command(tmp_path):
+    cfg_path = tmp_path / "config.json"
+    config = {
+        "printer_ip": "10.0.0.2",
+        "serial": "SN123",
+        "access_code": "12345678",
+        "model": "P1P",
+        "nozzle": "0.4",
+    }
+    mock_logger = MagicMock()
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg_path)),
+        patch.object(common_mod, "logger", mock_logger),
+    ):
+        common_mod._write_setup_config(config)
+    info_msgs = [c.args[0] for c in mock_logger.info.call_args_list if c.args]
+    assert "Run 'plate doctor' to verify setup." in info_msgs
+
+    mock_logger.reset_mock()
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg_path)),
+        patch.object(common_mod, "logger", mock_logger),
+    ):
+        common_mod._write_setup_config(config, printer_name="workshop")
+    info_msgs = [c.args[0] for c in mock_logger.info.call_args_list if c.args]
+    assert "Run 'plate doctor --printer workshop' to verify setup." in info_msgs
