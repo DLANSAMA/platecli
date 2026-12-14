@@ -1523,6 +1523,88 @@ async def test_orient_screen_with_buttons_fits_80x24(tmp_path):
         assert view.content_size.width >= len("▸ Pose keys active")
 
 
+@pytest.mark.parametrize("size", [(100, 30), (80, 24)])
+async def test_orient_screen_tab_traversal_skips_scroll_container(tmp_path, size):
+    """Tab and Shift+Tab cycle only between #orient-view and the 12 buttons, never focusing #orient-side."""
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path))))
+    async with app.run_test(size=size) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        await _orient(pilot, screen)
+        orient = app.screen
+        assert isinstance(orient, OrientScreen)
+
+        side = orient.query_one("#orient-side", FormScroll)
+        assert side.can_focus is False
+
+        expected_ring = [
+            "orient-view",
+            "orient-next-face",
+            "orient-prev-face",
+            "orient-turn-x",
+            "orient-turn-y",
+            "orient-turn-z",
+            "orient-spin-left",
+            "orient-spin-right",
+            "orient-auto",
+            "orient-reset",
+            "orient-view-btn",
+            "orient-use",
+            "orient-cancel",
+        ]
+
+        assert orient.focused is not None
+        assert orient.focused.id == "orient-view"
+
+        # Forward Tab ring: #orient-view -> 12 buttons -> back to #orient-view.
+        seen_forward = [orient.focused.id]
+        max_scroll_seen = side.scroll_y
+        for _ in range(len(expected_ring)):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert orient.focused is not None
+            assert orient.focused is not side
+            assert orient.focused.id != "orient-side"
+            seen_forward.append(orient.focused.id)
+            if side.scroll_y > max_scroll_seen:
+                max_scroll_seen = side.scroll_y
+
+        assert seen_forward[:-1] == expected_ring
+        assert seen_forward[-1] == "orient-view"
+        if size == (80, 24):
+            assert max_scroll_seen > 0
+
+        # Reverse Shift+Tab ring: #orient-view -> 12 buttons in reverse -> back to #orient-view.
+        seen_reverse = [orient.focused.id]
+        for _ in range(len(expected_ring)):
+            await pilot.press("shift+tab")
+            await pilot.pause()
+            assert orient.focused is not None
+            assert orient.focused is not side
+            assert orient.focused.id != "orient-side"
+            seen_reverse.append(orient.focused.id)
+
+        assert seen_reverse[:-1] == ["orient-view", *reversed(expected_ring[1:])]
+        assert seen_reverse[-1] == "orient-view"
+
+        # Pressing Tab then Enter from #orient-view activates #orient-next-face instead of dismissing.
+        assert orient.editor is not None
+        assert orient.editor.request == om.DEFAULT_REQUEST
+        await pilot.press("tab")
+        await pilot.pause()
+        assert orient.focused is not None
+        assert orient.focused.id == "orient-next-face"
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert isinstance(app.screen, OrientScreen)
+        assert orient.editor.request.face == 2
+
+
 # ---------------------------------------------------------------------------
 # Mesh-only preview loading & STEP conversion cache
 # ---------------------------------------------------------------------------
