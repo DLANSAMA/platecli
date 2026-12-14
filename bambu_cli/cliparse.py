@@ -268,6 +268,17 @@ def _add_job_arguments(parser):
     )
     parser.add_argument("--name", help="Save downloaded URL as filename before slicing/upload")
     parser.add_argument(
+        "--file",
+        metavar="FILE_OR_INDEX",
+        default=None,
+        help="Select a specific file by name, archive path, or 1-based index from a Printables page or ZIP archive",
+    )
+    parser.add_argument(
+        "--list-files",
+        action="store_true",
+        help="List supported model/print files in a Printables page or ZIP archive and exit without slicing or printing",
+    )
+    parser.add_argument(
         "--output",
         help="Working/output directory for downloads, ZIP extraction, and sliced .3mf files (default: private temp dir)",
     )
@@ -316,7 +327,9 @@ def _add_job_arguments(parser):
     parser.add_argument("--copies", type=int, default=1, help="Number of copies to arrange on plate (default: 1)")
     parser.add_argument("--use-ams", action="store_true", help="Enable AMS")
     parser.add_argument(
-        "--ams-mapping", type=str, help="AMS slot mapping with zero-or-positive indexes, e.g., '1' or '0,1,2'"
+        "--ams-mapping",
+        type=str,
+        help="AMS tray mapping: labels (A1-D4) or zero-or-positive indexes (0-15), e.g., 'A1,B2' or '0,5'",
     )
     parser.add_argument("--timelapse", action="store_true", help="Enable timelapse")
     parser.add_argument("--skip-bed-leveling", action="store_true", help="Skip bed leveling")
@@ -476,8 +489,18 @@ def _configure_ams_status(p_ams_status: argparse.ArgumentParser) -> None:
 
 
 def _configure_ams_set(p_ams_set: argparse.ArgumentParser) -> None:
-    p_ams_set.add_argument("--unit", type=int, default=0, help="AMS unit index (default 0)")
-    p_ams_set.add_argument("--slot", type=int, required=True, help="AMS slot index, 0-15")
+    p_ams_set.add_argument(
+        "--unit",
+        type=int,
+        default=None,
+        help="AMS unit index, 0-3 (optional; inferred from tray label or flat slot)",
+    )
+    p_ams_set.add_argument(
+        "--slot",
+        type=str,
+        required=True,
+        help="AMS tray label (A1-D4) or flat slot index (0-15; 0-3 with --unit)",
+    )
     p_ams_set.add_argument("--type", dest="tray_type", required=True, help="Filament type, e.g. PLA or PETG")
     p_ams_set.add_argument("--color", help="Filament colour, 6 or 8 hex digits (RRGGBB or RRGGBBAA)")
     p_ams_set.add_argument(
@@ -496,8 +519,18 @@ def _configure_ams_set(p_ams_set: argparse.ArgumentParser) -> None:
 
 
 def _configure_ams_change(p_ams_change: argparse.ArgumentParser) -> None:
-    p_ams_change.add_argument("--unit", type=int, default=0, help="AMS unit index (default 0)")
-    p_ams_change.add_argument("--slot", type=int, required=True, help="AMS slot index, 0-15")
+    p_ams_change.add_argument(
+        "--unit",
+        type=int,
+        default=None,
+        help="AMS unit index, 0-3 (optional; inferred from tray label or flat slot)",
+    )
+    p_ams_change.add_argument(
+        "--slot",
+        type=str,
+        required=True,
+        help="AMS tray label (A1-D4) or flat slot index (0-15; 0-3 with --unit)",
+    )
     p_ams_change.add_argument("--temp", type=int, help="Nozzle target temperature to heat before feeding")
     p_ams_change.add_argument("--confirm", action="store_true", help="Confirm switching slots")
     p_ams_change.add_argument(
@@ -556,7 +589,9 @@ def _configure_print(p_print: argparse.ArgumentParser) -> None:
     p_print.add_argument("--dry-run", action="store_true", help="Validate file existence without printing")
     p_print.add_argument("--use-ams", action="store_true", help="Enable AMS")
     p_print.add_argument(
-        "--ams-mapping", type=str, help="AMS slot mapping with zero-or-positive indexes, e.g., '1' or '0,1,2'"
+        "--ams-mapping",
+        type=str,
+        help="AMS tray mapping: labels (A1-D4) or zero-or-positive indexes (0-15), e.g., 'A1,B2' or '0,5'",
     )
     p_print.add_argument("--timelapse", action="store_true", help="Enable timelapse")
     p_print.add_argument("--skip-bed-leveling", action="store_true", help="Skip bed leveling")
@@ -643,6 +678,17 @@ def _configure_gcode(p_gc: argparse.ArgumentParser) -> None:
 def _configure_download(p_dl: argparse.ArgumentParser) -> None:
     p_dl.add_argument("url", help="Printables page, simple HTML page, direct model/print URL, or ZIP URL")
     p_dl.add_argument("--name", help="Save as filename (default: from URL)")
+    p_dl.add_argument(
+        "--file",
+        metavar="FILE_OR_INDEX",
+        default=None,
+        help="Select a specific file by name, archive path, or 1-based index from a Printables page or ZIP archive",
+    )
+    p_dl.add_argument(
+        "--list-files",
+        action="store_true",
+        help="List supported model/print files in a Printables page or ZIP archive and exit without saving",
+    )
     p_dl.add_argument("--output", help="Output directory (default: system temp dir)")
     p_dl.add_argument(
         "--max-download-mb",
@@ -704,6 +750,7 @@ def _configure_config(p_config: argparse.ArgumentParser) -> None:
         help="Printer profile name (required for 'use' and 'remove')",
     )
     p_config.add_argument("--strict", action="store_true", help="validate: treat warnings as failures")
+    p_config.add_argument("--confirm", action="store_true", help="remove: confirm removing the printer profile")
 
 
 def _configure_setup(p_setup: argparse.ArgumentParser) -> None:

@@ -318,3 +318,43 @@ def test_slice_high_on_a_p2s_uses_the_0_12_high_quality_preset(slice_p2s):
     assert used == ["0.12mm High Quality @BBL P2S"]
     log.warning.assert_not_called()
     assert any("0.12mm layer" in str(call) for call in log.info.call_args_list)
+
+
+def test_capabilities_for_model_matches_single_and_dual_nozzle_models():
+    from bambu_cli.job.predict import dual_nozzle_refusal
+    from bambu_cli.printer_models import (
+        PrinterCapabilities,
+        capabilities_for_model,
+        dual_nozzle_print_start_refusal,
+        dual_nozzle_slice_refusal,
+    )
+
+    dual_keys = {"H2D", "H2DPRO", "H2C", "X2D"}
+    for key, model in PRINTER_MODELS.items():
+        caps = capabilities_for_model(key)
+        assert isinstance(caps, PrinterCapabilities)
+        assert caps.can_upload is True
+        if key in dual_keys:
+            assert model.dual_nozzle is True
+            assert caps.can_slice is False
+            assert caps.can_start_print is False
+            assert caps.slice_refusal and model.short_name in caps.slice_refusal
+            assert caps.print_start_refusal and model.short_name in caps.print_start_refusal
+            assert dual_nozzle_slice_refusal(key) == caps.slice_refusal
+            assert dual_nozzle_print_start_refusal(key) == caps.print_start_refusal
+            assert dual_nozzle_refusal(key) == caps.print_start_refusal
+        else:
+            assert model.dual_nozzle is False
+            assert caps == PrinterCapabilities(
+                can_slice=True,
+                can_start_print=True,
+                can_upload=True,
+                slice_refusal=None,
+                print_start_refusal=None,
+            )
+            assert dual_nozzle_refusal(key) is None
+
+    # Aliases and unknown models
+    assert capabilities_for_model("H2D Pro").can_slice is False
+    assert capabilities_for_model("H3C").can_slice is True
+    assert capabilities_for_model(None).can_start_print is True

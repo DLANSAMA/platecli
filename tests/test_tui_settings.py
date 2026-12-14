@@ -499,7 +499,7 @@ async def test_s_key_opens_settings_from_the_prepare_screen(tmp_path):
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#material-set").focus()
-        await pilot.press("ctrl+s")
+        await pilot.press("ctrl+t")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 
@@ -737,7 +737,7 @@ async def test_s_key_cannot_bypass_the_pre_sliced_settings_gate(tmp_path):
 
         # The KEY path (focus off the source box, as a keyboard user would be).
         prepare.query_one("#material-set").focus()
-        await pilot.press("ctrl+s")
+        await pilot.press("ctrl+t")
         await _settle(pilot)
 
         assert isinstance(app.screen, PrepareScreen), "the s key bypassed the pre-sliced gate"
@@ -764,7 +764,7 @@ async def test_settings_lock_reason_is_clear_once_a_sliced_result_exists(tmp_pat
         await _prepare_with(pilot, app, prepare, stl)
         assert prepare.settings_lock_reason() is None
         prepare.query_one("#material-set").focus()
-        await pilot.press("ctrl+s")
+        await pilot.press("ctrl+t")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 
@@ -1454,5 +1454,192 @@ async def test_restore_focus_to_enabled_skips_disabled_and_hidden_widgets(tmp_pa
         # Invisible widget is also skipped; returns False when no candidate is eligible.
         add_btn.visible = False
         assert restore_focus_to_enabled(settings, "#settings-apply", "#settings-cancel", "#override-add") is False
+
+
+async def test_settings_actions_pinned_above_footer_at_80x24(tmp_path):
+    """Apply and Cancel stay visible above Footer at 80x24 without scrolling #settings-body."""
+    from textual.widgets import Footer
+
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        body = settings.query_one("#settings-body")
+        actions = settings.query_one("#settings-actions")
+        apply_btn = settings.query_one("#settings-apply", Button)
+        cancel_btn = settings.query_one("#settings-cancel", Button)
+        footer = settings.query_one(Footer)
+
+        assert body.scroll_y == 0
+        assert body.max_scroll_y > 0
+        assert actions.parent is settings
+        assert settings.region.contains_region(apply_btn.region)
+        assert settings.region.contains_region(cancel_btn.region)
+        assert body.region.bottom <= actions.region.y
+        assert actions.region.bottom <= footer.region.y
+
+
+async def test_ctrl_s_applies_from_any_focused_control(tmp_path):
+    """Pressing ctrl+s validates and applies overrides from inputs, selects, and buttons."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+
+        # From a named Input: invalid value keeps screen open with error.
+        layer = settings.query_one("#set-layer-height", Input)
+        layer.value = "not-a-number"
+        layer.focus()
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        assert "number" in _text(settings.query_one("#settings-error", Static))
+
+        # Fix value and press ctrl+s from a Select control.
+        layer.value = "0.16"
+        seam = settings.query_one("#set-seam-position", Select)
+        seam.value = "aligned"
+        seam.focus()
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert prepare.overrides.fields == {"layer_height": 0.16, "seam_position": "aligned"}
+
+
+async def test_enter_in_named_input_triggers_apply(tmp_path):
+    """Pressing Enter in any named text input validates and applies settings."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+        layer = settings.query_one("#set-layer-height", Input)
+        layer.value = "0.16"
+        layer.focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert prepare.overrides.fields == {"layer_height": 0.16}
+
+
+async def test_enter_in_override_key_with_empty_value_focuses_value_and_adds_nothing(tmp_path):
+    """Enter in #override-key moves focus to #override-value when value is empty; Enter in #override-value adds blank."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+        key_input = settings.query_one("#override-key", Input)
+        bucket_select = settings.query_one("#override-bucket", Select)
+        value_input = settings.query_one("#override-value", Input)
+
+        key_input.value = "filament_flow_ratio"
+        await pilot.pause()
+        bucket_select.value = sm.FILAMENT
+        key_input.focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert settings.focused is value_input
+        assert _pending(settings) == []
+
+        # Explicitly submitting empty #override-value still adds a blank override (--set key=) and clears drafts.
+        await pilot.press("enter")
+        await pilot.pause()
+        assert _pending(settings) == ["[filament] filament_flow_ratio="]
+        assert key_input.value == ""
+        assert value_input.value == ""
+        assert bucket_select.value == sm.PROCESS
+
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert prepare.overrides.filament == {"filament_flow_ratio": ""}
+
+
+async def test_apply_commits_typed_draft_override_and_rejects_dangling_value(tmp_path):
+    """Apply commits a typed draft override and rejects a value without a key or an invalid key."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+        key_input = settings.query_one("#override-key", Input)
+        bucket_select = settings.query_one("#override-bucket", Select)
+        value_input = settings.query_one("#override-value", Input)
+
+        # Value without key: inline error on #override-key, screen stays open.
+        value_input.value = "0.95"
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        assert key_input.has_class("-invalid")
+        assert settings.focused is key_input
+        assert "Type the name" in _text(settings.query_one("#settings-error", Static))
+
+        # Invalid key containing '=': inline error on #override-key, screen stays open.
+        key_input.value = "bad=key"
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        assert key_input.has_class("-invalid")
+        assert "cannot contain '='" in _text(settings.query_one("#settings-error", Static))
+
+        # Valid draft key + filament bucket + value: Apply commits it without clicking Add / update.
+        key_input.value = "filament_flow_ratio"
+        await pilot.pause()
+        bucket_select.value = sm.FILAMENT
+        value_input.value = "0.95"
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert prepare.overrides.filament == {"filament_flow_ratio": "0.95"}
+
+
+async def test_clear_overrides_button_label_and_scope(tmp_path):
+    """#override-clear is labeled 'Clear overrides' and leaves named fields intact."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+        clear_btn = settings.query_one("#override-clear", Button)
+        assert str(clear_btn.label) == "Clear overrides"
+
+        settings.query_one("#set-walls", Input).value = "4"
+        await _add_override(pilot, settings, "top_shell_layers", "5")
+        await _add_override(pilot, settings, "filament_flow_ratio", "0.95", bucket=sm.FILAMENT)
+        clear_btn.press()
+        await pilot.pause()
+        assert _pending(settings) == []
+        assert settings.query_one("#set-walls", Input).value == "4"
+
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+        assert prepare.overrides.fields == {"walls": 4}
+        assert prepare.overrides.process == {}
+        assert prepare.overrides.filament == {}
+
 
 

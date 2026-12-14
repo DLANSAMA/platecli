@@ -10,7 +10,6 @@ import tempfile
 
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import exception_for_message as _exception_for_message
-from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.slicer.options import _safe_temp_prefix
 
 GMSH_MESH_SCALE = "0.5"
@@ -21,7 +20,7 @@ def _convert_step_to_stl(
 ) -> tuple[str | None, bool]:  # pragma: no cover -- gmsh external process; platform matrix
     """Convert STEP to STL using gmsh."""
 
-    filepath = os.path.abspath(_expand_path(filepath))
+    filepath = os.path.abspath(filepath)
     stem = _safe_temp_prefix(os.path.splitext(os.path.basename(filepath))[0], fallback="converted")
 
     # Create a secure, owner-restricted temporary directory
