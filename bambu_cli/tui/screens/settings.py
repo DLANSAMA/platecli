@@ -48,7 +48,13 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from bambu_cli.interactive.core import SliceOverrides, overrides_problem
-from bambu_cli.tui.form_focus import FormScroll, apply_form_errors, clear_field_error, focus_initial_control
+from bambu_cli.tui.form_focus import (
+    ErrorBannerScroll,
+    FormScroll,
+    apply_form_errors,
+    clear_field_error,
+    focus_initial_control,
+)
 from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY
 from bambu_cli.tui.settings_model import (
     FILAMENT,
@@ -95,7 +101,8 @@ class SettingsScreen(Screen[SliceOverrides | None]):
 
     def compose(self) -> ComposeResult:
         yield TopBar("Slice settings", id="topbar")
-        yield Static("", id="settings-error", markup=False)
+        with ErrorBannerScroll(id="settings-error-scroll"):
+            yield Static("", id="settings-error", markup=False)
         with FormScroll(id="settings-body"):
             yield Static(
                 "Blank fields keep the profile default — exactly like leaving a slice flag off.",

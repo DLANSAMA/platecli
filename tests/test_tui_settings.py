@@ -1235,15 +1235,18 @@ async def test_settings_error_banner_pinned_in_viewport_across_fields(tmp_path, 
 
 async def test_settings_error_banner_caps_height_and_handles_unmapped_problem(tmp_path):
     from bambu_cli.interactive.core import GoSteps
-    from bambu_cli.tui.form_focus import apply_form_errors
+    from bambu_cli.tui.form_focus import ErrorBannerScroll, apply_form_errors
 
     _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
     app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
     async with app.run_test(size=(80, 24)) as pilot:
         await _settle(pilot)
         _prepare, settings = await _open_settings(pilot, app)
+        error_scroll = settings.query_one("#settings-error-scroll", ErrorBannerScroll)
         error_box = settings.query_one("#settings-error", Static)
         body = settings.query_one("#settings-body")
+
+        assert error_scroll.can_focus is False
 
         # Trigger many field errors at once on an 80x24 terminal.
         bad_fields = [field for field in sm.SETTING_FIELDS if field.kind != "choice"][:10]
@@ -1254,9 +1257,13 @@ async def test_settings_error_banner_caps_height_and_handles_unmapped_problem(tm
         settings.action_apply()
         await pilot.pause()
 
+        assert error_scroll.has_class("shown")
         assert error_box.has_class("shown")
-        assert settings.region.contains_region(error_box.region)
-        assert 1 <= error_box.region.height <= 5
+        assert settings.region.contains_region(error_scroll.region)
+        assert 1 <= error_scroll.region.height <= 5
+        assert error_scroll.max_scroll_y > 0
+        assert error_box.region.height > error_scroll.region.height
+        assert error_scroll.can_focus is True
         assert body.region.height > 0
         assert body.max_scroll_y > 0
 
@@ -1266,15 +1273,123 @@ async def test_settings_error_banner_caps_height_and_handles_unmapped_problem(tm
         await pilot.pause()
         assert apply_form_errors(settings, [(None, "Generic refusal")], "#settings-error", ()) is True
         await pilot.pause()
+        assert error_scroll.has_class("shown")
         assert error_box.has_class("shown")
-        assert settings.region.contains_region(error_box.region)
+        assert error_scroll.max_scroll_y == 0
+        assert error_scroll.can_focus is False
+        assert settings.region.contains_region(error_scroll.region)
         assert settings.focused is apply_btn
 
         # Clearing errors removes .shown and collapses the banner back to zero height.
         assert apply_form_errors(settings, [], "#settings-error", ()) is False
         await pilot.pause()
+        assert not error_scroll.has_class("shown")
         assert not error_box.has_class("shown")
+        assert error_scroll.region.height == 0
         assert error_box.region.height == 0
+        assert error_scroll.can_focus is False
+
+
+@pytest.mark.parametrize("size", [(80, 24), (110, 24)])
+async def test_settings_error_banner_keyboard_scroll_and_focusability(tmp_path, size):
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import ErrorBannerScroll, apply_form_errors
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=size) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        error_scroll = settings.query_one("#settings-error-scroll", ErrorBannerScroll)
+        error_box = settings.query_one("#settings-error", Static)
+
+        # Hidden banner is not focusable.
+        assert error_scroll.can_focus is False
+
+        # Single non-overflowing error stays non-focusable and keeps the 34-control tab loop.
+        assert apply_form_errors(settings, [("set-layer-height", "Single error")], "#settings-error", ()) is True
+        await pilot.pause()
+        assert error_scroll.has_class("shown")
+        assert error_scroll.max_scroll_y == 0
+        assert error_scroll.can_focus is False
+        assert settings.focused is not None
+        assert settings.focused.id == "set-layer-height"
+
+        # Overflowing errors (> 5 lines) make the banner keyboard-focusable and scrollable.
+        bad_fields = [field for field in sm.SETTING_FIELDS if field.kind != "choice"][:10]
+        for field in bad_fields:
+            settings.query_one(f"#{field.widget_id}", Input).value = "abc"
+        await pilot.pause()
+
+        settings.action_apply()
+        await pilot.pause()
+
+        assert 1 <= error_scroll.region.height <= 5
+        assert error_scroll.max_scroll_y > 0
+        assert error_box.region.height > error_scroll.region.height
+        assert error_scroll.can_focus is True
+        assert settings.focused is not None
+        assert settings.focused.id == bad_fields[0].widget_id
+
+        # Shift+Tab from the first form control reaches the overflowing error banner.
+        await pilot.press("shift+tab")
+        await pilot.pause()
+        assert settings.focused is error_scroll
+        assert error_scroll.scroll_y == 0
+
+        # Keyboard scrolling: down, pagedown, end, home.
+        await pilot.press("down")
+        await pilot.pause()
+        after_down = error_scroll.scroll_y
+        assert after_down > 0
+
+        await pilot.press("pagedown")
+        await pilot.pause()
+        assert error_scroll.scroll_y >= after_down
+
+        await pilot.press("end")
+        await pilot.pause()
+        assert error_scroll.scroll_y == error_scroll.max_scroll_y
+
+        await pilot.press("home")
+        await pilot.pause()
+        assert error_scroll.scroll_y == 0
+
+        # Scroll down, then re-apply errors: scroll position resets to top.
+        await pilot.press("end")
+        await pilot.pause()
+        assert error_scroll.scroll_y > 0
+
+        settings.action_apply()
+        await pilot.pause()
+        assert error_scroll.scroll_y == 0
+
+        # Focus the banner, then replace with a non-overflowing unmapped error:
+        # focusability turns off and focus shifts away instead of stranding.
+        error_scroll.focus()
+        await pilot.pause()
+        assert settings.focused is error_scroll
+
+        assert apply_form_errors(settings, [(None, "Short refusal")], "#settings-error", ()) is True
+        await pilot.pause()
+        assert error_scroll.max_scroll_y == 0
+        assert error_scroll.can_focus is False
+        assert settings.focused is not error_scroll
+        assert settings.focused is not None
+
+        # Clearing errors while focused also shifts focus away cleanly.
+        settings.action_apply()
+        await pilot.pause()
+        assert error_scroll.can_focus is True
+        error_scroll.focus()
+        await pilot.pause()
+        assert settings.focused is error_scroll
+
+        assert apply_form_errors(settings, [], "#settings-error", ()) is False
+        await pilot.pause()
+        assert error_scroll.can_focus is False
+        assert settings.focused is not error_scroll
+        assert settings.focused is not None
 
 
 async def test_settings_screen_tab_traversal_skips_scroll_container(tmp_path):
