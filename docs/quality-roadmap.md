@@ -12,7 +12,7 @@ Tests and coverage re-measured on Linux on 2026-12-11 (main at bdc0607); the oth
 
 | Metric | Value |
 |--------|-------|
-| Tests | **3701** passing or skipped non-live tests (`pytest -m "not live"`: 3700 passed, 1 skipped; 3701 collected, the 1 live printer test deselected) |
+| Tests | **3908** passing or skipped non-live tests (`pytest -m "not live"`: 3907 passed, 1 skipped; 3909 collected, the 1 live printer test deselected) |
 | Coverage | **93.2%** line + branch (93.26% unrounded, shown truncated) over the whole `bambu_cli` package; CI coverage floor **92** (`--cov-fail-under=92`) |
 | Typing | Full-package `mypy` with `check_untyped_defs`, no excluded modules |
 | JSON schemas | 29 files in `docs/schemas/`, generated from `bambu_cli/contracts/`; every `--json` subcommand has one |
