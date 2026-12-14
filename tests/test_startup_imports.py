@@ -15,6 +15,38 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
+def _isolated_cli_env(tmpdir: str) -> dict[str, str]:
+    """Return a cross-platform isolated environment rooted at ``tmpdir``."""
+    root = pathlib.Path(tmpdir)
+    home = root / "home"
+    xdg = root / "xdg"
+    appdata = root / "appdata"
+    localappdata = root / "localappdata"
+    for path in (home, xdg, appdata, localappdata):
+        path.mkdir(parents=True, exist_ok=True)
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "XDG_CONFIG_HOME": str(xdg),
+        "APPDATA": str(appdata),
+        "LOCALAPPDATA": str(localappdata),
+        "NO_COLOR": "1",
+    }
+    env.pop("BAMBU_CLI", None)
+    return env
+
+
+def _platform_config_path(tmpdir: str) -> pathlib.Path:
+    """Return the platform-native config path under ``_isolated_cli_env(tmpdir)``."""
+    root = pathlib.Path(tmpdir)
+    if sys.platform == "win32":
+        return root / "appdata" / "bambu" / "config.json"
+    if sys.platform == "darwin":
+        return root / "home" / "Library" / "Application Support" / "bambu" / "config.json"
+    return root / "xdg" / "bambu" / "config.json"
+
+
 def _run_cli_and_collect_modules(argv: list[str], tmpdir: str) -> tuple[subprocess.CompletedProcess[str], list[str], str]:
     """Run ``bambu_cli.bambu.main()`` in a fresh subprocess and return (result, loaded_modules)."""
     code = (
@@ -27,8 +59,7 @@ def _run_cli_and_collect_modules(argv: list[str], tmpdir: str) -> tuple[subproce
         "payload = {'stdout': out.getvalue(), 'modules': sorted(sys.modules)}\n"
         "sys.stdout.write(json.dumps(payload))\n"
     )
-    env = {**os.environ, "XDG_CONFIG_HOME": tmpdir, "NO_COLOR": "1"}
-    env.pop("BAMBU_CLI", None)
+    env = _isolated_cli_env(tmpdir)
     proc = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
@@ -172,9 +203,8 @@ def test_sim_delete_json_skips_unused_imports():
 
 def test_config_show_json_skips_wizard_and_migrate():
     with tempfile.TemporaryDirectory() as td:
-        cfg_dir = pathlib.Path(td) / "bambu"
-        cfg_dir.mkdir(parents=True)
-        cfg_path = cfg_dir / "config.json"
+        cfg_path = _platform_config_path(td)
+        cfg_path.parent.mkdir(parents=True, exist_ok=True)
         cfg_path.write_text(
             json.dumps(
                 {
@@ -186,7 +216,8 @@ def test_config_show_json_skips_wizard_and_migrate():
             ),
             encoding="utf-8",
         )
-        os.chmod(cfg_path, 0o600)
+        if os.name != "nt":
+            os.chmod(cfg_path, 0o600)
         _, modules, cli_stdout = _run_cli_and_collect_modules(["config", "show", "--json"], td)
 
     payload = json.loads(cli_stdout)
