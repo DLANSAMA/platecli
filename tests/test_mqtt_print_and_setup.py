@@ -877,7 +877,9 @@ def test_execute_print_structured_bambu_error_for_connect_reject_timeout_and_exc
         mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=1)
     exc = exc_info.value
     assert exc.exit_code == EXIT_NETWORK_ERROR
-    assert str(exc) == "Failed to connect to printer to start print for x.3mf (check LAN access code)"
+    assert str(exc).startswith("Failed to connect to printer to start print for x.3mf: MQTT connection refused:")
+    assert "rc=4" in str(exc)
+    assert "LAN access code" in str(exc)
     assert exc.failed_step == "print"
     assert exc.extra == {"file": "x.3mf", "printed": False}
     assert exc.logged is True
