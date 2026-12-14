@@ -64,4 +64,11 @@ class PrintablesModelUnavailable(PrintablesError):
     """
 
     reason = "printables_model_unavailable"
-    remedy = "Pick a model that publishes an STL, STEP, or 3MF file."
+    remedy = "Pick a model that publishes an STL, STEP, OBJ, 3MF, or G-code file."
+
+
+class PrintablesFileNotFound(PrintablesModelUnavailable):
+    """The requested ``--file`` selector did not match any supported file on the model."""
+
+    reason = "printables_file_not_found"
+    remedy = "Run with --list-files to see the available files on this Printables model."

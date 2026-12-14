@@ -1,6 +1,7 @@
 import ipaddress
 import logging
 import sys
+from types import TracebackType
 
 import bambu_cli.utils as utils
 from bambu_cli.errors import BambuError
@@ -24,6 +25,7 @@ from .cliparse import (  # noqa: F401
     build_parser,
     first_run_text,
     get_global_parser,
+    parse_cli_args,
 )
 from .constants import (
     EXIT_COMMAND_ERROR,
@@ -69,6 +71,27 @@ class _CurrentStderrFilter(logging.Filter):
         return True
 
 
+def _lazy_rich_excepthook(
+    exc_type: type[BaseException],
+    exc_value: BaseException,
+    exc_traceback: TracebackType | None,
+) -> None:
+    """Install Rich's traceback hook on demand when an uncaught exception escapes."""
+    try:
+        from rich.traceback import install
+
+        install(show_locals=False)
+    except Exception:
+        sys.__excepthook__(exc_type, exc_value, exc_traceback)
+        return
+
+    if sys.excepthook is _lazy_rich_excepthook:
+        sys.__excepthook__(exc_type, exc_value, exc_traceback)
+        return
+
+    sys.excepthook(exc_type, exc_value, exc_traceback)
+
+
 def setup_logging(verbose=False, json_mode=False):
     logging_module = logging
     sys_module = sys
@@ -84,9 +107,8 @@ def setup_logging(verbose=False, json_mode=False):
         try:
             from rich.console import Console
             from rich.logging import RichHandler
-            from rich.traceback import install
 
-            install(show_locals=False)
+            sys_module.excepthook = _lazy_rich_excepthook
             console = Console(stderr=True)
             # file.py:line origin column is developer detail — only show it with --verbose.
             # markup=False is mandatory: log lines interpolate user-controlled filenames, and rich
@@ -139,7 +161,10 @@ def _requires_printer_dns_check(args):
         return False
     if args.cmd not in PRINTER_NETWORK_COMMANDS:
         return False
-    return not (args.cmd in ("job", "send") and bool(getattr(args, "dry_run", False)))
+    return not (
+        args.cmd in ("job", "send")
+        and (bool(_namespace_get(args, "dry_run", False)) or bool(_namespace_get(args, "list_files", False)))
+    )
 
 
 def _json_setup_should_be_noninteractive(args):
@@ -176,8 +201,7 @@ def _safe_log_error(message, **kwargs):
 def main():
     utils._JSON_EMITTED = False
     utils._LAST_ERROR_PAYLOAD = None
-    parser = build_parser()
-    args = parser.parse_args()
+    args = parse_cli_args()
     if getattr(args, "version", False):
         from bambu_cli.constants import VERSION
 

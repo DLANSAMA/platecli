@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from textual import events
 from textual.containers import VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import Screen
@@ -74,12 +75,48 @@ class FormScroll(VerticalScroll):
         self.screen.focus_next()
 
 
+class ErrorBannerScroll(VerticalScroll):
+    """Keyboard-scrollable wrapper for pinned form error banners.
+
+    Stays non-focusable when hidden or when its content fits without vertical
+    overflow, and becomes a focusable scroll region only when errors overflow
+    the viewport (WCAG 2.2 SC 2.1.1 / SC 2.4.7 / SC 3.3.1 / SC 3.3.3).
+    """
+
+    can_focus = False
+    can_focus_children = True
+
+    def sync_focusability(self) -> None:
+        """Enable keyboard focus only when shown and vertically scrollable."""
+        focusable = self.has_class(HAS_ERRORS_CLASS) and self.max_scroll_y > 0
+        self.can_focus = focusable
+        if not focusable and self.is_mounted and self.screen.focused is self:
+            self.screen.focus_next()
+            if self.screen.focused is self:
+                self.screen.set_focus(None)
+
+    def watch_virtual_size(self) -> None:
+        self.sync_focusability()
+
+    def on_resize(self, _event: events.Resize) -> None:
+        self.sync_focusability()
+
+
 def _selector(widget_id: str) -> str:
     return widget_id if widget_id.startswith("#") else f"#{widget_id}"
 
 
-def restore_focus_to_enabled(screen: Screen[Any], *selectors: str) -> bool:
+def restore_focus_to_enabled(
+    screen: Screen[Any],
+    *selectors: str,
+    scroll_visible: bool = True,
+) -> bool:
     """Move focus to the first mounted, enabled, visible control matching ``selectors``.
+
+    Pass ``scroll_visible=False`` when the caller manages post-refresh scrolling
+    itself (for example via ``call_after_refresh`` after content resizes) so
+    Textual's deferred ``scroll_to_center`` animation cannot race with or
+    override the caller's scroll position.
 
     Returns ``True`` when focus was moved to a matching widget, ``False`` otherwise.
     """
@@ -93,7 +130,7 @@ def restore_focus_to_enabled(screen: Screen[Any], *selectors: str) -> bool:
             continue
         if widget.disabled or not widget.display or not widget.visible or not widget.focusable:
             continue
-        widget.focus()
+        widget.focus(scroll_visible=scroll_visible)
         return True
 
     return False
@@ -150,17 +187,34 @@ def apply_form_errors(
     except NoMatches:
         error_box = None
 
+    wrapper = error_box.parent if error_box is not None and isinstance(error_box.parent, ErrorBannerScroll) else None
+
     if not errors:
         if error_box is not None:
             error_box.update("")
             error_box.remove_class(HAS_ERRORS_CLASS)
+        if wrapper is not None:
+            wrapper.remove_class(HAS_ERRORS_CLASS)
+            wrapper.scroll_home(animate=False, immediate=True)
+            wrapper.sync_focusability()
+            if screen.is_attached:
+                screen.call_after_refresh(wrapper.sync_focusability)
         return False
 
     messages = [message for _widget_id, message in errors if message]
+    has_messages = bool(messages)
     if error_box is not None:
         error_box.update("\n".join(messages))
-        error_box.set_class(bool(messages), HAS_ERRORS_CLASS)
-        error_box.scroll_visible(animate=False, immediate=True)
+        error_box.set_class(has_messages, HAS_ERRORS_CLASS)
+        if wrapper is not None:
+            wrapper.set_class(has_messages, HAS_ERRORS_CLASS)
+            wrapper.scroll_home(animate=False, immediate=True)
+            if not has_messages:
+                wrapper.sync_focusability()
+            if screen.is_attached:
+                screen.call_after_refresh(wrapper.sync_focusability)
+        else:
+            error_box.scroll_visible(animate=False, immediate=True)
 
     first_widget: Widget | None = None
     for widget_id, _message in errors:

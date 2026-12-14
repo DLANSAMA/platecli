@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import struct
 from array import array
@@ -75,13 +76,14 @@ def load_stl(path: str) -> Mesh:
             data = fh.read(50 * count)
             if len(data) < 50 * count:
                 raise MeshError(f"{name} is truncated: it declares {count} triangles but holds fewer.")
-            return _binary_stl_mesh(data, count)
+            return _binary_stl_mesh(data, count, name)
     return _ascii_stl_mesh(path, name)
 
 
-def _binary_stl_mesh(data: bytes, count: int) -> Mesh:
+def _binary_stl_mesh(data: bytes, count: int, name: str = "STL") -> Mesh:
     index: dict[tuple[float, float, float], int] = {}
     index_get = index.get
+    isfinite = math.isfinite
     xs: list[float] = []
     ys: list[float] = []
     zs: list[float] = []
@@ -96,6 +98,8 @@ def _binary_stl_mesh(data: bytes, count: int) -> Mesh:
             k0 = (x0, y0, z0)
             i0 = index_get(k0)
             if i0 is None:
+                if not (isfinite(x0) and isfinite(y0) and isfinite(z0)):
+                    raise MeshError(f"{name}: non-finite vertex coordinate.")
                 i0 = next_idx
                 next_idx += 1
                 index[k0] = i0
@@ -105,6 +109,8 @@ def _binary_stl_mesh(data: bytes, count: int) -> Mesh:
             k1 = (x1, y1, z1)
             i1 = index_get(k1)
             if i1 is None:
+                if not (isfinite(x1) and isfinite(y1) and isfinite(z1)):
+                    raise MeshError(f"{name}: non-finite vertex coordinate.")
                 i1 = next_idx
                 next_idx += 1
                 index[k1] = i1
@@ -114,6 +120,8 @@ def _binary_stl_mesh(data: bytes, count: int) -> Mesh:
             k2 = (x2, y2, z2)
             i2 = index_get(k2)
             if i2 is None:
+                if not (isfinite(x2) and isfinite(y2) and isfinite(z2)):
+                    raise MeshError(f"{name}: non-finite vertex coordinate.")
                 i2 = next_idx
                 next_idx += 1
                 index[k2] = i2
@@ -130,6 +138,7 @@ def _ascii_stl_mesh(path: str, name: str) -> Mesh:
     pool = _VertexPool()
     tris = array("l")
     corner: list[int] = []
+    isfinite = math.isfinite
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             parts = line.split()
@@ -140,9 +149,12 @@ def _ascii_stl_mesh(path: str, name: str) -> Mesh:
                 if len(parts) < 4:
                     raise MeshError(f"{name}: malformed vertex line {line.strip()[:60]!r}.")
                 try:
-                    corner.append(pool.add(float(parts[1]), float(parts[2]), float(parts[3])))
+                    x, y, z = float(parts[1]), float(parts[2]), float(parts[3])
                 except ValueError as exc:
                     raise MeshError(f"{name}: malformed vertex line {line.strip()[:60]!r}.") from exc
+                if not (isfinite(x) and isfinite(y) and isfinite(z)):
+                    raise MeshError(f"{name}: non-finite vertex coordinate in {line.strip()[:60]!r}.")
+                corner.append(pool.add(x, y, z))
             elif word == "endloop":
                 if len(corner) >= 3:
                     for k in range(1, len(corner) - 1):
@@ -170,6 +182,7 @@ def load_obj(path: str) -> Mesh:
     tris_append = tris.append
     vert_count = 0
     tri_count = 0
+    isfinite = math.isfinite
     with open(path, encoding="utf-8", errors="replace") as fh:
         for lineno, line in enumerate(fh, 1):
             prefix = line[:2]
@@ -181,6 +194,8 @@ def load_obj(path: str) -> Mesh:
                     z = float(parts[3])
                 except (IndexError, ValueError) as exc:
                     raise MeshError(f"{name}:{lineno}: malformed vertex.") from exc
+                if not (isfinite(x) and isfinite(y) and isfinite(z)):
+                    raise MeshError(f"{name}:{lineno}: non-finite vertex coordinate.")
                 xs_append(x)
                 ys_append(y)
                 zs_append(z)

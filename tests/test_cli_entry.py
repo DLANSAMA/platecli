@@ -320,5 +320,145 @@ class TestBracketFilenames(unittest.TestCase):
             self.assertEqual(r.returncode, EXIT_FILE_ERROR)
 
 
+class TestLazyCliParsing(unittest.TestCase):
+    def test_parse_cli_args_builds_only_requested_subparser(self):
+        from bambu_cli import cliparse
+
+        registered = []
+        real_register = cliparse._register_command
+
+        def spy_register(sub, cmd, **kwargs):
+            registered.append((cmd, kwargs.get("ams_action")))
+            return real_register(sub, cmd, **kwargs)
+
+        with (
+            patch.object(cliparse, "_register_command", side_effect=spy_register),
+            patch.object(cliparse, "build_parser", side_effect=AssertionError("should not build full parser")),
+        ):
+            args = cliparse.parse_cli_args(["--sim", "status", "--json"])
+
+        self.assertEqual(registered, [("status", None)])
+        self.assertEqual(args.cmd, "status")
+        self.assertTrue(args.sim)
+        self.assertTrue(args.json)
+
+    def test_parse_cli_args_builds_only_requested_ams_subparser(self):
+        import argparse
+
+        from bambu_cli import cliparse
+
+        parser = cliparse.build_parser_for_command("ams", ams_action="set")
+        top_subs = next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+        self.assertEqual(list(top_subs.keys()), ["ams"])
+        ams_subs = next(a.choices for a in top_subs["ams"]._actions if isinstance(a, argparse._SubParsersAction))
+        self.assertEqual(list(ams_subs.keys()), ["set"])
+
+        with patch.object(cliparse, "build_parser", side_effect=AssertionError("should not build full parser")):
+            args = cliparse.parse_cli_args(
+                ["--printer", "studio", "ams", "--sim", "set", "--slot", "0", "--type", "PLA", "--json"]
+            )
+
+        self.assertEqual(args.cmd, "ams")
+        self.assertEqual(args.ams_action, "set")
+        self.assertEqual(args.printer, "studio")
+        self.assertTrue(args.sim)
+        self.assertTrue(args.json)
+        self.assertEqual(args.slot, "0")
+        self.assertEqual(args.tray_type, "PLA")
+
+    def test_parse_cli_args_skips_subparsers_for_root_only_invocations(self):
+        from bambu_cli import cliparse
+
+        for argv in (["--version"], ["--json", "--version"], ["--version", "--json"], [], ["--json"], ["--sim"]):
+            with self.subTest(argv=argv):
+                with (
+                    patch.object(
+                        cliparse, "_register_command", side_effect=AssertionError("should not register subparsers")
+                    ),
+                    patch.object(cliparse, "build_parser", side_effect=AssertionError("should not build full parser")),
+                ):
+                    lazy_ns = cliparse.parse_cli_args(argv)
+                eager_ns = cliparse.build_parser().parse_args(argv)
+                self.assertEqual(vars(lazy_ns), vars(eager_ns))
+                self.assertIsNone(lazy_ns.cmd)
+
+    def test_parse_cli_args_matches_build_parser_across_flag_positions(self):
+        from bambu_cli import cliparse
+
+        cases = [
+            [],
+            ["--version"],
+            ["--json", "--version"],
+            ["--sim", "status", "--json"],
+            ["status", "--sim", "--json"],
+            ["--json", "status"],
+            ["status"],
+            ["--printer", "studio", "status"],
+            ["status", "--printer", "studio"],
+            ["--printer", "status", "files"],
+            ["--json", "light", "on"],
+            ["light", "off", "--json"],
+            ["--json", "pause", "--confirm"],
+            ["resume", "--confirm", "--json"],
+            ["stop", "--confirm", "--sim"],
+            ["--sim", "ams", "status", "--json"],
+            ["ams", "status", "--sim", "--json"],
+            ["--printer", "studio", "ams", "set", "--slot", "2", "--type", "PETG", "--json"],
+            ["ams", "change", "--slot", "1", "--confirm", "--sim"],
+            ["ams", "retry-load", "--confirm", "--printer", "studio", "--network-timeout", "10"],
+            ["--network-timeout", "5", "upload", "model.3mf", "--dry-run"],
+            ["job", "cube.stl", "--dry-run", "--json", "--orient", "auto"],
+            ["--verbose", "config", "show"],
+            ["--sim", "setup", "--printer-ip", "192.0.2.10"],
+            ["--version", "status"],
+        ]
+        full_parser = cliparse.build_parser()
+        for argv in cases:
+            with self.subTest(argv=argv):
+                expected = vars(full_parser.parse_args(argv))
+                actual = vars(cliparse.parse_cli_args(argv))
+                self.assertEqual(actual, expected)
+
+    def test_parse_cli_args_help_and_error_fallbacks(self):
+        from bambu_cli import cliparse
+        from bambu_cli.constants import EXIT_COMMAND_ERROR
+
+        # Top-level --help falls back to full parser and lists all commands.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as cm:
+                cliparse.parse_cli_args(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn("status", buf.getvalue())
+        self.assertIn("setup", buf.getvalue())
+
+        # Subcommand --help works without building the full parser.
+        sub_buf = io.StringIO()
+        with (
+            patch.object(cliparse, "build_parser", side_effect=AssertionError("should not build full parser")),
+            contextlib.redirect_stdout(sub_buf),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            cliparse.parse_cli_args(["ams", "status", "--help"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertIn("--json", sub_buf.getvalue())
+
+        # Unknown subcommand and invalid typed flag emit JSON parse error envelopes with --json.
+        for argv in (["--json", "not-a-command"], ["--json", "--network-timeout", "abc", "status"]):
+            with self.subTest(argv=argv):
+                out_buf = io.StringIO()
+                with (
+                    patch("sys.argv", ["plate", *argv]),
+                    contextlib.redirect_stdout(out_buf),
+                    self.assertRaises(SystemExit) as cm,
+                ):
+                    cliparse.parse_cli_args(argv)
+                self.assertEqual(cm.exception.code, EXIT_COMMAND_ERROR)
+                payload = json.loads(out_buf.getvalue())
+                self.assertEqual(payload["status"], "error")
+                self.assertEqual(payload["failed_step"], "parse")
+                self.assertEqual(payload["exit_code"], EXIT_COMMAND_ERROR)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,7 @@ unit-tested without a Textual pilot. The screens call these from thread workers
 from __future__ import annotations
 
 import argparse
+import inspect
 import math
 import re
 import threading
@@ -18,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
+from bambu_cli.fault_catalog import decode_report_alerts, format_compact_alert
 from bambu_cli.textsafe import display_safe
 
 
@@ -40,6 +42,19 @@ class StatusSnapshot:
     @property
     def gcode_state(self) -> str:
         return str(self.raw.get("gcode_state", "UNKNOWN"))
+
+
+def _call_printer_status(printer: Any, *, retries: int) -> Any:
+    """Invoke ``printer.status(retries=retries)`` when accepted, else ``printer.status()``."""
+    status_fn = printer.status
+    try:
+        sig = inspect.signature(status_fn)
+    except (TypeError, ValueError):
+        return status_fn()
+    params = sig.parameters
+    if "retries" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return status_fn(retries=retries)
+    return status_fn()
 
 
 class StatusService:
@@ -74,7 +89,7 @@ class StatusService:
                     self._printer = self._ctx.printer()
                     self._printer.hold_mqtt()
                 printer = self._printer
-            data = printer.status()
+            data = _call_printer_status(printer, retries=0)
             if not isinstance(data, dict) or not data:
                 return StatusSnapshot(ok=False, error="Printer returned no status.")
             ams = parse_ams(data)
@@ -85,10 +100,12 @@ class StatusService:
     def switch_profile(self, printer_name: str) -> None:
         """Switch the active printer profile and drop the held MQTT session.
 
-        Acquires ``self._lock``, releases any held MQTT client via
-        ``release_mqtt()``, applies ``printer_name`` against the raw config,
-        and clears ``_ctx`` / ``_printer`` so the next ``fetch()`` lazily
-        connects to the new printer.
+        Acquires ``self._lock``, applies ``printer_name`` against the raw
+        config, detaches ``_ctx`` / ``_printer`` so the next ``fetch()``
+        lazily connects to the new printer, and releases ``self._lock`` before
+        tearing down the old MQTT client via ``release_mqtt()``. Teardown
+        errors on the old printer are suppressed so they do not abort the
+        committed profile switch.
         """
         from bambu_cli.config import apply_config
         from bambu_cli.context import current_raw_config
@@ -96,12 +113,15 @@ class StatusService:
         with self._lock:
             if self._closed:
                 return
+            apply_config(current_raw_config(), printer_name=printer_name)
             printer = self._printer
             self._printer = None
             self._ctx = None
-            if printer is not None:
+        if printer is not None:
+            try:
                 printer.release_mqtt()
-            apply_config(current_raw_config(), printer_name=printer_name)
+            except Exception:  # noqa: BLE001 -- old-printer teardown must not abort the committed switch
+                pass
 
     def close(self) -> None:
         """Drop the held MQTT session. Safe to call twice or before any fetch."""
@@ -587,14 +607,24 @@ def job_view(snapshot: StatusSnapshot, now: datetime) -> JobView:
             first = "Finished"
         else:
             first = "This print failed"
+        alerts = decode_report_alerts(raw)
         lines = [first]
         if layer:
             lines.append(layer)
         if key == "FAILED":
-            lines.append("The printer's screen says why")
+            if alerts:
+                lines.append(display_safe(format_compact_alert(alerts)))
+                if len(lines) < 3 and alerts[0].hint:
+                    lines.append(display_safe(alerts[0].hint))
+            else:
+                lines.append("No fault code reported — check the printer screen")
+        elif key == "PAUSE" and alerts:
+            lines.append(display_safe(format_compact_alert(alerts)))
+            if len(lines) < 3 and alerts[0].hint:
+                lines.append(display_safe(alerts[0].hint))
         elif feed:
             lines.append(feed)
-        return JobView(badge, name, progress_percent(snapshot), tuple(lines))
+        return JobView(badge, name, progress_percent(snapshot), tuple(lines[:3]))
 
     if badge.tone == "busy":
         headline = {"SLICING": "Slicing on the printer", "INIT": "The printer is starting up"}.get(
@@ -752,6 +782,15 @@ class PipelineService:
 
         return GoSteps()
 
+    def inspect_files(self, source: str) -> Any:
+        """Return a :class:`FileCatalog` when *source* has >1 supported file, else ``None``. Never raises."""
+        from bambu_cli.interactive.core import inspect_source_files
+
+        try:
+            return inspect_source_files(self._get_steps(), source)
+        except Exception:  # noqa: BLE001 -- runs in a thread worker: never crash the UI
+            return None
+
     def _invalidate_stale_caches(self, key: tuple[str, int, int] | None, *, path: str | None = None) -> None:
         """Drop cached entries that no longer match ``key`` and remove any stale STEP temp dir."""
         import os
@@ -847,6 +886,7 @@ class PipelineService:
         selected_external_spool: bool = False,
         orientation: Any = None,
         model_path: str | None = None,
+        selected_file: str | None = None,
         control: Any = None,
     ) -> PrepareResult:
         """Download/slice ``source`` with the chosen presets and preview it.
@@ -882,6 +922,7 @@ class PipelineService:
             supports=supports,
             detected_ams_material=detected_material,
             detected_ams_slot=detected_slot,
+            selected_file=selected_file,
             selected_ams_slot=selected_ams_slot,
             selected_ams_material=selected_ams_material,
             selected_external_spool=selected_external_spool,
@@ -947,7 +988,15 @@ class PipelineService:
             return PrepareResult(ok=False, state=state, error=_prepare_error(exc))
         return PrepareResult(ok=True, state=state, rows=rows, model_path=model_path)
 
-    def fetch(self, args: argparse.Namespace, *, source: str, workdir: str, control: Any = None) -> FetchResult:
+    def fetch(
+        self,
+        args: argparse.Namespace,
+        *,
+        source: str,
+        workdir: str,
+        selected_file: str | None = None,
+        control: Any = None,
+    ) -> FetchResult:
         """Download (and unzip) ``source`` into ``workdir`` without slicing, so it can be posed first.
 
         Never raises. A failure leaves ``workdir`` for the caller, who owns it.
@@ -959,7 +1008,12 @@ class PipelineService:
         try:
             return FetchResult(
                 ok=True,
-                model_path=fetch_model(self._get_steps(), WizardState(source=source), workdir, control=control),
+                model_path=fetch_model(
+                    self._get_steps(),
+                    WizardState(source=source, selected_file=selected_file),
+                    workdir,
+                    control=control,
+                ),
             )
         except OperationCancelled:
             return FetchResult(ok=False, error="Cancelled.", cancelled=True)

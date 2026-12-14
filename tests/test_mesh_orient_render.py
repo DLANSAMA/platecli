@@ -15,7 +15,7 @@ from bambu_cli.mesh import (
     write_oriented,
 )
 from bambu_cli.mesh.formats import load_stl, write_stl
-from bambu_cli.mesh.geometry import IDENTITY, Mesh, rotation_about
+from bambu_cli.mesh.geometry import IDENTITY, Mesh, matmul, rotation_about
 from bambu_cli.mesh.orient import MAX_ROTATION_DEGREES, Analyzer, face_number_for, parse_rotation, placement
 from bambu_cli.mesh.render import (
     BACKGROUND,
@@ -804,18 +804,40 @@ def test_render_and_ansi_equivalence_across_mesh_types():
         open_mesh.zs.append(p[2])
     open_mesh.tris.extend((0, 1, 2, 1, 3, 2))
 
+    tilted = matmul(rotation_about("z", 23), rotation_about("x", 37))
+    rot_x90 = rotation_about("x", 90)
+    rot_y_neg90 = rotation_about("y", -90)
+    rot_z90 = rotation_about("z", 90)
+    rot_y40 = rotation_about("y", 40)
+    rot_z30 = rotation_about("z", 30)
+
     cases = [
         # closed meshes
         (box(), IDENTITY, 120, 90, "iso", True),
         (box(), IDENTITY, 120, 90, "front", False),
         (box(20, 30, 15, origin=(100, -50, 7)), rotation_about("x", 35), 100, 75, "iso", True),
         (thin_plate(), IDENTITY, 80, 60, "side", True),
-        # open mesh (both front and back faces via two-sided shading)
+        # tilted poses and 90-degree rotations across all four views
+        (box(20, 30, 15, origin=(10, -5, 3)), tilted, 80, 60, "iso", True),
+        (box(20, 30, 15, origin=(10, -5, 3)), tilted, 80, 60, "front", True),
+        (box(20, 30, 15, origin=(10, -5, 3)), tilted, 80, 60, "side", False),
+        (box(20, 30, 15, origin=(10, -5, 3)), tilted, 80, 60, "top", True),
+        (box(20, 30, 15), rot_x90, 80, 60, "front", True),
+        (box(20, 30, 15), rot_y_neg90, 80, 60, "side", True),
+        (box(20, 30, 15), rot_z90, 80, 60, "top", True),
+        (box(20, 30, 15), rot_y40, 80, 60, "iso", False),
+        (box(20, 30, 15), rot_z30, 80, 60, "front", False),
+        # open mesh (both front and back faces via two-sided shading) across views
         (open_mesh, IDENTITY, 60, 45, "top", True),
         (open_mesh, rotation_about("x", 180), 60, 45, "iso", True),
-        # overhang meshes
+        (open_mesh, tilted, 60, 45, "front", True),
+        (open_mesh, rot_x90, 61, 46, "side", False),
+        # overhang meshes across views and poses
         (pyramid_down(40, 10), IDENTITY, 120, 90, "front", True),
+        (pyramid_down(40, 10), tilted, 80, 60, "iso", True),
+        (pyramid_down(40, 10), rot_x90, 80, 60, "side", True),
         (flared_on_stem(), IDENTITY, 120, 90, "front", True),
+        (flared_on_stem(), tilted, 80, 60, "top", True),
         # sub-pixel meshes (horizontal line, vertical line, and dot fallbacks)
         (box(60, 40, 3), IDENTITY, 29, 14, "front", False),
         (box(3, 40, 60), IDENTITY, 29, 14, "front", False),
@@ -868,10 +890,97 @@ def test_render_and_ansi_avoid_per_triangle_and_per_cell_call_amplification(monk
     assert big.triangle_count == 10 * small.triangle_count
     assert big_calls == small_calls
 
+    tilted = matmul(rotation_about("z", 23), rotation_about("x", 37))
+    small_tilted_calls = count_py_calls(lambda: render(small, tilted, 60, 40, grid=False))
+    big_tilted_calls = count_py_calls(lambda: render(big, tilted, 60, 40, grid=False))
+    assert big_tilted_calls == small_tilted_calls
+
     img = render(small, IDENTITY, 30, 19, grid=False)
     monkeypatch.setattr(Image, "get", lambda *_args, **_kwargs: pytest.fail("ansi_half_blocks must not call Image.get"))
     lines = ansi_half_blocks(img)
     assert len(lines) == 10
+
+
+def test_pose_bounds_cache_reuse_invalidation_and_eviction(monkeypatch):
+    from bambu_cli.mesh.geometry import _POSE_BOUNDS_CACHE_MAX
+
+    # 1. Empty mesh raises MeshError.
+    with pytest.raises(MeshError, match="no vertices"):
+        Mesh.empty()._pose_bounds(IDENTITY)
+
+    # 2. Cache reuse across iso and front views for the same pose.
+    m = box(20, 30, 15, origin=(5, -10, 2))
+    tilted = matmul(rotation_about("z", 23), rotation_about("x", 37))
+    assert len(m._pose_bounds_cache) == 0
+
+    img_iso = render(m, tilted, 60, 45, view="iso", grid=False)
+    assert tilted in m._pose_bounds_cache
+    cached_bounds = m._pose_bounds_cache[tilted]
+
+    # Fail if _pose_bounds tries to recompute via bounds() on the second view.
+    real_bounds = m.bounds
+    bounds_calls = 0
+
+    def counting_bounds():
+        nonlocal bounds_calls
+        bounds_calls += 1
+        return real_bounds()
+
+    monkeypatch.setattr(m, "bounds", counting_bounds)
+    # _pose_bounds hits cache; render() calls m.bounds() once for view-frame unit-axis checks.
+    img_front = render(m, tilted, 60, 45, view="front", grid=False)
+    assert bounds_calls == 1
+    assert m._pose_bounds(tilted) == cached_bounds
+    assert bounds_calls == 1
+    assert img_iso.pixels == _reference_render(m, tilted, 60, 45, view="iso", grid=False).pixels
+    assert img_front.pixels == _reference_render(m, tilted, 60, 45, view="front", grid=False).pixels
+    monkeypatch.setattr(m, "bounds", real_bounds)
+
+    # 3. Cache invalidation after mutating mesh.xs (and corresponding ys/zs).
+    m.xs.append(250.0)
+    m.ys.append(0.0)
+    m.zs.append(0.0)
+    updated_bounds = m._pose_bounds(tilted)
+    assert updated_bounds != cached_bounds
+    assert len(m._pose_bounds_cache) == 1
+
+    # 4. Bounded eviction after 32 poses (oldest entry evicted on 33rd pose).
+    m2 = box(10, 20, 30)
+    poses = [rotation_about("z", float(deg)) for deg in range(1, _POSE_BOUNDS_CACHE_MAX + 2)]
+    for pose in poses[:_POSE_BOUNDS_CACHE_MAX]:
+        m2._pose_bounds(pose)
+    assert len(m2._pose_bounds_cache) == _POSE_BOUNDS_CACHE_MAX
+    assert poses[0] in m2._pose_bounds_cache
+
+    m2._pose_bounds(poses[_POSE_BOUNDS_CACHE_MAX])
+    assert len(m2._pose_bounds_cache) == _POSE_BOUNDS_CACHE_MAX
+    assert poses[0] not in m2._pose_bounds_cache
+    assert poses[1] in m2._pose_bounds_cache
+    assert poses[_POSE_BOUNDS_CACHE_MAX] in m2._pose_bounds_cache
+
+    # 5. All unit-axis / non-axis branch combinations match direct dot-product bounds.
+    branch_poses = [
+        IDENTITY,
+        rotation_about("x", 90),
+        rotation_about("y", -90),
+        rotation_about("z", 180),
+        rotation_about("x", 35),
+        rotation_about("y", 40),
+        rotation_about("z", 25),
+        tilted,
+        # Synthetic single-non-axis-row matrices to cover the 3 single-row branches:
+        ((0.6, 0.8, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        ((1.0, 0.0, 0.0), (0.6, 0.8, 0.0), (0.0, 0.0, 1.0)),
+        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.6, 0.0, 0.8)),
+    ]
+    m3 = box(12, 23, 34, origin=(-7, 4, -2))
+    for pose in branch_poses:
+        got = m3._pose_bounds(pose)
+        px = m3.projection(pose[0])
+        py = m3.projection(pose[1])
+        pz = m3.projection(pose[2])
+        want = (min(px), max(px), min(py), max(py), min(pz))
+        assert got == pytest.approx(want, abs=1e-12)
 
 
 def _uv_sphere(stacks: int = 24, slices: int = 24, radius: float = 15.0) -> Mesh:
@@ -1153,3 +1262,359 @@ def test_coarse_pruning_and_height_first_contact_filter():
     assert all(t < 12 for t in read_indices), f"unexpected normal reads for floating triangles: {read_indices}"
 
 
+# ---------------------------------------------------------------- bounded grid & non-finite guards
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("span", [1e8, 1e20])
+def test_render_extreme_coordinates_finishes_with_bounded_grid(span):
+    from tests.mesh_shapes import make_mesh
+
+    m = make_mesh([(0.0, 0.0, 0.0), (span, 0.0, 0.0), (0.0, span, 0.0)], [(0, 1, 2)])
+    img = render(m, IDENTITY, 120, 90, view="iso", grid=True)
+    assert img.png()[:8] == b"\x89PNG\r\n\x1a\n"
+    assert _count(img, MODEL) > 0
+
+
+def test_render_preserves_10mm_and_50mm_grid_for_normal_models():
+    for m in (box(20, 20, 20), box(400, 400, 20), box(900, 900, 20)):
+        got = render(m, IDENTITY, 120, 90, view="iso", grid=True)
+        want = _reference_render(m, IDENTITY, 120, 90, view="iso", grid=True)
+        assert got.pixels == want.pixels
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    "verts",
+    [
+        [(-1e308, 0.0, 0.0), (1e308, 0.0, 0.0), (0.0, 1e308, 0.0)],
+        [(0.0, 0.0, 0.0), (float("nan"), 0.0, 0.0), (0.0, 10.0, 0.0)],
+        [(0.0, 0.0, 0.0), (float("inf"), 0.0, 0.0), (0.0, 10.0, 0.0)],
+        [(0.0, 0.0, 0.0), (float("-inf"), 0.0, 0.0), (0.0, 10.0, 0.0)],
+    ],
+)
+def test_render_nonfinite_and_overflowing_in_memory_meshes_return_blank(verts):
+    from tests.mesh_shapes import make_mesh
+
+    m = make_mesh(verts, [(0, 1, 2)])
+    img = render(m, IDENTITY, 60, 40, view="iso", grid=True)
+    assert img.pixels == Image.blank(60, 40, BACKGROUND).pixels
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    ("kind", "coord"),
+    [
+        ("ascii_stl", 1e20),
+        ("ascii_stl", 1e8),
+        ("binary_stl", 1e20),
+        ("obj", 1e20),
+        ("obj", 1e8),
+        ("3mf", 1e20),
+        ("3mf", 1e8),
+    ],
+)
+def test_preview_extreme_coordinates_across_formats(tmp_path, kind, coord):
+    import argparse
+
+    from bambu_cli.commands.orient import cmd_preview
+    from tests.mesh_shapes import make_mesh
+
+    if kind == "ascii_stl":
+        src = tmp_path / f"extreme_{coord:.0e}.stl"
+        src.write_text(
+            f"solid tiny\n"
+            f"  facet normal 0 0 1\n"
+            f"    outer loop\n"
+            f"      vertex 0 0 0\n"
+            f"      vertex {coord} 0 0\n"
+            f"      vertex 0 {coord} 0\n"
+            f"    endloop\n"
+            f"  endfacet\n"
+            f"endsolid tiny\n"
+        )
+    elif kind == "binary_stl":
+        src = tmp_path / f"extreme_{coord:.0e}_bin.stl"
+        rec = struct.pack("<12fH", 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, coord, 0.0, 0.0, 0.0, coord, 0.0, 0)
+        src.write_bytes(b"\0" * 80 + struct.pack("<I", 1) + rec)
+    elif kind == "obj":
+        src = tmp_path / f"extreme_{coord:.0e}.obj"
+        src.write_text(f"v 0 0 0\nv {coord} 0 0\nv 0 {coord} 0\nf 1 2 3\n")
+    else:
+        m = make_mesh([(0.0, 0.0, 0.0), (coord, 0.0, 0.0), (0.0, coord, 0.0)], [(0, 1, 2)])
+        src = tmp_path / f"extreme_{coord:.0e}.3mf"
+        write_3mf(src, {"1": m}, [("1", None)])
+
+    out = tmp_path / f"out_{kind}_{coord:.0e}.png"
+    args = argparse.Namespace(file=str(src), json=False, orient=None, face=None, rotate=None, output=str(out))
+    result = cmd_preview(args)
+    assert result == str(out)
+    assert out.is_file()
+    assert out.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("bad_str", ["nan", "inf", "-inf", "1e500"])
+def test_text_loaders_reject_nonfinite_coordinates(tmp_path, bad_str):
+    from bambu_cli.mesh.formats import load_obj
+
+    stl = tmp_path / "bad.stl"
+    stl.write_text(
+        f"solid x\n  facet normal 0 0 1\n    outer loop\n"
+        f"      vertex 0 0 0\n      vertex {bad_str} 0 0\n      vertex 0 1 0\n"
+        f"    endloop\n  endfacet\nendsolid x\n"
+    )
+    with pytest.raises(MeshError, match="non-finite"):
+        load_stl(str(stl))
+
+    obj = tmp_path / "bad.obj"
+    obj.write_text(f"v 0 0 0\nv {bad_str} 0 0\nv 0 1 0\nf 1 2 3\n")
+    with pytest.raises(MeshError, match="non-finite"):
+        load_obj(str(obj))
+
+    xml_vert = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        f'<object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="{bad_str}" y="0" z="0"/>'
+        '<vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/>'
+        '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>'
+    )
+    p_vert = write_3mf(tmp_path / "bad_v.3mf", {}, [], xml=xml_vert)
+    with pytest.raises(MeshError, match="Non-finite"):
+        load_3mf(p_vert)
+
+    xml_xf = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        '<object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/>'
+        '<vertex x="0" y="1" z="0"/></vertices><triangles><triangle v1="0" v2="1" v3="2"/>'
+        f'</triangles></mesh></object></resources><build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 {bad_str} 0 0"/>'
+        "</build></model>"
+    )
+    p_xf = write_3mf(tmp_path / "bad_xf.3mf", {}, [], xml=xml_xf)
+    with pytest.raises(MeshError, match="Non-finite"):
+        load_3mf(p_xf)
+
+
+@pytest.mark.security
+@pytest.mark.parametrize("bad_val", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("slot", [0, 1, 2])
+def test_binary_stl_rejects_nonfinite_coordinates(tmp_path, bad_val, slot):
+    verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+    verts[slot][0] = bad_val
+    rec = struct.pack("<12fH", 0.0, 0.0, 1.0, *verts[0], *verts[1], *verts[2], 0)
+    path = tmp_path / "bad_bin.stl"
+    path.write_bytes(b"\0" * 80 + struct.pack("<I", 1) + rec)
+    with pytest.raises(MeshError, match="non-finite"):
+        load_stl(str(path))
+
+
+def _brute_extents(mesh: Mesh, d: tuple[float, float, float]) -> tuple[float, float]:
+    verts = mesh._vertex_tuples()
+    a, b, c = d
+    x0, y0, z0 = verts[0]
+    lo = hi = a * x0 + b * y0 + c * z0
+    for x, y, z in verts:
+        v = a * x + b * y + c * z
+        if v < lo:
+            lo = v
+        elif v > hi:
+            hi = v
+    return lo, hi
+
+
+def _subdivide_mesh(mesh: Mesh, copies_x: int, copies_y: int, dx: float, dy: float) -> Mesh:
+    """Tile a mesh on a grid to exceed the spatial-cell vertex threshold."""
+    from array import array
+
+    xs = array("d")
+    ys = array("d")
+    zs = array("d")
+    tris = array("l")
+    for ix in range(copies_x):
+        ox = ix * dx
+        for iy in range(copies_y):
+            oy = iy * dy
+            off = len(xs)
+            xs.extend(x + ox for x in mesh.xs)
+            ys.extend(y + oy for y in mesh.ys)
+            zs.extend(mesh.zs)
+            tris.extend(i + off for i in mesh.tris)
+    return Mesh(xs, ys, zs, tris)
+
+
+def _open_hemisphere(stacks: int, slices: int, radius: float = 20.0) -> Mesh:
+    import math
+    from array import array
+
+    xs = array("d", [0.0])
+    ys = array("d", [0.0])
+    zs = array("d", [radius])
+    tris = array("l")
+    for i in range(1, stacks + 1):
+        phi = (math.pi * 0.5) * i / stacks
+        sp, cp = math.sin(phi), math.cos(phi)
+        for j in range(slices):
+            theta = 2.0 * math.pi * j / slices
+            xs.append(radius * sp * math.cos(theta))
+            ys.append(radius * sp * math.sin(theta))
+            zs.append(radius * cp)
+    for j in range(slices):
+        tris.extend((0, 1 + j, 1 + (j + 1) % slices))
+    for i in range(stacks - 1):
+        r0 = 1 + i * slices
+        r1 = 1 + (i + 1) * slices
+        for j in range(slices):
+            jn = (j + 1) % slices
+            tris.extend((r0 + j, r1 + j, r1 + jn, r0 + j, r1 + jn, r0 + jn))
+    return Mesh(xs, ys, zs, tris)
+
+
+def test_spatial_extent_pruning_bit_for_bit_identical_to_linear_scan():
+    from array import array
+
+    from bambu_cli.mesh.geometry import normalize
+
+    # Degenerate zero-thickness flat plate (0-span Z, >= 512 vertices)
+    n_grid = 25  # 625 vertices
+    flat_xs = array("d", (float(i) * 1.3 - 15.0 for i in range(n_grid) for _ in range(n_grid)))
+    flat_ys = array("d", (float(j) * 0.9 - 10.0 for _ in range(n_grid) for j in range(n_grid)))
+    flat_zs = array("d", (4.25 for _ in range(n_grid * n_grid)))
+    flat_plate = Mesh(flat_xs, flat_ys, flat_zs, array("l", [0, 1, 2]))
+
+    # Collinear vertices (0-span X and Y, >= 512 vertices)
+    collinear = Mesh(
+        array("d", (2.5 for _ in range(600))),
+        array("d", (-3.0 for _ in range(600))),
+        array("d", (float(i) * 0.1 - 30.0 for i in range(600))),
+        array("l", [0, 1, 2]),
+    )
+
+    # Single-point degenerate mesh (0-span X, Y, and Z, >= 512 vertices)
+    point_cloud = Mesh(
+        array("d", (1.25 for _ in range(600))),
+        array("d", (-2.5 for _ in range(600))),
+        array("d", (3.75 for _ in range(600))),
+        array("l", [0, 1, 2]),
+    )
+
+    # Dense concave rotated part
+    dense_concave = (
+        _subdivide_mesh(flared_on_stem(), 6, 6, 35.0, 35.0)
+        .rotated(rotation_about("x", 27.0))
+        .rotated(rotation_about("y", 19.0))
+        .rotated(rotation_about("z", 41.0))
+    )
+
+    meshes = [
+        _uv_sphere(stacks=32, slices=32, radius=1.0),
+        _subdivide_mesh(box(10.0, 20.0, 15.0), 8, 8, 12.0, 22.0),
+        _subdivide_mesh(thin_plate(), 8, 8, 45.0, 45.0),
+        box(20.0, 15.0, 10.0),  # below threshold
+        thin_plate(),  # below threshold
+        flat_plate,
+        collinear,
+        point_cloud,
+        _open_hemisphere(stacks=24, slices=32, radius=20.0),
+        dense_concave,
+    ]
+
+    # Directions covering all 8 sign octants plus axis-adjacent angles
+    raw_dirs = [
+        (0.37, 0.59, 0.71),
+        (-0.37, 0.59, 0.71),
+        (0.37, -0.59, 0.71),
+        (0.37, 0.59, -0.71),
+        (-0.37, -0.59, 0.71),
+        (-0.37, 0.59, -0.71),
+        (0.37, -0.59, -0.71),
+        (-0.37, -0.59, -0.71),
+        (0.999, -0.03, 0.03),
+        (0.0, 0.6, -0.8),
+    ]
+    dirs = [normalize(d) for d in raw_dirs]
+
+    for mesh in meshes:
+        for d in dirs:
+            assert mesh._project_extents(d) == _brute_extents(mesh, d)
+        for i in range(0, len(dirs), 2):
+            d0, d1 = dirs[i], dirs[i + 1]
+            assert mesh._project_extents_pair(d0, d1) == (*_brute_extents(mesh, d0), *_brute_extents(mesh, d1))
+
+
+def test_spatial_extent_pruning_inspects_small_fraction_of_vertices():
+    from bambu_cli.mesh.geometry import normalize
+
+    sphere = _uv_sphere(stacks=48, slices=48, radius=25.0)
+    cells = sphere._get_spatial_cells()
+    assert cells is not None
+
+    inspected = 0
+
+    class _CountingVerts(list):
+        def __iter__(self):
+            nonlocal inspected
+            inspected += len(self)
+            return super().__iter__()
+
+    sphere._spatial_cells = tuple((aabb, _CountingVerts(cv)) for aabb, cv in cells)
+
+    dirs = [
+        normalize((0.37, 0.59, 0.71)),
+        normalize((-0.61, 0.42, -0.67)),
+        normalize((0.81, -0.51, 0.29)),
+        normalize((-0.23, -0.74, 0.63)),
+    ]
+    for d in dirs:
+        assert sphere._project_extents(d) == _brute_extents(sphere, d)
+
+    avg_fraction = inspected / (len(dirs) * sphere.vertex_count)
+    assert avg_fraction < 0.25, f"expected cell pruning to scan <25% of vertices, scanned {avg_fraction:.1%}"
+
+    # Verify _project_extents_pair also uses cell pruning and scans a small fraction.
+    inspected = 0
+    assert sphere._project_extents_pair(dirs[0], dirs[1]) == (
+        *_brute_extents(sphere, dirs[0]),
+        *_brute_extents(sphere, dirs[1]),
+    )
+    pair_fraction = inspected / (2 * sphere.vertex_count)
+    assert pair_fraction < 0.25, f"expected pair pruning to scan <25% of vertices, scanned {pair_fraction:.1%}"
+
+
+def test_spatial_cells_threshold_invalidation_and_empty_error():
+    empty = Mesh.empty()
+    with pytest.raises(MeshError):
+        empty._project_extents((0.5, 0.5, 0.7))
+    with pytest.raises(MeshError):
+        empty._project_extents_pair((0.5, 0.5, 0.7), (-0.5, 0.5, 0.7))
+
+    # Small mesh below threshold never builds spatial cells.
+    small = box(10.0, 20.0, 30.0)
+    assert small._project_extents((0.6, 0.8, 0.0)) == _brute_extents(small, (0.6, 0.8, 0.0))
+    assert small._spatial_cells is None
+
+    # Dense mesh builds spatial cells lazily and invalidates when vertex lengths change.
+    sphere = _uv_sphere(stacks=24, slices=24, radius=10.0)
+    assert sphere._spatial_cells is None
+    d = (0.6, 0.8, 0.0)
+    lo0, hi0 = sphere._project_extents(d)
+    cells_before = sphere._spatial_cells
+    assert cells_before is not None
+    # Second call reuses the cached spatial index.
+    assert sphere._project_extents(d) == (lo0, hi0)
+    assert sphere._spatial_cells is cells_before
+
+    # Appending an extremal vertex invalidates and rebuilds the spatial index.
+    sphere.xs.append(100.0)
+    sphere.ys.append(100.0)
+    sphere.zs.append(0.0)
+    lo1, hi1 = sphere._project_extents(d)
+    assert sphere._spatial_cells is not None
+    assert sphere._spatial_cells is not cells_before
+    assert (lo1, hi1) == _brute_extents(sphere, d)
+    assert hi1 > hi0
+
+    # Truncating below threshold clears cached spatial cells and falls back to linear scan.
+    del sphere.xs[10:]
+    del sphere.ys[10:]
+    del sphere.zs[10:]
+    assert sphere._project_extents(d) == _brute_extents(sphere, d)
+    assert sphere._spatial_cells is None

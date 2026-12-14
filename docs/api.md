@@ -110,8 +110,9 @@ form when looking a code up; the human-readable log line shows both.
 | [`status_event.json`](schemas/status_event.json) | `status --monitor --json` NDJSON events |
 | [`doctor.json`](schemas/doctor.json) | `doctor` |
 | [`preflight.json`](schemas/preflight.json) | `preflight` |
-| [`config_cmd.json`](schemas/config_cmd.json) | `config show` / `config validate` |
+| [`config_cmd.json`](schemas/config_cmd.json) | `config show` / `validate` / `list` / `use` / `remove` |
 | [`download.json`](schemas/download.json) | `download` success |
+| [`file_list.json`](schemas/file_list.json) | `download` / `job` / `send --list-files` catalog |
 | [`slice.json`](schemas/slice.json) | `slice` success |
 | [`slice_list_settings.json`](schemas/slice_list_settings.json) | `slice --list-settings` |
 | [`orient.json`](schemas/orient.json) | `orient` (ranked faces, selected pose) |
@@ -412,10 +413,13 @@ Archive downloads may also include `archive_entry`. Errors redact `source` /
 
 ### `config`
 
-`config show` and `config validate` share [`config_cmd.json`](schemas/config_cmd.json)
-(named `config_cmd` so the schema is not blocked by a `config.json` gitignore).
+`config show`, `config validate`, `config list`, `config use`, and `config remove`
+share [`config_cmd.json`](schemas/config_cmd.json) (named `config_cmd` so the schema
+is not blocked by a `config.json` gitignore).
 
-Show (secrets redacted):
+- **`show`** (secrets redacted): prints the full redacted `config.json`, or scopes
+  output to one resolved profile when `--printer <name>` or `PLATE_PRINTER` is set
+  (including `"printer": "<name>"`):
 
 ```json
 {
@@ -430,7 +434,19 @@ Show (secrets redacted):
 }
 ```
 
-Validate includes `checks[]`, `ok`, `errors`, `warnings`, `exit_code`, and `strict`.
+- **`validate`**: includes `checks[]`, `ok`, `errors`, `warnings`, `exit_code`,
+  `strict`, and optional `printer` (when scoped via `--printer` / `PLATE_PRINTER`;
+  otherwise validates all configured profiles in `printers`).
+- **`list`**: lists configured printer profiles (`default_printer`, `printers[]`
+  entries with `name`, `default`, `printer_ip`, `model`, `nozzle`, and
+  `access_code_storage`).
+- **`use <name>`**: sets `default_printer` in `config.json` and returns `printer`
+  and `default_printer`.
+- **`remove <name> --confirm`**: removes a named profile from `printers` and returns
+  `removed`, `remaining_printers`, and `default_printer` (omitted when cleared
+  because two or more profiles remain without a default, or zero remain). Without
+  `--confirm`, exits `5` with `"status": "confirmation_required"`, `printer`, and
+  `next_command: ["config", "remove", "<name>", "--confirm", "--json"]`.
 
 ### `job` / `send`
 
@@ -616,6 +632,8 @@ sending the image to a user.
 
 ## Global API flags
 
+- **Printer selection** (multi-printer `printers` / `default_printer` in `config.json`):
+  - `--printer <name>`: target a named printer profile (may appear before or after the subcommand; falls back to `PLATE_PRINTER` env var, then `default_printer` in `config.json`).
 - **Timeouts** (also optional config keys):
   - `--network-timeout <seconds>`
   - `--slicer-timeout <seconds>`

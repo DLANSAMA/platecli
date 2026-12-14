@@ -135,6 +135,11 @@ PHYSICAL_COMMANDS = {
 # "uploaded_not_printed" (bambu_cli/job/orchestrate.py). Deliberate.
 NON_REFUSING_CONFIRM_COMMANDS = {"job", "send"}
 
+# Subcommands whose --confirm gate applies to a specific destructive sub-action
+# against local config.json (`config remove`), covered in test_printer_profiles.py
+# and test_schema_validation.py.
+CONFIG_CONFIRM_COMMANDS = {"config"}
+
 
 def _subcommands_with_confirm():
     parser = build_parser()
@@ -150,7 +155,9 @@ def _subcommands_with_confirm():
 
 def test_confirm_flag_inventory_matches_physical_commands():
     """A new --confirm command must be classified here, or this fails."""
-    assert _subcommands_with_confirm() == set(PHYSICAL_COMMANDS) | NON_REFUSING_CONFIRM_COMMANDS
+    assert _subcommands_with_confirm() == (
+        set(PHYSICAL_COMMANDS) | NON_REFUSING_CONFIRM_COMMANDS | CONFIG_CONFIRM_COMMANDS
+    )
 
 
 @pytest.mark.parametrize("cmd", sorted(PHYSICAL_COMMANDS))
