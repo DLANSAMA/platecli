@@ -274,7 +274,7 @@ class PrepareScreen(Screen):
                 yield Static("", id="settings-summary", markup=False)
                 yield Static("", id="orient-summary", markup=False)
                 yield Static("", id="file-summary", markup=False)
-            with FormScroll(id="prepare-output"):
+            with FormScroll(id="prepare-output", focus_when_overflowing=True):
                 yield BusyStatus(id="prepare-busy")
                 yield Static(_RESULTS_PLACEHOLDER, id="prepare-status", markup=False)
                 yield Button("Cancel", id="cancel-button", variant="error", compact=True, disabled=True)

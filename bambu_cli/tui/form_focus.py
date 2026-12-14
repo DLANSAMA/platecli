@@ -28,10 +28,51 @@ class FormScroll(VerticalScroll):
     Prevents the scroll container itself from becoming an invisible keyboard
     tab stop (WCAG 2.2 SC 2.4.7 / SC 2.4.3) while allowing child controls to
     receive focus and scroll into view automatically.
+
+    When ``focus_when_overflowing=True``, the container becomes focusable only
+    while it overflows vertically and contains no displayed, focusable
+    descendant — preserving keyboard scroll access to overflowing read-only
+    content without adding an empty Tab stop.
     """
 
     can_focus = False
     can_focus_children = True
+
+    def __init__(
+        self,
+        *children: Widget,
+        focus_when_overflowing: bool = False,
+        name: str | None = None,
+        id: str | None = None,
+        classes: str | None = None,
+        disabled: bool = False,
+        can_focus: bool | None = None,
+        can_focus_children: bool | None = None,
+        can_maximize: bool | None = None,
+    ) -> None:
+        super().__init__(
+            *children,
+            name=name,
+            id=id,
+            classes=classes,
+            disabled=disabled,
+            can_focus=can_focus,
+            can_focus_children=can_focus_children,
+            can_maximize=can_maximize,
+        )
+        self._focus_when_overflowing = focus_when_overflowing
+
+    def allow_focus(self) -> bool:
+        if not self._focus_when_overflowing:
+            return super().allow_focus()
+        if self.max_scroll_y <= 0:
+            return False
+        return not any(child.display and child.focusable for child in self.walk_children(Widget, with_self=False))
+
+    def watch_show_vertical_scrollbar(self, show: bool) -> None:
+        if not self._focus_when_overflowing or show or not self.has_focus or not self.is_mounted:
+            return
+        self.screen.focus_next()
 
 
 class ErrorBannerScroll(VerticalScroll):
