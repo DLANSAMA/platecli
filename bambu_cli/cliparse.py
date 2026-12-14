@@ -16,8 +16,12 @@ argparse's own ``self.exit`` so ``bambu_cli.cli`` stays the only module holding
 ``sys.exit`` (a blocking CI grep).
 """
 
+from __future__ import annotations
+
 import argparse
 import sys
+from collections.abc import Callable, Sequence
+from typing import NamedTuple
 
 from bambu_cli.constants import DEFAULT_MAX_DOWNLOAD_MB, DEFAULT_ORIENT_MODE, EXIT_COMMAND_ERROR
 from bambu_cli.printer_models import supported_models_text
@@ -312,7 +316,9 @@ def _add_job_arguments(parser):
     parser.add_argument("--copies", type=int, default=1, help="Number of copies to arrange on plate (default: 1)")
     parser.add_argument("--use-ams", action="store_true", help="Enable AMS")
     parser.add_argument(
-        "--ams-mapping", type=str, help="AMS slot mapping with zero-or-positive indexes, e.g., '1' or '0,1,2'"
+        "--ams-mapping",
+        type=str,
+        help="AMS tray mapping: labels (A1-D4) or zero-or-positive indexes (0-15), e.g., 'A1,B2' or '0,5'",
     )
     parser.add_argument("--timelapse", action="store_true", help="Enable timelapse")
     parser.add_argument("--skip-bed-leveling", action="store_true", help="Skip bed leveling")
@@ -357,7 +363,7 @@ def first_run_text() -> str:
     )
 
 
-def get_global_parser():
+def _build_global_parser(*, include_json: bool = True) -> argparse.ArgumentParser:
     global_parser = argparse.ArgumentParser(add_help=False)
     global_parser.add_argument(
         "-v", "--verbose", action="store_true", default=argparse.SUPPRESS, help="Enable debug logging"
@@ -371,12 +377,13 @@ def get_global_parser():
             "It is not a protocol test of MQTT/FTPS"
         ),
     )
-    global_parser.add_argument(
-        "--json",
-        action="store_true",
-        default=argparse.SUPPRESS,
-        help="Emit JSON for commands that support it; may appear before the subcommand",
-    )
+    if include_json:
+        global_parser.add_argument(
+            "--json",
+            action="store_true",
+            default=argparse.SUPPRESS,
+            help="Emit JSON for commands that support it; may appear before the subcommand",
+        )
     global_parser.add_argument(
         "--network-timeout",
         type=positive_seconds,
@@ -413,16 +420,21 @@ def get_global_parser():
     return global_parser
 
 
-def build_parser():
-    parser = JsonArgumentParser(
-        description="Bambu Lab local printer control",
-        epilog="Tip: 'plate go' walks you through printing from a URL.",
-        parents=[get_global_parser()],
-    )
-    parser.add_argument("--version", action="store_true", help="Print version and exit")
-    sub = parser.add_subparsers(dest="cmd", parser_class=JsonArgumentParser)
+def get_global_parser():
+    return _build_global_parser(include_json=True)
 
-    p_status = sub.add_parser("status", parents=[get_global_parser()], help="Get printer status")
+
+class _CommandSpec(NamedTuple):
+    help: str
+    configure: Callable[[argparse.ArgumentParser], None]
+    overrides_json: bool = False
+
+
+def _configure_noop(_parser: argparse.ArgumentParser) -> None:
+    pass
+
+
+def _configure_status(p_status: argparse.ArgumentParser) -> None:
     p_status.add_argument(
         "--json",
         action="store_true",
@@ -433,43 +445,51 @@ def build_parser():
         "--wait", "--monitor", action="store_true", dest="monitor", help="Monitor print status until completion"
     )
 
-    p_light = sub.add_parser("light", parents=[get_global_parser()], help="Control chamber light")
+
+def _configure_light(p_light: argparse.ArgumentParser) -> None:
     p_light.add_argument("action", choices=["on", "off"])
     p_light.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable light summary"
     )
 
-    p_pause = sub.add_parser("pause", parents=[get_global_parser()], help="Pause current print")
+
+def _configure_pause(p_pause: argparse.ArgumentParser) -> None:
     p_pause.add_argument("--confirm", action="store_true", help="Confirm pausing the running print")
     p_pause.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable pause summary"
     )
-    p_resume = sub.add_parser("resume", parents=[get_global_parser()], help="Resume paused print")
+
+
+def _configure_resume(p_resume: argparse.ArgumentParser) -> None:
     p_resume.add_argument("--confirm", action="store_true", help="Confirm resuming the paused print")
     p_resume.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable resume summary"
     )
 
-    p_stop = sub.add_parser("stop", parents=[get_global_parser()], help="Stop current print")
+
+def _configure_stop(p_stop: argparse.ArgumentParser) -> None:
     p_stop.add_argument("--confirm", action="store_true", help="Confirm stop")
 
-    p_ams = sub.add_parser(
-        "ams", parents=[get_global_parser()], help="AMS control: status, filament settings, slot switch"
-    )
-    ams_sub = p_ams.add_subparsers(dest="ams_action", required=True)
 
-    p_ams_status = ams_sub.add_parser(
-        "status", parents=[get_global_parser()], help="Show AMS trays: filament, colour, remaining, active"
-    )
+def _configure_ams_status(p_ams_status: argparse.ArgumentParser) -> None:
     p_ams_status.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
     )
 
-    p_ams_set = ams_sub.add_parser(
-        "set", parents=[get_global_parser()], help="Edit a slot's filament type, colour and nozzle temps"
+
+def _configure_ams_set(p_ams_set: argparse.ArgumentParser) -> None:
+    p_ams_set.add_argument(
+        "--unit",
+        type=int,
+        default=None,
+        help="AMS unit index, 0-3 (optional; inferred from tray label or flat slot)",
     )
-    p_ams_set.add_argument("--unit", type=int, default=0, help="AMS unit index (default 0)")
-    p_ams_set.add_argument("--slot", type=int, required=True, help="AMS slot index, 0-15")
+    p_ams_set.add_argument(
+        "--slot",
+        type=str,
+        required=True,
+        help="AMS tray label (A1-D4) or flat slot index (0-15; 0-3 with --unit)",
+    )
     p_ams_set.add_argument("--type", dest="tray_type", required=True, help="Filament type, e.g. PLA or PETG")
     p_ams_set.add_argument("--color", help="Filament colour, 6 or 8 hex digits (RRGGBB or RRGGBBAA)")
     p_ams_set.add_argument(
@@ -486,40 +506,81 @@ def build_parser():
         "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
     )
 
-    p_ams_change = ams_sub.add_parser(
-        "change", parents=[get_global_parser()], help="Switch to another AMS slot (feeds filament)"
+
+def _configure_ams_change(p_ams_change: argparse.ArgumentParser) -> None:
+    p_ams_change.add_argument(
+        "--unit",
+        type=int,
+        default=None,
+        help="AMS unit index, 0-3 (optional; inferred from tray label or flat slot)",
     )
-    p_ams_change.add_argument("--unit", type=int, default=0, help="AMS unit index (default 0)")
-    p_ams_change.add_argument("--slot", type=int, required=True, help="AMS slot index, 0-15")
+    p_ams_change.add_argument(
+        "--slot",
+        type=str,
+        required=True,
+        help="AMS tray label (A1-D4) or flat slot index (0-15; 0-3 with --unit)",
+    )
     p_ams_change.add_argument("--temp", type=int, help="Nozzle target temperature to heat before feeding")
     p_ams_change.add_argument("--confirm", action="store_true", help="Confirm switching slots")
     p_ams_change.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
     )
 
-    p_ams_retry = ams_sub.add_parser(
-        "retry-load",
-        parents=[get_global_parser()],
-        help="After a runout pause: retry the load; the printer auto-matches a backup spool",
-    )
+
+def _configure_ams_retry_load(p_ams_retry: argparse.ArgumentParser) -> None:
     p_ams_retry.add_argument("--confirm", action="store_true", help="Confirm feeding filament")
     p_ams_retry.add_argument(
         "--json", action="store_true", default=argparse.SUPPRESS, help="Emit machine-readable AMS summary"
     )
 
-    p_upload = sub.add_parser("upload", parents=[get_global_parser()], help="Upload file to printer")
+
+AMS_COMMAND_SPECS: dict[str, _CommandSpec] = {
+    "status": _CommandSpec(
+        "Show AMS trays: filament, colour, remaining, active", _configure_ams_status, overrides_json=True
+    ),
+    "set": _CommandSpec(
+        "Edit a slot's filament type, colour and nozzle temps", _configure_ams_set, overrides_json=True
+    ),
+    "change": _CommandSpec("Switch to another AMS slot (feeds filament)", _configure_ams_change, overrides_json=True),
+    "retry-load": _CommandSpec(
+        "After a runout pause: retry the load; the printer auto-matches a backup spool",
+        _configure_ams_retry_load,
+        overrides_json=True,
+    ),
+}
+
+
+def _configure_ams_subparsers(
+    p_ams: argparse.ArgumentParser,
+    *,
+    global_parser_no_json: argparse.ArgumentParser,
+    ams_action: str | None = None,
+) -> None:
+    ams_sub = p_ams.add_subparsers(dest="ams_action", required=True)
+    if ams_action is not None and ams_action in AMS_COMMAND_SPECS:
+        spec = AMS_COMMAND_SPECS[ams_action]
+        p_action = ams_sub.add_parser(ams_action, parents=[global_parser_no_json], help=spec.help)
+        spec.configure(p_action)
+        return
+    for action_name, spec in AMS_COMMAND_SPECS.items():
+        p_action = ams_sub.add_parser(action_name, parents=[global_parser_no_json], help=spec.help)
+        spec.configure(p_action)
+
+
+def _configure_upload(p_upload: argparse.ArgumentParser) -> None:
     p_upload.add_argument("file", help="Path to .3mf or .gcode file")
     p_upload.add_argument("--dry-run", action="store_true", help="Validate connectivity without uploading")
 
-    sub.add_parser("files", parents=[get_global_parser()], help="List files on printer")
 
-    p_print = sub.add_parser("print", parents=[get_global_parser()], help="Start printing a file on printer")
+def _configure_print(p_print: argparse.ArgumentParser) -> None:
     p_print.add_argument("file", help="Filename on printer (e.g. model.3mf)")
     p_print.add_argument("--confirm", action="store_true", help="Confirm print start")
     p_print.add_argument("--dry-run", action="store_true", help="Validate file existence without printing")
     p_print.add_argument("--use-ams", action="store_true", help="Enable AMS")
     p_print.add_argument(
-        "--ams-mapping", type=str, help="AMS slot mapping with zero-or-positive indexes, e.g., '1' or '0,1,2'"
+        "--ams-mapping",
+        type=str,
+        help="AMS tray mapping: labels (A1-D4) or zero-or-positive indexes (0-15), e.g., 'A1,B2' or '0,5'",
     )
     p_print.add_argument("--timelapse", action="store_true", help="Enable timelapse")
     p_print.add_argument("--skip-bed-leveling", action="store_true", help="Skip bed leveling")
@@ -530,36 +591,13 @@ def build_parser():
         help="Plate of a multi-plate 3MF to print (default: for job/send, the only sliced plate or plate 1; for print, plate 1)",
     )
 
-    p_job = sub.add_parser(
-        "job",
-        parents=[get_global_parser()],
-        help="One-shot URL/local file workflow: download, slice, upload, optionally print",
-    )
-    _add_job_arguments(p_job)
 
-    p_send = sub.add_parser(
-        "send", parents=[get_global_parser()], help="Alias for job, with agent-friendly URL/local file workflow"
-    )
-    _add_job_arguments(p_send)
-
-    sub.add_parser(
-        "tui",
-        parents=[get_global_parser()],
-        help="Live full-screen view of the printer (needs the 'tui' extra)",
-    )
-
-    p_go = sub.add_parser(
-        "go",
-        parents=[get_global_parser()],
-        help=(
-            "Guided print: paste a model URL or file, answer a few questions, print. "
-            "OrcaSlicer still does the slicing; you just never learn its flags"
-        ),
-    )
+def _configure_go(p_go: argparse.ArgumentParser) -> None:
     p_go.add_argument("source", nargs="?", help="Model URL or local file (skips the first prompt)")
     _add_orient_args(p_go)
 
-    p_slice = sub.add_parser("slice", parents=[get_global_parser()], help="Slice a model file into .3mf")
+
+def _configure_slice(p_slice: argparse.ArgumentParser) -> None:
     p_slice.add_argument("file", nargs="?", help="Path to .stl, .step, .stp, .obj, or .3mf file")
     p_slice.add_argument(
         "--quality",
@@ -609,28 +647,24 @@ def build_parser():
         help="List every settable OrcaSlicer process/filament setting and exit (pair with --json for agents).",
     )
 
-    p_orient = sub.add_parser(
-        "orient",
-        parents=[get_global_parser()],
-        help="Rank the faces a model can lie on and show the pose the flags pick (no slicing)",
-    )
+
+def _configure_orient(p_orient: argparse.ArgumentParser) -> None:
     p_orient.add_argument("file", help="Path to .stl, .obj, .step/.stp, or unsliced .3mf file")
     _add_orient_args(p_orient)
 
-    p_preview = sub.add_parser(
-        "preview",
-        parents=[get_global_parser()],
-        help="Draw the model's pose and its ranked faces into a PNG (no slicing)",
-    )
+
+def _configure_preview(p_preview: argparse.ArgumentParser) -> None:
     p_preview.add_argument("file", help="Path to .stl, .obj, .step/.stp, or unsliced .3mf file")
     p_preview.add_argument("--output", help="PNG file or directory (default: <model>_preview.png beside the model)")
     _add_orient_args(p_preview)
 
-    p_gc = sub.add_parser("gcode", parents=[get_global_parser()], help="Send raw G-code to printer")
+
+def _configure_gcode(p_gc: argparse.ArgumentParser) -> None:
     p_gc.add_argument("code", help="G-code command (e.g. 'M104 S220')")
     p_gc.add_argument("--confirm", action="store_true", help="Confirm sending raw G-code to the printer")
 
-    p_dl = sub.add_parser("download", parents=[get_global_parser()], help="Download model/print file from URL")
+
+def _configure_download(p_dl: argparse.ArgumentParser) -> None:
     p_dl.add_argument("url", help="Printables page, simple HTML page, direct model/print URL, or ZIP URL")
     p_dl.add_argument("--name", help="Save as filename (default: from URL)")
     p_dl.add_argument("--output", help="Output directory (default: system temp dir)")
@@ -641,11 +675,13 @@ def build_parser():
         help=f"Maximum download and ZIP extraction size in MB (default: {DEFAULT_MAX_DOWNLOAD_MB})",
     )
 
-    p_del = sub.add_parser("delete", parents=[get_global_parser()], help="Delete a file from printer")
+
+def _configure_delete(p_del: argparse.ArgumentParser) -> None:
     p_del.add_argument("file", help="Filename on printer to delete")
     p_del.add_argument("--confirm", action="store_true", help="Confirm deletion")
 
-    p_snap = sub.add_parser("snapshot", parents=[get_global_parser()], help="Capture camera snapshot")
+
+def _configure_snapshot(p_snap: argparse.ArgumentParser) -> None:
     p_snap.add_argument("--output", help="Output file path (default: printer_snapshot.jpg)")
     p_snap.add_argument(
         "--unique",
@@ -667,23 +703,16 @@ def build_parser():
         ),
     )
 
-    p_doc = sub.add_parser(
-        "doctor", parents=[get_global_parser()], help="Run health check and discover printer capabilities"
-    )
+
+def _configure_doctor(p_doc: argparse.ArgumentParser) -> None:
     p_doc.add_argument("--output", help="Path to write printer_capabilities.json (default: system temp dir)")
 
-    p_preflight = sub.add_parser(
-        "preflight",
-        parents=[get_global_parser()],
-        help="Check local install/config readiness without contacting printer",
-    )
+
+def _configure_preflight(p_preflight: argparse.ArgumentParser) -> None:
     p_preflight.add_argument("--strict", action="store_true", help="Treat warnings as failures")
 
-    p_config = sub.add_parser(
-        "config",
-        parents=[get_global_parser()],
-        help="Show, validate, list, switch, or remove printer profiles in config.json",
-    )
+
+def _configure_config(p_config: argparse.ArgumentParser) -> None:
     p_config.add_argument(
         "action",
         choices=["show", "validate", "list", "use", "remove"],
@@ -700,11 +729,8 @@ def build_parser():
     )
     p_config.add_argument("--strict", action="store_true", help="validate: treat warnings as failures")
 
-    p_setup = sub.add_parser(
-        "setup",
-        parents=[get_global_parser()],
-        help="Guided or non-interactive setup to discover printer and create config",
-    )
+
+def _configure_setup(p_setup: argparse.ArgumentParser) -> None:
     p_setup.add_argument("--printer-ip", help="Printer IP address or hostname for non-interactive setup")
     p_setup.add_argument("--serial", help="Printer serial number for non-interactive setup")
     p_setup.add_argument(
@@ -740,4 +766,162 @@ def build_parser():
         help="Overwrite an existing access_code_file whose contents differ (default: refuse)",
     )
 
+
+COMMAND_SPECS: dict[str, _CommandSpec] = {
+    "status": _CommandSpec("Get printer status", _configure_status, overrides_json=True),
+    "light": _CommandSpec("Control chamber light", _configure_light, overrides_json=True),
+    "pause": _CommandSpec("Pause current print", _configure_pause, overrides_json=True),
+    "resume": _CommandSpec("Resume paused print", _configure_resume, overrides_json=True),
+    "stop": _CommandSpec("Stop current print", _configure_stop),
+    "ams": _CommandSpec("AMS control: status, filament settings, slot switch", _configure_noop),
+    "upload": _CommandSpec("Upload file to printer", _configure_upload),
+    "files": _CommandSpec("List files on printer", _configure_noop),
+    "print": _CommandSpec("Start printing a file on printer", _configure_print),
+    "job": _CommandSpec(
+        "One-shot URL/local file workflow: download, slice, upload, optionally print", _add_job_arguments
+    ),
+    "send": _CommandSpec("Alias for job, with agent-friendly URL/local file workflow", _add_job_arguments),
+    "tui": _CommandSpec("Live full-screen view of the printer (needs the 'tui' extra)", _configure_noop),
+    "go": _CommandSpec(
+        "Guided print: paste a model URL or file, answer a few questions, print. "
+        "OrcaSlicer still does the slicing; you just never learn its flags",
+        _configure_go,
+    ),
+    "slice": _CommandSpec("Slice a model file into .3mf", _configure_slice),
+    "orient": _CommandSpec(
+        "Rank the faces a model can lie on and show the pose the flags pick (no slicing)", _configure_orient
+    ),
+    "preview": _CommandSpec("Draw the model's pose and its ranked faces into a PNG (no slicing)", _configure_preview),
+    "gcode": _CommandSpec("Send raw G-code to printer", _configure_gcode),
+    "download": _CommandSpec("Download model/print file from URL", _configure_download),
+    "delete": _CommandSpec("Delete a file from printer", _configure_delete),
+    "snapshot": _CommandSpec("Capture camera snapshot", _configure_snapshot),
+    "doctor": _CommandSpec("Run health check and discover printer capabilities", _configure_doctor),
+    "preflight": _CommandSpec("Check local install/config readiness without contacting printer", _configure_preflight),
+    "config": _CommandSpec(
+        "Show, validate, list, switch, or remove printer profiles in config.json", _configure_config
+    ),
+    "setup": _CommandSpec("Guided or non-interactive setup to discover printer and create config", _configure_setup),
+}
+
+
+def _build_root_parser(global_parser: argparse.ArgumentParser) -> JsonArgumentParser:
+    parser = JsonArgumentParser(
+        description="Bambu Lab local printer control",
+        epilog="Tip: 'plate go' walks you through printing from a URL.",
+        parents=[global_parser],
+    )
+    parser.add_argument("--version", action="store_true", help="Print version and exit")
     return parser
+
+
+def _register_command(
+    sub: argparse._SubParsersAction,
+    cmd: str,
+    *,
+    global_parser: argparse.ArgumentParser,
+    global_parser_no_json: argparse.ArgumentParser | None = None,
+    ams_action: str | None = None,
+) -> argparse.ArgumentParser:
+    spec = COMMAND_SPECS[cmd]
+    if spec.overrides_json:
+        parent = (
+            global_parser_no_json if global_parser_no_json is not None else _build_global_parser(include_json=False)
+        )
+    else:
+        parent = global_parser
+    subparser = sub.add_parser(cmd, parents=[parent], help=spec.help)
+    if cmd == "ams":
+        ams_parent = (
+            global_parser_no_json if global_parser_no_json is not None else _build_global_parser(include_json=False)
+        )
+        _configure_ams_subparsers(subparser, global_parser_no_json=ams_parent, ams_action=ams_action)
+    else:
+        spec.configure(subparser)
+    return subparser
+
+
+def build_parser():
+    global_parser = get_global_parser()
+    global_parser_no_json = _build_global_parser(include_json=False)
+    parser = _build_root_parser(global_parser)
+    sub = parser.add_subparsers(dest="cmd", parser_class=JsonArgumentParser)
+    for cmd in COMMAND_SPECS:
+        _register_command(
+            sub,
+            cmd,
+            global_parser=global_parser,
+            global_parser_no_json=global_parser_no_json,
+        )
+    return parser
+
+
+def build_parser_for_command(
+    cmd: str | None,
+    ams_action: str | None = None,
+    *,
+    _global_parser: argparse.ArgumentParser | None = None,
+) -> JsonArgumentParser:
+    """Build the root parser plus at most one requested subcommand parser."""
+    global_parser = _global_parser if _global_parser is not None else get_global_parser()
+    parser = _build_root_parser(global_parser)
+    if cmd is None:
+        parser.set_defaults(cmd=None)
+        return parser
+    if cmd not in COMMAND_SPECS:
+        raise ValueError(f"Unknown subcommand: {cmd!r}")
+    sub = parser.add_subparsers(dest="cmd", parser_class=JsonArgumentParser)
+    _register_command(
+        sub,
+        cmd,
+        global_parser=global_parser,
+        ams_action=ams_action,
+    )
+    return parser
+
+
+def _prescan_command(
+    argv: Sequence[str],
+    global_parser: argparse.ArgumentParser,
+    *,
+    include_version: bool = False,
+) -> tuple[list[str], list[str]] | None:
+    """Non-exiting pre-scan for leading global flags and the remaining tokens."""
+    scanner = _SilentArgumentParser(add_help=False, allow_abbrev=False, parents=[global_parser])
+    if include_version:
+        scanner.add_argument("--version", action="store_true")
+    scanner.add_argument("rest", nargs=argparse.REMAINDER)
+    try:
+        ns, unknown = scanner.parse_known_args(list(argv))
+    except _SilentParseError:
+        return None
+    return list(ns.rest), list(unknown)
+
+
+def parse_cli_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments lazily by building only the requested subparser.
+
+    Falls back to ``build_parser()`` when top-level help is requested, when
+    pre-scanning fails, or when an unknown subcommand or root flag appears.
+    """
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    global_parser = get_global_parser()
+    scan = _prescan_command(raw_argv, global_parser, include_version=True)
+    if scan is None:
+        return build_parser().parse_args(raw_argv)
+    rest, unknown = scan
+    if unknown:
+        return build_parser().parse_args(raw_argv)
+    if not rest:
+        return build_parser_for_command(None, _global_parser=global_parser).parse_args(raw_argv)
+    cmd = rest[0]
+    if cmd not in COMMAND_SPECS:
+        return build_parser().parse_args(raw_argv)
+    ams_action: str | None = None
+    if cmd == "ams":
+        ams_scan = _prescan_command(rest[1:], global_parser, include_version=False)
+        if ams_scan is not None:
+            ams_rest, ams_unknown = ams_scan
+            if not ams_unknown and ams_rest and ams_rest[0] in AMS_COMMAND_SPECS:
+                ams_action = ams_rest[0]
+    return build_parser_for_command(cmd, ams_action=ams_action, _global_parser=global_parser).parse_args(raw_argv)

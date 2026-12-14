@@ -113,10 +113,10 @@ def _sanitize_download_filename(filename):
     each of which the printer-side check then rejected.
     """
     filename = _portable_basename(filename)
-    # C0/C1 controls, DEL and bidi-format characters too: _safe_remote_name
+    # C0/C1 controls, DEL, bidi-format characters, and '$' too: _safe_remote_name
     # refuses them, and this repairer's output must always pass that check.
     filename = re.sub(
-        r'[\x00-\x1f\x7f-\x9f<>:"/\\|?*\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]', "_", filename
+        r'[\x00-\x1f\x7f-\x9f<>:"/\\|?*$\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]', "_", filename
     ).strip(" .")
     if filename in (".", "..") or not filename:
         return "model.stl"
@@ -175,7 +175,7 @@ def _safe_remote_name(filename):
         # Beyond CR/LF/NUL: ESC, C1 and bidi controls in a name end up in
         # terminal output (logs, `plate files`) and can disguise the name.
         return None
-    if any(c in filename for c in '<>:"/\\|?*\x7f'):
+    if any(c in filename for c in '<>:"/\\|?*$\x7f'):
         return None
     if filename != filename.strip(" ."):
         return None

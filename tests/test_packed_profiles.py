@@ -24,6 +24,8 @@ from bambu_cli.slicer.options import _override_safety_problem, setting_catalog
 from bambu_cli.slicer.packed_profiles import (
     NEWEST_SUPPORTED_ORCA,
     PackedProfilesError,
+    _Cursor,
+    _Malformed,
     default_cache_root,
     packed_cache_path,
     read_packed_profiles,
@@ -181,6 +183,134 @@ def test_an_infinite_setting_is_refused(tmp_path):
 def test_a_missing_cache_file_is_refused_not_raised_as_oserror(tmp_path):
     with pytest.raises(PackedProfilesError):
         read_packed_profiles(str(tmp_path / "gone.opc"))
+
+
+def test_float_boundary_values_and_nil_percents(tmp_path):
+    nan = float("nan")
+    key_types = {
+        "neg_zero": opc.FLOAT,
+        "pos_limit": opc.FLOAT,
+        "neg_limit": opc.FLOAT,
+        "just_under": opc.FLOAT,
+        "pct_nan": opc.PERCENT,
+        "fop_nan_pct": opc.FLOAT_OR_PERCENT,
+        "fop_nan_plain": opc.FLOAT_OR_PERCENT,
+    }
+    config = {
+        "neg_zero": -0.0,
+        "pos_limit": 1e15,
+        "neg_limit": -1e15,
+        "just_under": 1e15 - 1.0,
+        "pct_nan": nan,
+        "fop_nan_pct": (nan, True),
+        "fop_nan_plain": (nan, False),
+    }
+    data = opc.build_opc({"machine": [{"name": "m", "config": config}]}, key_types=key_types)
+
+    read = _preset(read_packed_profiles(_write(tmp_path / "BBL.opc", data)), "machine", "m").config
+
+    assert read == {
+        "neg_zero": "0",
+        "pos_limit": repr(1e15),
+        "neg_limit": repr(-1e15),
+        "just_under": "999999999999999",
+        "pct_nan": "nil",
+        "fop_nan_pct": "nil",
+        "fop_nan_plain": "nil",
+    }
+
+
+@pytest.mark.parametrize(
+    ("type_code", "value"),
+    [
+        (opc.FLOAT, float("-inf")),
+        (opc.PERCENT, float("-inf")),
+        (opc.FLOAT_OR_PERCENT, (float("-inf"), True)),
+        (opc.FLOAT_OR_PERCENT, (float("-inf"), False)),
+    ],
+    ids=["float-neg-inf", "percent-neg-inf", "fop-neg-inf-pct", "fop-neg-inf-plain"],
+)
+def test_negative_infinity_setting_is_refused(tmp_path, type_code, value):
+    data = opc.build_opc({"machine": [{"name": "m", "config": {"f": value}}]}, key_types={"f": type_code})
+
+    with pytest.raises(PackedProfilesError, match="infinite"):
+        read_packed_profiles(_write(tmp_path / "BBL.opc", data))
+
+
+def test_invalid_utf8_string_in_cache_is_refused(tmp_path):
+    body = opc.build_body({"machine": [{"name": "m", "config": {"s": "BADUTF"}}]})
+    corrupted = body.replace(b"BADUTF", b"\xff\xfe\xfd\xfc\xfb\xfa", 1)
+    assert corrupted != body
+
+    with pytest.raises(PackedProfilesError, match="UTF-8"):
+        read_packed_profiles(_write(tmp_path / "BBL.opc", opc.wrap(corrupted)))
+
+
+@pytest.mark.parametrize("items", [[], ["a", "b"]], ids=["zero-values", "multiple-values"])
+def test_single_value_enum_with_wrong_arity_is_refused(tmp_path, items):
+    # Build a vector-enum body and flip its dictionary type code to scalar ENUM
+    # so the payload holds 0 or 2 values for a single-value enum setting.
+    body = opc.build_body({"machine": [{"name": "m", "config": {"e": items}}]}, key_types={"e": opc.ENUM + V})
+    corrupted = body.replace(opc._u16(opc.ENUM + V), opc._u16(opc.ENUM), 1)
+    assert corrupted != body
+
+    with pytest.raises(PackedProfilesError, match="single-value enum"):
+        read_packed_profiles(_write(tmp_path / "BBL.opc", opc.wrap(corrupted)))
+
+
+def test_out_of_range_enum_index_is_refused(tmp_path):
+    body = opc.build_body({"machine": [{"name": "m", "config": {"e": "arachne"}}]}, key_types={"e": opc.ENUM})
+    # Replace the setting payload (settings_count=1, key_index=0, enum_count=1, enum_index=1)
+    # with an out-of-range enum index (99).
+    valid_setting = opc._u32(1) + opc._u16(0) + opc._u32(1) + opc._u16(1)
+    bad_setting = opc._u32(1) + opc._u16(0) + opc._u32(1) + opc._u16(99)
+    assert body.count(valid_setting) == 1
+    corrupted = body.replace(valid_setting, bad_setting, 1)
+
+    with pytest.raises(PackedProfilesError, match="not in the dictionary"):
+        read_packed_profiles(_write(tmp_path / "BBL.opc", opc.wrap(corrupted)))
+
+
+@pytest.mark.parametrize(
+    ("method", "buf"),
+    [
+        ("u8", b""),
+        ("u16", b"\x00"),
+        ("u32", b"\x00" * 3),
+        ("i32", b"\x00" * 3),
+        ("u64", b"\x00" * 7),
+        ("f64", b"\x00" * 7),
+    ],
+    ids=["u8-0", "u16-1", "u32-3", "i32-3", "u64-7", "f64-7"],
+)
+def test_cursor_exact_truncation_at_scalar_boundaries(method, buf):
+    cursor = _Cursor(buf)
+
+    with pytest.raises(_Malformed, match="ends early"):
+        getattr(cursor, method)()
+
+
+@pytest.mark.parametrize("method", ["take", "take_view"])
+@pytest.mark.parametrize("size", [-1, 5], ids=["negative", "past-end"])
+def test_cursor_take_bounds_checks(method, size):
+    cursor = _Cursor(b"abcd")
+
+    with pytest.raises(_Malformed, match="ends early"):
+        getattr(cursor, method)(size)
+
+
+def test_cursor_take_and_take_view_advance_cursor():
+    cursor = _Cursor(b"abcd")
+    assert cursor.take(2) == b"ab"
+    assert bytes(cursor.take_view(2)) == b"cd"
+    assert cursor.remaining() == 0
+
+
+def test_cursor_count_exceeding_remaining_bytes_is_refused():
+    with pytest.raises(_Malformed, match="longer than the data"):
+        _Cursor(opc._u64(5) + b"abcd").count()
+    with pytest.raises(_Malformed, match="longer than the data"):
+        _Cursor(opc._u32(5) + b"abcd").count32()
 
 
 # --- detection ----------------------------------------------------------------

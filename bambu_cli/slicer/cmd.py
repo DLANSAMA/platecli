@@ -211,7 +211,8 @@ def cmd_slice(
         # agent contract identical to argparse's own missing-required-arg error.
         message = "the following arguments are required: file"
         emit_json_error(args, "slice", EXIT_COMMAND_ERROR, message, failed_step="parse")
-    filepath = _expand_path(args.file)
+    resolved_paths = _namespace_get(args, "_resolved_paths", False) is True
+    filepath = str(args.file) if resolved_paths else _expand_path(args.file)
     source_filepath = filepath
     if filepath.startswith("-"):
         message = f"Invalid filepath: {_path_for_message(filepath)}"
@@ -328,7 +329,10 @@ def cmd_slice(
         layer = quality_map.get(requested_quality, f"0.20mm Standard @BBL {model_code}")
         process_file = f"{layer}.json"
 
-        outdir = _expand_path(args.output) if args.output else os.path.dirname(os.path.abspath(source_filepath))
+        if args.output:
+            outdir = str(args.output) if resolved_paths else _expand_path(args.output)
+        else:
+            outdir = os.path.dirname(os.path.abspath(source_filepath))
         if outdir.startswith("-"):
             message = f"Invalid output directory: {_path_for_message(outdir)}"
             emit_json_error(
@@ -643,9 +647,10 @@ def cmd_slice(
                 output=outpath,
             )
         validated_output: bool | None = None
+        validation: _slicer_output._Sliced3mfValidation | None = None
         produced = os.path.join(work_dir, outfile)
         if os.path.isfile(produced):
-            produced_valid: bool | None = None
+            produced_validation: _slicer_output._Sliced3mfValidation | None = None
             if pre_snapshot is not None and result is not None and result.returncode == 0:
                 try:
                     produced_size = os.path.getsize(produced)
@@ -663,8 +668,8 @@ def cmd_slice(
                         failed_step="slicer",
                         extra={"file": source_filepath, "output": outpath, "bytes": produced_size},
                     )
-                produced_valid = _slicer_output._is_valid_sliced_3mf(produced)
-                if not produced_valid:
+                produced_validation = _slicer_output._validate_3mf_for_slice(produced)
+                if not produced_validation.valid:
                     raise FileError(
                         f"Slicing produced a corrupt or incomplete .3mf: {_path_for_message(outpath)}",
                         exit_code=EXIT_FILE_ERROR,
@@ -677,18 +682,22 @@ def cmd_slice(
             # to protect, the file moves anyway so _finalize_slice can report
             # exactly what was wrong with it.
             if os.path.exists(outpath):
-                if produced_valid is None:
-                    produced_valid = (
-                        _slicer_output._is_valid_sliced_3mf(produced) if os.path.getsize(produced) > 0 else False
+                if produced_validation is None:
+                    produced_validation = (
+                        _slicer_output._validate_3mf_for_slice(produced)
+                        if os.path.getsize(produced) > 0
+                        else _slicer_output._Sliced3mfValidation(valid=False)
                     )
-                if not _produced_is_accepted(result, produced, is_valid_3mf=produced_valid):
+                if not _produced_is_accepted(result, produced, is_valid_3mf=produced_validation.valid):
                     os.unlink(produced)
                 else:
                     os.replace(produced, outpath)
-                    validated_output = produced_valid
+                    validated_output = produced_validation.valid
+                    validation = produced_validation
             else:
                 os.replace(produced, outpath)
-                validated_output = produced_valid
+                validated_output = produced_validation.valid if produced_validation is not None else None
+                validation = produced_validation
     finally:
         if work_dir is not None:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -718,6 +727,7 @@ def cmd_slice(
             process_profile=layer,
             filament_profile=filament_name,
             is_valid_3mf=validated_output,
+            validation=validation,
         )
     except BambuError as exc:
         # A model kept (--orient keep) in a pose that cannot stand, on a point

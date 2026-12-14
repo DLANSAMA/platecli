@@ -13,31 +13,46 @@ Headless Textual pilot tests that verify:
   least 4.5:1 contrast in both themes.
 - ``TempCard.-heating .temp-caption`` retains at least 4.5:1 contrast in both
   themes.
+- ``OrientScreen`` ``#orient-view`` provides a non-color focus indicator
+  (``round`` -> ``double`` border and ``border_subtitle`` cue) with at least
+  3.0:1 non-text contrast and 4.5:1 title/subtitle text contrast in both themes.
+- All ``PrepareScreen`` toggle controls (``#feed-set``, ``#material-set``,
+  ``#quality-set``, and ``#supports-check``) meet WCAG 2.2 SC 1.4.11 non-text
+  contrast for both inner glyphs (>= 4.5:1) and outer pill boundaries (>= 4.5:1
+  unfocused, >= 4.0:1 focused) across both themes.
 """
 
 from __future__ import annotations
 
 import argparse
 import time
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import Input, Select, Static  # noqa: E402
+from textual.widgets import Button, Checkbox, Input, RadioButton, RadioSet, Select, Static  # noqa: E402
 from textual.widgets._footer import FooterKey  # noqa: E402
 from textual.widgets._select import SelectCurrent  # noqa: E402
 
 from bambu_cli import context as _context  # noqa: E402
+from bambu_cli.interactive.core import AmsTrayOption  # noqa: E402
 from bambu_cli.tui.app import PlateApp  # noqa: E402
 from bambu_cli.tui.deps import TuiDeps  # noqa: E402
+from bambu_cli.tui.screens.orient import OrientScreen  # noqa: E402
+from bambu_cli.tui.screens.prepare import PrepareScreen  # noqa: E402
 from bambu_cli.tui.screens.settings import SettingsScreen  # noqa: E402
 from bambu_cli.tui.services import StateBadge, StatusSnapshot  # noqa: E402
 from bambu_cli.tui.theme import THEMES  # noqa: E402
+from bambu_cli.tui.widgets.model_view import InteractiveModelView  # noqa: E402
 from bambu_cli.tui.widgets.temps import TempCard  # noqa: E402
 from bambu_cli.tui.widgets.topbar import TONES, TopBar  # noqa: E402
 
 _WCAG_AA_MIN_RATIO = 4.5
+_WCAG_NON_TEXT_MIN_RATIO = 3.0
+_TOGGLE_FOCUSED_OUTER_MIN_RATIO = 4.0
+_CUBE_STL = Path(__file__).parent / "fixtures" / "cube.stl"
 _THEME_NAMES = tuple(theme.name for theme in THEMES)
 
 
@@ -226,3 +241,181 @@ async def test_temp_card_heating_caption_meets_wcag_aa_contrast(theme_name: str)
             f"TempCard.-heating .temp-caption in {theme_name!r} failed WCAG AA: "
             f"{style.color.name} on {style.bgcolor.name} = {ratio:.2f}:1"
         )
+
+
+@pytest.mark.parametrize("theme_name", _THEME_NAMES)
+async def test_orient_view_focus_indicator_meets_wcag_contrast(theme_name: str) -> None:
+    deps = TuiDeps(status_provider=_IdleStatus())
+    args = argparse.Namespace(cmd="tui", sim=False, json=False, verbose=False)
+    app = PlateApp(args, deps)
+    app.theme = theme_name
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app.push_screen(OrientScreen(deps, str(_CUBE_STL)))
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        view = app.screen.query_one("#orient-view", InteractiveModelView)
+        next_face = app.screen.query_one("#orient-next-face", Button)
+
+        # Unfocused state: round border, no focus subtitle.
+        next_face.focus()
+        await pilot.pause()
+        assert not view.has_focus
+        assert view.styles.border_top[0] == "round"
+        assert view.border_subtitle == ""
+        unfocused_border = view.styles.border_top[1]
+        unfocused_cells = view.cell_size()
+
+        # Focused state: double border, subtitle cue, unchanged cell_size.
+        view.focus()
+        await pilot.pause()
+        assert view.has_focus
+        assert view.styles.border_top[0] == "double"
+        assert view.border_subtitle == "▸ Pose keys active"
+        assert view.cell_size() == unfocused_cells
+
+        focused_border = view.styles.border_top[1]
+        bg = app.screen.styles.background
+
+        # Non-text contrast (>= 3.0:1): border state change, focused border vs bg, and pill vs bg.
+        border_shift_ratio = _contrast_ratio(unfocused_border.rgb, focused_border.rgb)
+        assert border_shift_ratio >= _WCAG_NON_TEXT_MIN_RATIO, (
+            f"#orient-view unfocused->focused border in {theme_name!r} failed WCAG 1.4.11: "
+            f"{unfocused_border.hex} vs {focused_border.hex} = {border_shift_ratio:.2f}:1"
+        )
+
+        border_bg_ratio = _contrast_ratio(focused_border.rgb, bg.rgb)
+        assert border_bg_ratio >= _WCAG_NON_TEXT_MIN_RATIO, (
+            f"#orient-view:focus border on background in {theme_name!r} failed WCAG 1.4.11: "
+            f"{focused_border.hex} on {bg.hex} = {border_bg_ratio:.2f}:1"
+        )
+
+        title_fg = view.styles.border_title_color
+        title_bg = view.styles.border_title_background
+        assert title_fg is not None and title_bg is not None
+        title_pill_ratio = _contrast_ratio(title_bg.rgb, bg.rgb)
+        assert title_pill_ratio >= _WCAG_NON_TEXT_MIN_RATIO, (
+            f"#orient-view:focus title pill on background in {theme_name!r} failed WCAG 1.4.11: "
+            f"{title_bg.hex} on {bg.hex} = {title_pill_ratio:.2f}:1"
+        )
+        title_text_ratio = _contrast_ratio(title_fg.rgb, title_bg.rgb)
+        assert title_text_ratio >= _WCAG_AA_MIN_RATIO, (
+            f"#orient-view:focus title text in {theme_name!r} failed WCAG AA: "
+            f"{title_fg.hex} on {title_bg.hex} = {title_text_ratio:.2f}:1"
+        )
+
+        subtitle_fg = view.styles.border_subtitle_color
+        subtitle_bg = view.styles.border_subtitle_background
+        assert subtitle_fg is not None and subtitle_bg is not None
+        subtitle_pill_ratio = _contrast_ratio(subtitle_bg.rgb, bg.rgb)
+        assert subtitle_pill_ratio >= _WCAG_NON_TEXT_MIN_RATIO, (
+            f"#orient-view:focus subtitle pill on background in {theme_name!r} failed WCAG 1.4.11: "
+            f"{subtitle_bg.hex} on {bg.hex} = {subtitle_pill_ratio:.2f}:1"
+        )
+        subtitle_text_ratio = _contrast_ratio(subtitle_fg.rgb, subtitle_bg.rgb)
+        assert subtitle_text_ratio >= _WCAG_AA_MIN_RATIO, (
+            f"#orient-view:focus subtitle text in {theme_name!r} failed WCAG AA: "
+            f"{subtitle_fg.hex} on {subtitle_bg.hex} = {subtitle_text_ratio:.2f}:1"
+        )
+
+        await app.workers.wait_for_complete()
+
+
+def _sample_ams_trays() -> list[AmsTrayOption]:
+    return [
+        AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FFFFFF", remain=80, active=True),
+        AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", color="0000FF", remain=60, active=False),
+        AmsTrayOption(slot=2, label="A3", material_type="ABS", preset="ABS", color="111111", remain=90, active=False),
+        AmsTrayOption(slot=3, label="A4", material_type="TPU", preset="TPU", color="FF0000", remain=50, active=False),
+    ]
+
+
+def _assert_toggle_contrast(
+    widget: Checkbox | RadioButton,
+    *,
+    theme_name: str,
+    focused: bool,
+) -> None:
+    btn_style = widget.get_component_rich_style("toggle--button")
+    assert btn_style.color is not None and btn_style.bgcolor is not None
+
+    inner_ratio = _contrast_ratio(btn_style.color.triplet, btn_style.bgcolor.triplet)
+    state = f"{'focused' if focused else 'unfocused'}/{'on' if widget.value else 'off'}"
+    assert inner_ratio >= _WCAG_AA_MIN_RATIO, (
+        f"Toggle #{widget.id} inner glyph ({state}) in {theme_name!r} failed contrast: "
+        f"{btn_style.color.name} on {btn_style.bgcolor.name} = {inner_ratio:.2f}:1"
+    )
+
+    _, surface_bg = widget.background_colors
+    outer_min = _TOGGLE_FOCUSED_OUTER_MIN_RATIO if focused else _WCAG_AA_MIN_RATIO
+    outer_ratio = _contrast_ratio(btn_style.bgcolor.triplet, surface_bg.rgb)
+    assert outer_ratio >= outer_min, (
+        f"Toggle #{widget.id} outer boundary ({state}) in {theme_name!r} failed contrast: "
+        f"{btn_style.bgcolor.name} vs {surface_bg.hex} = {outer_ratio:.2f}:1 (min {outer_min:.1f}:1)"
+    )
+
+
+@pytest.mark.parametrize("theme_name", _THEME_NAMES)
+async def test_prepare_screen_toggles_meet_wcag_non_text_contrast(theme_name: str) -> None:
+    args = argparse.Namespace(cmd="tui", sim=False, json=False, verbose=False)
+    deps = TuiDeps(status_provider=_IdleStatus(), ams_detector=lambda _args: _sample_ams_trays())
+    app = PlateApp(args, deps)
+    app.theme = theme_name
+
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app.push_screen(PrepareScreen(args, deps))
+
+        deadline = time.monotonic() + 5.0
+        await pilot.pause()
+        feed_set = app.screen.query_one("#feed-set", RadioSet)
+        while not feed_set.has_class("shown") and time.monotonic() < deadline:
+            await pilot.pause(0.02)
+        assert feed_set.has_class("shown"), f"Expected #feed-set to populate in {theme_name!r}"
+
+        source_input = app.screen.query_one("#source-input", Input)
+        material_set = app.screen.query_one("#material-set", RadioSet)
+        quality_set = app.screen.query_one("#quality-set", RadioSet)
+        supports_check = app.screen.query_one("#supports-check", Checkbox)
+
+        radio_sets = (feed_set, material_set, quality_set)
+        all_radios = [btn for radio_set in radio_sets for btn in radio_set.query(RadioButton)]
+        assert len(all_radios) >= 12
+
+        # Unfocused state: focus #source-input and check every radio + checkbox (off and on).
+        source_input.focus()
+        await pilot.pause()
+        for radio in all_radios:
+            _assert_toggle_contrast(radio, theme_name=theme_name, focused=False)
+        for checked in (False, True):
+            supports_check.value = checked
+            await pilot.pause()
+            _assert_toggle_contrast(supports_check, theme_name=theme_name, focused=False)
+        supports_check.value = False
+        await pilot.pause()
+
+        # Focused state for each RadioSet: verify visible focus tint + contrast for all radios.
+        for radio_set in radio_sets:
+            unfocused_bg = radio_set.background_colors[1]
+            radio_set.focus()
+            await pilot.pause()
+            assert radio_set.has_focus
+            assert radio_set.background_colors[1] != unfocused_bg, (
+                f"Expected visible focus tint on #{radio_set.id} in {theme_name!r}"
+            )
+            for radio in radio_set.query(RadioButton):
+                _assert_toggle_contrast(radio, theme_name=theme_name, focused=True)
+
+        # Focused state for #supports-check (both unchecked and checked).
+        unfocused_check_bg = supports_check.background_colors[1]
+        supports_check.focus()
+        await pilot.pause()
+        assert supports_check.has_focus
+        assert supports_check.background_colors[1] != unfocused_check_bg, (
+            f"Expected visible focus tint on #supports-check in {theme_name!r}"
+        )
+        for checked in (False, True):
+            supports_check.value = checked
+            await pilot.pause()
+            _assert_toggle_contrast(supports_check, theme_name=theme_name, focused=True)

@@ -143,6 +143,7 @@ def _slice_args_for_job(filepath, args, output_dir):
         # Draw the pose in the terminal for a person; a --json run, or a
         # front-end that shows it itself (the TUI), turns it off.
         orient_preview=getattr(args, "orient_preview", not getattr(args, "json", False)),
+        _resolved_paths=True,
     )
 
 
