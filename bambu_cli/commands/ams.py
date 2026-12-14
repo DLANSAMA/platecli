@@ -36,7 +36,7 @@ from bambu_cli.constants import (
     MIN_NOZZLE_TEMP_C,
 )
 from bambu_cli.context import RuntimeContext
-from bambu_cli.errors import CommandUnconfirmed, abort
+from bambu_cli.errors import CommandUnconfirmed, PrinterConnectionError, abort
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.utils import emit_json, get_sequence_id
 
@@ -189,16 +189,26 @@ def cmd_ams(args, ctx=None):
 def cmd_ams_status(args, ctx=None):
     """Show the AMS trays: type, colour, remaining filament, what is active."""
     ctx = ctx or RuntimeContext.for_request(args)
-    from bambu_cli.commands.status import print_ams_view
 
     printer = ctx.printer()
     data = printer.status()
-    parsed = parse_ams(data if isinstance(data, dict) else {})
-    print_ams_view(parsed, indent="")
+    if not data or not isinstance(data, dict):
+        raise PrinterConnectionError(
+            "Could not connect to printer.",
+            exit_code=EXIT_NETWORK_ERROR,
+            failed_step="mqtt",
+        )
+
+    parsed = parse_ams(data)
     if bool(_namespace_get(args, "json", False)):
         from bambu_cli.contracts import AmsStatus
 
         emit_json(AmsStatus(status="ok", command="ams", ams=parsed))
+        return parsed
+
+    from bambu_cli.commands.status import print_ams_view
+
+    print_ams_view(parsed, indent="")
     return parsed
 
 

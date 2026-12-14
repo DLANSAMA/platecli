@@ -39,6 +39,7 @@ import struct
 import sys
 import tempfile
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any
@@ -67,6 +68,11 @@ NEWEST_SUPPORTED_ORCA = SUPPORTED_ORCA_VERSIONS[-1]
 
 _MAGIC = 0x4F52435A  # the bytes "ZCRO"
 _HEADER = struct.Struct("<IIQI")
+_U16 = struct.Struct("<H")
+_U32 = struct.Struct("<I")
+_I32 = struct.Struct("<i")
+_U64 = struct.Struct("<Q")
+_F64 = struct.Struct("<d")
 _FORMAT_VERSION = 2
 _CACHE_VERSION = 2
 # The real BBL cache is 2.4 MB; this only stops a wrong path (a disk image, a
@@ -135,44 +141,84 @@ class PackedProfiles:
 class _Cursor:
     """Bounds-checked little-endian reader over the cache body."""
 
-    __slots__ = ("_buf", "_pos")
+    __slots__ = ("_buf", "_view", "_pos", "_end")
 
     def __init__(self, buf: bytes) -> None:
         self._buf = buf
+        self._view = memoryview(buf)
         self._pos = 0
+        self._end = len(buf)
 
     def remaining(self) -> int:
-        return len(self._buf) - self._pos
+        return self._end - self._pos
 
     def take(self, size: int) -> bytes:
-        if size < 0 or size > self.remaining():
+        pos = self._pos
+        end = pos + size
+        if size < 0 or end > self._end:
             raise _Malformed("the data ends early")
-        chunk = self._buf[self._pos : self._pos + size]
-        self._pos += size
-        return chunk
+        self._pos = end
+        return self._buf[pos:end]
+
+    def take_view(self, size: int) -> memoryview:
+        pos = self._pos
+        end = pos + size
+        if size < 0 or end > self._end:
+            raise _Malformed("the data ends early")
+        self._pos = end
+        return self._view[pos:end]
 
     def u8(self) -> int:
-        return self.take(1)[0]
+        pos = self._pos
+        if pos >= self._end:
+            raise _Malformed("the data ends early")
+        self._pos = pos + 1
+        return self._buf[pos]
 
     def u16(self) -> int:
-        return int(struct.unpack("<H", self.take(2))[0])
+        pos = self._pos
+        end = pos + 2
+        if end > self._end:
+            raise _Malformed("the data ends early")
+        self._pos = end
+        return _U16.unpack_from(self._buf, pos)[0]
 
     def u32(self) -> int:
-        return int(struct.unpack("<I", self.take(4))[0])
+        pos = self._pos
+        end = pos + 4
+        if end > self._end:
+            raise _Malformed("the data ends early")
+        self._pos = end
+        return _U32.unpack_from(self._buf, pos)[0]
 
     def i32(self) -> int:
-        return int(struct.unpack("<i", self.take(4))[0])
+        pos = self._pos
+        end = pos + 4
+        if end > self._end:
+            raise _Malformed("the data ends early")
+        self._pos = end
+        return _I32.unpack_from(self._buf, pos)[0]
 
     def u64(self) -> int:
-        return int(struct.unpack("<Q", self.take(8))[0])
+        pos = self._pos
+        end = pos + 8
+        if end > self._end:
+            raise _Malformed("the data ends early")
+        self._pos = end
+        return _U64.unpack_from(self._buf, pos)[0]
 
     def f64(self) -> float:
-        return float(struct.unpack("<d", self.take(8))[0])
+        pos = self._pos
+        end = pos + 8
+        if end > self._end:
+            raise _Malformed("the data ends early")
+        self._pos = end
+        return _F64.unpack_from(self._buf, pos)[0]
 
     def _checked_count(self, count: int) -> int:
         # Every element takes at least one byte, so a count larger than what is
         # left is corrupt; refusing it here also bounds every list allocation.
-        if count > self.remaining():
+        if count > self._end - self._pos:
             raise _Malformed("a list is longer than the data")
         return count
 
@@ -185,8 +231,14 @@ class _Cursor:
         return self._checked_count(self.u32())
 
     def text(self) -> str:
+        size = self.count()
+        if not size:
+            return ""
+        pos = self._pos
+        end = pos + size
+        self._pos = end
         try:
-            return self.take(self.count()).decode("utf-8")
+            return self._buf[pos:end].decode("utf-8")
         except UnicodeDecodeError as exc:
             raise _Malformed("a string is not UTF-8") from exc
 
@@ -196,26 +248,28 @@ class _Cursor:
 
 def _float_text(value: float) -> str:
     """A double the way OrcaSlicer's profile JSON spells it (``0.2``, ``220``)."""
-    if math.isnan(value):
-        return _NIL
-    if math.isinf(value):
+    if not math.isfinite(value):
+        if math.isnan(value):
+            return _NIL
         raise _Malformed("a setting is infinite")
-    if value == int(value) and abs(value) < 1e15:
+    if value.is_integer() and -1e15 < value < 1e15:
         return str(int(value))
     return repr(value)
 
 
 def _percent_text(value: float) -> str:
     # A nil percent is plain "nil": OrcaSlicer reads "nil%" as 0%.
-    return _NIL if math.isnan(value) else f"{_float_text(value)}%"
+    text = _float_text(value)
+    return _NIL if text is _NIL else f"{text}%"
 
 
 def _float_or_percent_text(cursor: _Cursor) -> str:
     value = cursor.f64()
     percent = cursor.u8()
-    if math.isnan(value):
-        return _NIL
-    return f"{_float_text(value)}%" if percent else _float_text(value)
+    text = _float_text(value)
+    if percent and text is not _NIL:
+        return f"{text}%"
+    return text
 
 
 def _point_text(cursor: _Cursor) -> str:
@@ -237,51 +291,112 @@ def _enum_texts(cursor: _Cursor, enums: list[str]) -> list[str]:
     return out
 
 
+def _read_float(cursor: _Cursor, _enums: list[str]) -> str:
+    return _float_text(cursor.f64())
+
+
+def _read_floats(cursor: _Cursor, _enums: list[str]) -> list[str]:
+    return [_float_text(cursor.f64()) for _ in range(cursor.count())]
+
+
+def _read_int(cursor: _Cursor, _enums: list[str]) -> str:
+    return str(cursor.i32())
+
+
+def _read_ints(cursor: _Cursor, _enums: list[str]) -> list[str]:
+    return [_NIL if (v := cursor.i32()) == _INT_NIL else str(v) for _ in range(cursor.count())]
+
+
+def _read_string(cursor: _Cursor, _enums: list[str]) -> str:
+    return cursor.text()
+
+
+def _read_strings(cursor: _Cursor, _enums: list[str]) -> list[str]:
+    return cursor.texts()
+
+
+def _read_percent(cursor: _Cursor, _enums: list[str]) -> str:
+    return _percent_text(cursor.f64())
+
+
+def _read_percents(cursor: _Cursor, _enums: list[str]) -> list[str]:
+    return [_percent_text(cursor.f64()) for _ in range(cursor.count())]
+
+
+def _read_float_or_percent(cursor: _Cursor, _enums: list[str]) -> str:
+    return _float_or_percent_text(cursor)
+
+
+def _read_floats_or_percents(cursor: _Cursor, _enums: list[str]) -> list[str]:
+    return [_float_or_percent_text(cursor) for _ in range(cursor.count())]
+
+
+def _read_point(cursor: _Cursor, _enums: list[str]) -> str:
+    return _point_text(cursor)
+
+
+def _read_points(cursor: _Cursor, _enums: list[str]) -> list[str]:
+    return [_point_text(cursor) for _ in range(cursor.count())]
+
+
+def _read_point3(cursor: _Cursor, _enums: list[str]) -> str:
+    return f"{_float_text(cursor.f64())},{_float_text(cursor.f64())},{_float_text(cursor.f64())}"
+
+
+def _read_bool(cursor: _Cursor, _enums: list[str]) -> str:
+    return "1" if cursor.u8() else "0"
+
+
+def _read_bools(cursor: _Cursor, _enums: list[str]) -> list[str]:
+    return [_NIL if b == _BOOL_NIL else ("1" if b else "0") for b in cursor.take_view(cursor.count())]
+
+
+def _read_enum(cursor: _Cursor, enums: list[str]) -> str:
+    values = _enum_texts(cursor, enums)
+    if len(values) != 1:
+        raise _Malformed("a single-value enum setting holds several values")
+    return values[0]
+
+
+def _read_points_groups(cursor: _Cursor, _enums: list[str]) -> list[str]:
+    return [",".join(_point_text(cursor) for _ in range(cursor.count())) for _ in range(cursor.count())]
+
+
+def _read_ints_groups(cursor: _Cursor, _enums: list[str]) -> list[str]:
+    return [",".join(str(cursor.i32()) for _ in range(cursor.count())) for _ in range(cursor.count())]
+
+
+_ValueReader = Callable[[_Cursor, list[str]], Any]
+
+_VALUE_READERS: dict[int, _ValueReader] = {
+    _FLOAT: _read_float,
+    _FLOAT + _VECTOR: _read_floats,
+    _INT: _read_int,
+    _INT + _VECTOR: _read_ints,
+    _STRING: _read_string,
+    _STRING + _VECTOR: _read_strings,
+    _PERCENT: _read_percent,
+    _PERCENT + _VECTOR: _read_percents,
+    _FLOAT_OR_PERCENT: _read_float_or_percent,
+    _FLOAT_OR_PERCENT + _VECTOR: _read_floats_or_percents,
+    _POINT: _read_point,
+    _POINT + _VECTOR: _read_points,
+    _POINT3: _read_point3,
+    _BOOL: _read_bool,
+    _BOOL + _VECTOR: _read_bools,
+    _ENUM: _read_enum,
+    _ENUM + _VECTOR: _enum_texts,
+    _POINTS_GROUPS: _read_points_groups,
+    _INTS_GROUPS: _read_ints_groups,
+}
+
+
 def _read_value(cursor: _Cursor, type_code: int, enums: list[str]) -> Any:
     """One setting value, as the string or list of strings a profile JSON holds."""
-    if type_code == _FLOAT:
-        return _float_text(cursor.f64())
-    if type_code == _FLOAT + _VECTOR:
-        return [_float_text(cursor.f64()) for _ in range(cursor.count())]
-    if type_code == _INT:
-        return str(cursor.i32())
-    if type_code == _INT + _VECTOR:
-        ints = [cursor.i32() for _ in range(cursor.count())]
-        return [_NIL if v == _INT_NIL else str(v) for v in ints]
-    if type_code == _STRING:
-        return cursor.text()
-    if type_code == _STRING + _VECTOR:
-        return cursor.texts()
-    if type_code == _PERCENT:
-        return _percent_text(cursor.f64())
-    if type_code == _PERCENT + _VECTOR:
-        return [_percent_text(cursor.f64()) for _ in range(cursor.count())]
-    if type_code == _FLOAT_OR_PERCENT:
-        return _float_or_percent_text(cursor)
-    if type_code == _FLOAT_OR_PERCENT + _VECTOR:
-        return [_float_or_percent_text(cursor) for _ in range(cursor.count())]
-    if type_code == _POINT:
-        return _point_text(cursor)
-    if type_code == _POINT + _VECTOR:
-        return [_point_text(cursor) for _ in range(cursor.count())]
-    if type_code == _POINT3:
-        return ",".join(_float_text(cursor.f64()) for _ in range(3))
-    if type_code == _BOOL:
-        return "1" if cursor.u8() else "0"
-    if type_code == _BOOL + _VECTOR:
-        return [_NIL if b == _BOOL_NIL else ("1" if b else "0") for b in cursor.take(cursor.count())]
-    if type_code == _ENUM:
-        values = _enum_texts(cursor, enums)
-        if len(values) != 1:
-            raise _Malformed("a single-value enum setting holds several values")
-        return values[0]
-    if type_code == _ENUM + _VECTOR:
-        return _enum_texts(cursor, enums)
-    if type_code == _POINTS_GROUPS:
-        return [",".join(_point_text(cursor) for _ in range(cursor.count())) for _ in range(cursor.count())]
-    if type_code == _INTS_GROUPS:
-        return [",".join(str(cursor.i32()) for _ in range(cursor.count())) for _ in range(cursor.count())]
-    raise _Malformed(f"unknown setting type {type_code}")
+    reader = _VALUE_READERS.get(type_code)
+    if reader is None:
+        raise _Malformed(f"unknown setting type {type_code}")
+    return reader(cursor, enums)
 
 
 def _skip_vendor_profiles(cursor: _Cursor) -> None:

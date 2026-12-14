@@ -100,6 +100,94 @@ def test_ams_status_handles_printers_without_ams(capsys):
     assert payload["ams"] is None
 
 
+def test_ams_status_json_writes_no_human_table_to_stderr(capsys):
+    from bambu_cli import commands as commands_mod
+
+    snapshot = {
+        "gcode_state": "IDLE",
+        "ams": {
+            "ams": [
+                {
+                    "id": "0",
+                    "humidity": "5",
+                    "temp": "25.0",
+                    "tray": [{"id": "0", "tray_type": "PLA", "tray_color": "F2F2F2FF", "remain": 90}],
+                }
+            ]
+        },
+        "vt_tray": {"tray_type": "PETG", "tray_color": "FF0000FF"},
+    }
+    fake, _ = _printer(snapshot)
+    args = MagicMock()
+    args.ams_action = "status"
+    args.json = True
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["status"] == "ok"
+    assert payload["command"] == "ams"
+    assert payload["ams"]["units"][0]["trays"][0]["type"] == "PLA"
+    assert captured.err == ""
+
+
+@pytest.mark.parametrize("snapshot", [None, {}])
+def test_ams_status_raises_connection_error_when_unreachable(snapshot):
+    from bambu_cli.commands.ams import cmd_ams_status
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.errors import PrinterConnectionError
+
+    fake, _ = _printer(snapshot)
+    args = MagicMock()
+    args.ams_action = "status"
+    args.json = False
+    with pytest.raises(PrinterConnectionError) as caught:
+        cmd_ams_status(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == EXIT_NETWORK_ERROR
+    assert caught.value.failed_step == "mqtt"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--sim", "ams", "status", "--json"],
+        ["ams", "status", "--sim", "--json"],
+    ],
+)
+def test_ams_status_cli_sim_json_clean_stderr(argv, monkeypatch, capsys):
+    from bambu_cli import cli
+
+    monkeypatch.setattr("sys.argv", ["plate", *argv])
+    cli.main()
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["status"] == "ok"
+    assert payload["command"] == "ams"
+    assert "ams" in payload
+    assert "AMS " not in captured.err
+    assert "External" not in captured.err
+    assert "No AMS" not in captured.err
+
+
+def test_ams_status_cli_unreachable_json_error_envelope(monkeypatch, capsys):
+    from bambu_cli import cli
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.context import RuntimeContext
+
+    fake, _ = _printer(None)
+    monkeypatch.setattr("sys.argv", ["plate", "ams", "status", "--sim", "--json"])
+    monkeypatch.setattr(RuntimeContext, "printer", lambda self: fake)
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == EXIT_NETWORK_ERROR
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["status"] == "error"
+    assert payload["command"] == "ams"
+    assert payload["failed_step"] == "mqtt"
+    assert payload["exit_code"] == EXIT_NETWORK_ERROR
+    assert "AMS " not in captured.err
+
+
 # --- ams set -------------------------------------------------------------------------------------
 
 
