@@ -541,3 +541,180 @@ def test_rewrite_preserves_directory_entries(tmp_path):
     rewrite_item_transforms(str(p), dst, "3D/3dmodel.model", {0: (rotation_about("z", 0), (1.0, 2.0, 3.0))})
     with zipfile.ZipFile(dst) as zf:
         assert "Metadata/" in zf.namelist()
+
+
+def test_flatten_fast_paths_identity_translated_rotated_and_multi_item(tmp_path):
+    # Identity item, partial-axis translation, full translation, and 90-deg Z rotation + translation.
+    ident_path = write_3mf(tmp_path / "ident.3mf", {"1": box(2, 3, 4)}, [("1", None)])
+    ident = load_3mf(ident_path)
+    assert ident.mesh.triangle_count == 12
+    assert ident.mesh.bounds() == ((0, 0, 0), (2, 3, 4))
+
+    partial_shift = "1 0 0 0 1 0 0 0 1 0 15 0"
+    trans_path = write_3mf(tmp_path / "trans.3mf", {"1": box(2, 3, 4)}, [("1", partial_shift)])
+    trans = load_3mf(trans_path)
+    assert trans.mesh.triangle_count == 12
+    assert trans.mesh.bounds() == ((0, 15, 0), (2, 18, 4))
+
+    rot_shift = "0 1 0 -1 0 0 0 0 1 10 20 30"
+    rot_path = write_3mf(tmp_path / "rot.3mf", {"1": box(10, 2, 1)}, [("1", rot_shift)])
+    rot = load_3mf(rot_path)
+    assert rot.mesh.triangle_count == 12
+    lo, hi = rot.mesh.bounds()
+    assert lo == pytest.approx((8, 20, 30))
+    assert hi == pytest.approx((10, 30, 31))
+
+    # Multi-item combining identity, translated, and rotated placements of a shared object.
+    multi_path = write_3mf(
+        tmp_path / "multi_fast.3mf",
+        {"1": box(2, 3, 4)},
+        [("1", None), ("1", partial_shift), ("1", "0 1 0 -1 0 0 0 0 1 10 0 0")],
+    )
+    multi = load_3mf(multi_path)
+    assert len(multi.item_meshes) == 3
+    assert multi.mesh.triangle_count == 36
+    lo, hi = multi.mesh.bounds()
+    assert lo == pytest.approx((0, 0, 0))
+    assert hi == pytest.approx((10, 18, 4))
+
+
+def test_namespaced_and_mixed_prefix_vertices_and_triangles(tmp_path):
+    xml = (
+        '<m:model xmlns:m="http://schemas.microsoft.com/3dmanufacturing/2013/01" '
+        'xmlns:alt="http://schemas.microsoft.com/3dmanufacturing/2013/01">'
+        "<m:resources>"
+        '<m:object m:id="1"><m:mesh>'
+        '<m:vertices><m:vertex x="0" y="0" z="0"/><alt:vertex x="2" y="0" z="0"/><m:vertex x="0" y="3" z="0"/></m:vertices>'
+        '<m:triangles><m:triangle v1="0" v2="1" v3="2"/><alt:triangle v1="0" v2="2" v3="1"/></m:triangles>'
+        "</m:mesh></m:object>"
+        "</m:resources>"
+        '<m:build><m:item m:objectid="1" m:transform="1 0 0 0 1 0 0 0 1 5 6 7"/></m:build>'
+        "</m:model>"
+    )
+    p = write_3mf(tmp_path / "mixed_ns.3mf", {}, [], xml=xml)
+    t = load_3mf(p)
+    assert t.mesh.triangle_count == 2
+    assert t.mesh.bounds() == ((5, 6, 7), (7, 9, 7))
+
+
+def test_empty_sections_stray_elements_and_post_build_items(tmp_path):
+    # Empty <vertices>/<triangles> on object 1, stray <metadata> after </triangles>,
+    # object 2 immediately after </object>, and a stray <item> after </build> that must be ignored.
+    xml = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        '<object id="1"><mesh><vertices/><triangles/></mesh><metadata name="note">ok</metadata></object>'
+        '<object id="2"><mesh>'
+        '<vertices><vertex x="0" y="0" z="0"/><vertex x="4" y="0" z="0"/><vertex x="0" y="5" z="0"/></vertices>'
+        '<triangles><triangle v1="0" v2="1" v3="2"/></triangles>'
+        "</mesh></object>"
+        "</resources>"
+        '<build><item objectid="2"/></build>'
+        '<extra><item objectid="999"/></extra>'
+        "</model>"
+    )
+    p = write_3mf(tmp_path / "edge_sections.3mf", {}, [], xml=xml)
+    t = load_3mf(p)
+    assert len(t.items) == 1
+    assert t.mesh.triangle_count == 1
+    assert t.mesh.bounds() == ((0, 0, 0), (4, 5, 0))
+
+
+def test_external_part_without_build_syncs_triangle_budget(tmp_path, monkeypatch):
+    # External parts end right after </triangles></mesh></object></resources></model> (no <build>),
+    # so the shared parse budget must still be synced across multiple external parts.
+    part_a = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        '<object id="1"><mesh>'
+        '<vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>'
+        '<triangles><triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="2" v3="1"/></triangles>'
+        "</mesh></object></resources></model>"
+    )
+    part_b = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        '<object id="1"><mesh>'
+        '<vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>'
+        '<triangles><triangle v1="0" v2="1" v3="2"/><triangle v1="0" v2="2" v3="1"/></triangles>'
+        "</mesh></object></resources></model>"
+    )
+    root_xml = model_xml(
+        {"root": [("1", None, "/3D/Objects/a.model"), ("1", SHIFT, "/3D/Objects/b.model")]},
+        [("root", None)],
+    )
+    p = tmp_path / "multi_ext.3mf"
+    with zipfile.ZipFile(p, "w") as zf:
+        zf.writestr("3D/3dmodel.model", root_xml)
+        zf.writestr("3D/Objects/a.model", part_a)
+        zf.writestr("3D/Objects/b.model", part_b)
+
+    # 2 + 2 = 4 triangles succeeds when MAX_TRIANGLES == 4, and fails when MAX_TRIANGLES == 3.
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 4)
+    t = load_3mf(str(p))
+    assert t.mesh.triangle_count == 4
+
+    monkeypatch.setattr(threemf, "MAX_TRIANGLES", 3)
+    with pytest.raises(threemf.MeshError, match="more than 3 triangles"):
+        load_3mf(str(p))
+
+
+def test_negative_and_out_of_range_indices_in_shared_component_dag(tmp_path):
+    bad_neg = (
+        '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/2013/01"><resources>'
+        '<object id="1"><mesh>'
+        '<vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>'
+        '<triangles><triangle v1="-1" v2="1" v3="2"/></triangles>'
+        "</mesh></object>"
+        '<object id="2"><components><component objectid="1"/><component objectid="1" transform="'
+        + SHIFT
+        + '"/></components></object>'
+        '</resources><build><item objectid="2"/></build></model>'
+    )
+    p = write_3mf(tmp_path / "neg_dag.3mf", {}, [], xml=bad_neg)
+    with pytest.raises(threemf.MeshError, match="A triangle in object 1 refers to a vertex that does not exist."):
+        load_3mf(p)
+
+
+def test_load_3mf_skips_per_vertex_and_per_triangle_end_element_handlers(tmp_path, monkeypatch):
+    real_safe_parser = threemf._safe_parser
+    end_calls: list[str] = []
+
+    class _TrackingParser:
+        def __init__(self, inner):
+            self._inner = inner
+
+        @property
+        def StartElementHandler(self):
+            return self._inner.StartElementHandler
+
+        @StartElementHandler.setter
+        def StartElementHandler(self, fn):
+            self._inner.StartElementHandler = fn
+
+        @property
+        def EndElementHandler(self):
+            return self._inner.EndElementHandler
+
+        @EndElementHandler.setter
+        def EndElementHandler(self, fn):
+            if fn is None:
+                self._inner.EndElementHandler = None
+            else:
+
+                def tracked(name: str) -> None:
+                    end_calls.append(name)
+                    fn(name)
+
+                self._inner.EndElementHandler = tracked
+
+        def Parse(self, data, isfinal=False):
+            return self._inner.Parse(data, isfinal)
+
+    monkeypatch.setattr(threemf, "_safe_parser", lambda: _TrackingParser(real_safe_parser()))
+
+    p = write_3mf(tmp_path / "track.3mf", {"1": box(10, 10, 10)}, [("1", None)])
+    t = load_3mf(p)
+    assert t.mesh.triangle_count == 12
+    assert "vertex" not in end_calls
+    assert "triangle" not in end_calls
+    assert "vertices" not in end_calls
+    assert "triangles" not in end_calls
+    assert end_calls == ["item", "build"]

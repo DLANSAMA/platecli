@@ -647,3 +647,104 @@ def test_peak_heater_targets_and_preview_with_inline_paren_comments(tmp_path):
     assert peak_heater_targets(valid) == {"nozzle": 220.0, "bed": 60.0}
     assert _temperatures_line(str(valid)) == "nozzle up to 220 °C  ·  bed up to 60 °C"
 
+
+# --- pre-filter parenthesized comment bypass regression tests -----------------
+
+
+_PREFILTER_PAREN_BYPASS_LINES = [
+    pytest.param(b"M(c)104 S500\n", {"nozzle": 500.0}, "above the 350 °C limit", id="paren_between_m_and_digits"),
+    pytest.param(b"M+(c)104 S500\n", {"nozzle": 500.0}, "above the 350 °C limit", id="paren_after_m_plus"),
+    pytest.param(b"M1(c)04 S500\n", {"nozzle": 500.0}, "above the 350 °C limit", id="paren_inside_digits"),
+    pytest.param(b"M104 S5(c)00\n", {"nozzle": 500.0}, "above the 350 °C limit", id="paren_inside_temp"),
+    pytest.param(b"(;) M140 S200\n", {"bed": 200.0}, "Unbalanced parentheses", id="semicolon_in_leading_paren"),
+    pytest.param(b"(a;b) M104 S500\n", {"nozzle": 500.0}, "Unbalanced parentheses", id="semicolon_in_text_paren"),
+    pytest.param(b"(;) M(c)104 S500\n", {"nozzle": 500.0}, "Unbalanced parentheses", id="semicolon_and_split_m"),
+    pytest.param(b"M104 (;) S500\n", {"nozzle": 500.0}, "Unbalanced parentheses", id="semicolon_in_mid_paren"),
+    pytest.param(b"(unclosed M104 S500\n", None, "Unbalanced parentheses", id="unclosed_leading_paren"),
+    pytest.param(b"M104 (a) ) S400\n", None, "Unbalanced parentheses", id="stray_close_after_paren"),
+    pytest.param(b"\xef\xbb\xbfM(c)104 S500\n", {"nozzle": 500.0}, "above the 350 °C limit", id="bom_paren_split_m"),
+    pytest.param(b"\xef\xbb\xbf(;) M140 S200\n", {"bed": 200.0}, "Unbalanced parentheses", id="bom_semicolon_in_paren"),
+]
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(("raw_line", "expected_peaks", "expected_error"), _PREFILTER_PAREN_BYPASS_LINES)
+def test_prefilter_paren_bypass_rejected_across_gcode_3mf_upload_and_job(
+    tmp_path, capsys, raw_line, expected_peaks, expected_error
+):
+    import json
+
+    from bambu_cli.cli import build_parser
+    from bambu_cli.context import RuntimeContext
+    from bambu_cli.gcode_limits import archive_heater_problem, peak_heater_targets
+    from bambu_cli.job import JobSteps, _run_job
+
+    gcode_path = tmp_path / "bypass.gcode"
+    gcode_path.write_bytes(raw_line)
+    problem = file_heater_problem(gcode_path)
+    assert problem is not None and expected_error in problem
+    peaks = peak_heater_targets(gcode_path)
+    assert peaks == expected_peaks
+    assert peaks != {}
+
+    three_mf = _three_mf(tmp_path / "bypass.gcode.3mf", {"Metadata/plate_1.gcode": raw_line})
+    problem_3mf = file_heater_problem(three_mf)
+    assert problem_3mf is not None and expected_error in problem_3mf
+    with zipfile.ZipFile(three_mf) as zf:
+        archive_problem = archive_heater_problem(zf)
+    assert archive_problem is not None and expected_error in archive_problem
+    peaks_3mf = peak_heater_targets(three_mf)
+    assert peaks_3mf == expected_peaks
+    assert peaks_3mf != {}
+
+    printer = _Printer()
+    for target in (gcode_path, three_mf):
+        with pytest.raises(BambuError) as excinfo:
+            _upload(target, printer, dry_run=True)
+        assert excinfo.value.exit_code == EXIT_FILE_ERROR
+        assert expected_error in str(excinfo.value)
+        assert printer.uploads == []
+
+        args = build_parser().parse_args(["job", str(target), "--dry-run", "--json"])
+        with pytest.raises(BambuError):
+            _run_job(RuntimeContext(), args, JobSteps())
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["failed_step"] == "validate"
+        assert expected_error in payload["error"]
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(("raw_line", "_expected_peaks", "expected_error"), _PREFILTER_PAREN_BYPASS_LINES)
+@pytest.mark.parametrize("member", ["bypass.gcode", "bypass.gcode.3mf"])
+def test_prefilter_paren_bypass_rejected_in_zip_member(tmp_path, raw_line, _expected_peaks, expected_error, member):
+    from bambu_cli.gcode_limits import zip_member_heater_problem
+
+    inner = _three_mf(tmp_path / "inner.3mf", {"Metadata/plate_1.gcode": raw_line}).read_bytes()
+    archive = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(member, inner if member.endswith(".3mf") else raw_line)
+    with zipfile.ZipFile(archive) as zf:
+        info = zf.getinfo(member)
+    problem = zip_member_heater_problem(archive, info)
+    assert problem is not None and expected_error in problem
+
+
+@pytest.mark.security
+def test_semicolon_comments_outside_parens_still_pass(tmp_path):
+    from bambu_cli.gcode_limits import peak_heater_targets
+
+    path = tmp_path / "valid_comments.gcode"
+    path.write_bytes(
+        b"; M104 S999\n"
+        b"G28 ; M140 S999\n"
+        b"; (comment) M104 S999\n"
+        b"G28 ; (comment) M140 S999\n"
+        b"G1 X10 Y10 (move to corner)\n"
+        b"(layer 1)\n"
+        b"G1 (move) ; M104 S999\n"
+        b"(init) M104 S220 ; S999\n"
+        b"M140 (set bed) S60 ; (unbalanced in semicolon comment\n"
+        b"M104 S210 ; (unbalanced in semicolon comment\n"
+    )
+    assert file_heater_problem(path) is None
+    assert peak_heater_targets(path) == {"nozzle": 220.0, "bed": 60.0}

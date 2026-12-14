@@ -38,9 +38,17 @@ from bambu_cli.download import (
     _select_zip_model_member,
     _unsupported_download_message,
     _validate_http_url_or_exit,
+    emit_file_catalog,
+    inspect_source_catalog,
 )
 from bambu_cli.errors import BambuError
-from bambu_cli.gcode_limits import archive_heater_problem, file_heater_problem, zip_member_heater_problem
+from bambu_cli.gcode_limits import (
+    FileFingerprint,
+    HeaterSummary,
+    archive_heater_problem,
+    file_heater_problem,
+    zip_member_heater_problem,
+)
 from bambu_cli.job.payload import _format_plate_command, _parse_print_options, _print_next_command
 from bambu_cli.job.plan import plan_fingerprint
 from bambu_cli.job.predict import (
@@ -76,6 +84,17 @@ from bambu_cli.slicer import SliceResult, _directory_input_message, _is_director
 from bambu_cli.slicer.orientation import asks_to_turn, presliced_refusal
 
 
+@dataclass(frozen=True)
+class _Cached3mfInspection:
+    """Cached single-pass 3MF inspection tied to a live ``FileFingerprint``."""
+
+    path: str
+    would_slice: bool
+    plates: list[int]
+    heater_problem: str | None
+    file_fingerprint: FileFingerprint | None = None
+
+
 @dataclass
 class _JobState:
     """Typed pipeline state carried between ``_run_job`` stages."""
@@ -93,24 +112,66 @@ class _JobState:
     ext: str = ""
     extracted_path: str | None = None
     printable_path: str | None = None
-    # Cached single-pass 3MF inspection for state.source_path:
-    # (path, would_slice, plates, heater_problem)
-    threemf_cache: tuple[str, bool, list[int], str | None] | None = None
+    # Cached single-pass 3MF inspection for state.source_path / state.printable_path
+    threemf_cache: _Cached3mfInspection | None = None
     # Every auto-created bambu-job-* dir; ALL are cleaned up in finally, no matter how workdir is reassigned.
     temp_dirs: list[str] = field(default_factory=list)
     control: OperationControl | None = None
 
 
-def _inspect_source_3mf(state: _JobState) -> tuple[str, bool, list[int], str | None]:
+def _preverified_3mf_from_args(args: argparse.Namespace, source_path: str) -> _Cached3mfInspection | None:
+    """Return a cached inspection from ``args`` only if its live ``FileFingerprint`` matches."""
+    verified_path = getattr(args, "heater_verified_path", None)
+    verified_fp = getattr(args, "heater_verified_fingerprint", None)
+    verified_plates = getattr(args, "heater_verified_plates", None)
+    verified_summary = getattr(args, "heater_verified_summary", None)
+    if (
+        isinstance(verified_path, str)
+        and _expand_path(verified_path) == source_path
+        and isinstance(verified_fp, FileFingerprint)
+        and isinstance(verified_summary, HeaterSummary)
+        and isinstance(verified_plates, (list, tuple))
+        and verified_plates
+        and all(isinstance(p, int) and not isinstance(p, bool) for p in verified_plates)
+        and verified_fp.matches(source_path)
+    ):
+        return _Cached3mfInspection(
+            path=source_path,
+            would_slice=False,
+            plates=list(verified_plates),
+            heater_problem=verified_summary.problem,
+            file_fingerprint=verified_fp,
+        )
+    return None
+
+
+def _inspect_source_3mf(state: _JobState) -> _Cached3mfInspection:
     """Return cached single-pass 3MF inspection for ``state.source_path``."""
     cached = state.threemf_cache
-    if cached is not None and cached[0] == state.source_path:
+    if (
+        cached is not None
+        and cached.path == state.source_path
+        and cached.file_fingerprint is not None
+        and cached.file_fingerprint.matches(state.source_path)
+    ):
         return cached
+    preverified = _preverified_3mf_from_args(state.args, state.source_path)
+    if preverified is not None:
+        state.threemf_cache = preverified
+        return preverified
+    fp_before = FileFingerprint.from_path(state.source_path)
     would_slice, plates, heater_problem = inspect_3mf(
         state.source_path,
         archive_check=archive_heater_problem,
     )
-    cached = (state.source_path, would_slice, plates, heater_problem)
+    fp = fp_before if (fp_before is not None and fp_before.matches(state.source_path)) else None
+    cached = _Cached3mfInspection(
+        path=state.source_path,
+        would_slice=would_slice,
+        plates=plates,
+        heater_problem=heater_problem,
+        file_fingerprint=fp,
+    )
     state.threemf_cache = cached
     return cached
 
@@ -121,7 +182,7 @@ def _source_would_slice(state: _JobState) -> bool:
         return True
     if state.ext != ".3mf":
         return False
-    return _inspect_source_3mf(state)[1]
+    return _inspect_source_3mf(state).would_slice
 
 
 def _cmd_job(args, steps, *, control: OperationControl | None = None):
@@ -360,19 +421,24 @@ def _download_url_source(state: _JobState) -> None:
     args = state.args
     summary = state.summary
     workdir = _ensure_workdir(state, allow_temp=True)
+    ephemeral_output = bool(workdir and workdir in state.temp_dirs)
     logger.info("🚦 Job source is a URL; downloading first.")
     summary["would_download"] = True
+    download_ns = argparse.Namespace(
+        url=state.source,
+        output=workdir,
+        name=getattr(args, "name", None),
+        max_download_mb=getattr(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
+        json=False,
+        progress=not getattr(args, "json", False),
+        ephemeral_output=ephemeral_output,
+        _resolved_paths=True,
+    )
+    selected_file = _namespace_get(args, "file", None)
+    if selected_file is not None:
+        download_ns.file = selected_file
     try:
-        download_result = state.steps.get_download()(
-            argparse.Namespace(
-                url=state.source,
-                output=workdir,
-                name=getattr(args, "name", None),
-                max_download_mb=getattr(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
-                json=False,
-                progress=not getattr(args, "json", False),
-            )
-        )
+        download_result = state.steps.get_download()(download_ns)
     except BambuError as exc:
         detail = _last_error_for("download", state.ctx, exc)
         _emit_job_failure(
@@ -423,11 +489,14 @@ def _resolve_source_path(state: _JobState) -> None:
 
 
 def _inspect_zip_member(state: _JobState) -> tuple[zipfile.ZipInfo, str]:
+    file_selector = _namespace_get(state.args, "file", None)
     try:
         with zipfile.ZipFile(state.source_path) as archive:
-            info, member_filename = _select_zip_model_member(archive)
+            info, member_filename = _select_zip_model_member(archive, file_selector=file_selector)
     except zipfile.BadZipFile:
         _job_fail(state.args, state.summary, "extract", EXIT_FILE_ERROR, "ZIP archive is invalid or corrupt.")
+    except ValueError as exc:
+        _job_fail(state.args, state.summary, "extract", EXIT_FILE_ERROR, str(exc))
     except OSError as exc:
         # An unreadable/permission-denied/IO-erroring zip must stay inside
         # the structured job-failure contract (failed_step="extract"), not
@@ -545,7 +614,11 @@ def _handle_zip_source(state: _JobState) -> bool:
         extracted_path, _extracted_filename, archive_entry, _ = _extract_zip_model(
             state.source_path,
             state.workdir,
-            argparse.Namespace(name=None, max_download_mb=getattr(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)),
+            argparse.Namespace(
+                name=None,
+                max_download_mb=getattr(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
+                file=_namespace_get(args, "file", None),
+            ),
         )
     except ValueError as exc:
         _job_fail(args, summary, "extract", EXIT_FILE_ERROR, str(exc))
@@ -619,6 +692,18 @@ def _prepare_sliceable_source(state: _JobState) -> bool:
         state.printable_path = str(slice_result)
         if slice_result.orientation:
             summary["orientation"] = slice_result.orientation
+        if (
+            slice_result.plates
+            and slice_result.heater_summary is not None
+            and slice_result.file_fingerprint is not None
+        ):
+            state.threemf_cache = _Cached3mfInspection(
+                path=state.printable_path,
+                would_slice=False,
+                plates=list(slice_result.plates),
+                heater_problem=slice_result.heater_summary.problem,
+                file_fingerprint=slice_result.file_fingerprint,
+            )
     else:
         state.printable_path = slice_result
     return False
@@ -650,7 +735,7 @@ def _prepare_presliced_source(state: _JobState) -> bool:
     summary["remote_name"] = remote_candidate
     inspection = _inspect_source_3mf(state) if state.ext == ".3mf" else None
     if inspection is not None:
-        summary["plate"] = _choose_plate(args, summary, state.source_path, plates=inspection[2])
+        summary["plate"] = _choose_plate(args, summary, state.source_path, plates=inspection.plates)
     if not _is_http_url(state.source) and not state.extracted_path and getattr(args, "output", None):
         logger.warning(
             "⚠️  --output is only used when job/send downloads, extracts, or slices; ignoring it for a printer-ready local file."
@@ -665,7 +750,7 @@ def _prepare_presliced_source(state: _JobState) -> bool:
     logger.info("🚦 Job source is already printer-ready; upload will use it directly.")
     if getattr(args, "dry_run", False):
         _require_nonempty_local_file(state, state.source_path, kind="printer-ready file")
-        heater = inspection[3] if inspection is not None else file_heater_problem(state.source_path)
+        heater = inspection.heater_problem if inspection is not None else file_heater_problem(state.source_path)
         if heater:
             # The real run's upload refuses this file; the dry run must say so.
             _job_fail(
@@ -696,10 +781,21 @@ def _upload_printable(state: _JobState) -> str:
         dry_run=False,
         json=False,
         progress=not getattr(args, "json", False),
+        _resolved_paths=True,
     )
     cached = state.threemf_cache
-    if cached is not None and cached[0] == state.printable_path and not cached[1] and cached[2] and cached[3] is None:
+    if (
+        cached is not None
+        and cached.path == state.printable_path
+        and not cached.would_slice
+        and cached.plates
+        and cached.heater_problem is None
+        and cached.file_fingerprint is not None
+        and state.printable_path is not None
+        and cached.file_fingerprint.matches(state.printable_path)
+    ):
         upload_ns.heater_verified_path = state.printable_path
+        upload_ns.heater_verified_fingerprint = cached.file_fingerprint
     if state.control is not None:
         state.control.report("Uploading", 0, os.path.basename(state.printable_path or ""))
     try:
@@ -792,9 +888,42 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
     return state.printable_path
 
 
+def _handle_list_files(state: _JobState) -> None:
+    """List supported files in a Printables URL or ZIP archive and exit without slicing/printing."""
+    args = state.args
+    summary = state.summary
+    if state.source_arg.startswith("-"):
+        _job_fail(args, summary, "validate", EXIT_FILE_ERROR, f"Invalid source: {state.source_arg}")
+    if _looks_like_url(state.source) or _is_http_url(state.source):
+        _validate_url_source(state)
+        max_download_mb_error = _max_download_mb_error(args)
+        if max_download_mb_error:
+            _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, max_download_mb_error)
+    try:
+        catalog = inspect_source_catalog(
+            state.source,
+            max_download_mb=int(_namespace_get(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)),
+        )
+    except BambuError as exc:
+        _emit_job_failure(
+            args,
+            summary,
+            getattr(exc, "failed_step", None) or "resolve",
+            _exit_code_from_error(exc),
+            error=str(exc),
+        )
+        raise
+    except (ValueError, OSError) as exc:
+        _job_fail(args, summary, "extract", EXIT_FILE_ERROR, str(exc))
+    emit_file_catalog(args, summary["command"], catalog)
+
+
 def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
     """Agent-friendly one-shot workflow: URL/local file -> slice if needed -> upload -> optional print."""
     state = _init_job_state(ctx, args, steps, control=control)
+    if _namespace_get(args, "list_files", False):
+        _handle_list_files(state)
+        return None
     _validate_job_inputs(state)
 
     held_printer = None

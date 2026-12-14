@@ -96,6 +96,12 @@ class _Ctx:
         "M104 ) S400",
         "M104 ((g)) S400",
         "M104 (a) ) S400",
+        "M(c)104 S500",
+        "M+(c)104 S500",
+        "M1(c)04 S500",
+        "M104 S5(c)00",
+        "(;) M140 S200",
+        "M104 (;) S500",
     ],
 )
 def test_out_of_range_or_unreadable_heater_values_are_refused_before_sending(gcode):
