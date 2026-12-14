@@ -322,43 +322,55 @@ def render(
     full = matmul(view_m, pose)
     xs, ys, zs, tris = mesh.render_buffers()
 
-    p00, p01, p02 = pose[0]
-    p10, p11, p12 = pose[1]
     p20, p21, p22 = pose[2]
     r00, r01, r02 = full[0]
     r10, r11, r12 = full[1]
     r20, r21, r22 = full[2]
     v0, v1, v2 = view_m
 
-    # Compute pose-frame coordinates/bounds and view-frame coordinates/bounds.
-    px: tuple[float, ...] | list[float]
-    if p01 == 0.0 and p02 == 0.0 and p00 == 1.0:
-        px = xs
-    else:
-        px = [p00 * x + p01 * y + p02 * z for x, y, z in zip(xs, ys, zs, strict=True)]
-    py: tuple[float, ...] | list[float]
-    if p10 == 0.0 and p12 == 0.0 and p11 == 1.0:
-        py = ys
-    else:
-        py = [p10 * x + p11 * y + p12 * z for x, y, z in zip(xs, ys, zs, strict=True)]
-    pz: tuple[float, ...] | list[float]
-    if p20 == 0.0 and p21 == 0.0 and p22 == 1.0:
-        pz = zs
-    else:
-        pz = [p20 * x + p21 * y + p22 * z for x, y, z in zip(xs, ys, zs, strict=True)]
-    px_min = min(px)
-    px_max = max(px)
-    py_min = min(py)
-    py_max = max(py)
-    zmin = min(pz)
+    # Compute pose-frame bounds (cached per pose) and view-frame coordinates/bounds.
+    px_min, px_max, py_min, py_max, zmin = mesh._pose_bounds(pose)
 
-    sx = [r00 * x + r01 * y + r02 * z for x, y, z in zip(xs, ys, zs, strict=True)]
-    sy = [r10 * x + r11 * y + r12 * z for x, y, z in zip(xs, ys, zs, strict=True)]
-    sz = [r20 * x + r21 * y + r22 * z for x, y, z in zip(xs, ys, zs, strict=True)]
-    sx_min = min(sx)
-    sx_max = max(sx)
-    sy_min = min(sy)
-    sy_max = max(sy)
+    lo, hi = mesh.bounds()
+    verts = None
+    sx: tuple[float, ...] | list[float]
+    if r01 == 0.0 and r02 == 0.0 and r00 == 1.0:
+        sx, sx_min, sx_max = xs, lo[0], hi[0]
+    elif r00 == 0.0 and r02 == 0.0 and r01 == 1.0:
+        sx, sx_min, sx_max = ys, lo[1], hi[1]
+    elif r00 == 0.0 and r01 == 0.0 and r02 == 1.0:
+        sx, sx_min, sx_max = zs, lo[2], hi[2]
+    else:
+        verts = mesh._vertex_tuples()
+        sx = [r00 * x + r01 * y + r02 * z for x, y, z in verts]
+        sx_min = min(sx)
+        sx_max = max(sx)
+
+    sy: tuple[float, ...] | list[float]
+    if r11 == 0.0 and r12 == 0.0 and r10 == 1.0:
+        sy, sy_min, sy_max = xs, lo[0], hi[0]
+    elif r10 == 0.0 and r12 == 0.0 and r11 == 1.0:
+        sy, sy_min, sy_max = ys, lo[1], hi[1]
+    elif r10 == 0.0 and r11 == 0.0 and r12 == 1.0:
+        sy, sy_min, sy_max = zs, lo[2], hi[2]
+    else:
+        if verts is None:
+            verts = mesh._vertex_tuples()
+        sy = [r10 * x + r11 * y + r12 * z for x, y, z in verts]
+        sy_min = min(sy)
+        sy_max = max(sy)
+
+    sz: tuple[float, ...] | list[float]
+    if r21 == 0.0 and r22 == 0.0 and r20 == 1.0:
+        sz = xs
+    elif r20 == 0.0 and r22 == 0.0 and r21 == 1.0:
+        sz = ys
+    elif r20 == 0.0 and r21 == 0.0 and r22 == 1.0:
+        sz = zs
+    else:
+        if verts is None:
+            verts = mesh._vertex_tuples()
+        sz = [r20 * x + r21 * y + r22 * z for x, y, z in verts]
 
     cx = (px_min + px_max) * 0.5
     cy = (py_min + py_max) * 0.5
@@ -519,7 +531,9 @@ def render(
         lk = 0.32 + 0.68 * light if light > 0.0 else 0.32
         # The analyzer's rule: steep and down-facing, unless it lies on the bed.
         if p20 * nx + p21 * ny + p22 * nz < overhang_thresh and (
-            pz[i] > contact_thresh or pz[j] > contact_thresh or pz[k] > contact_thresh
+            p20 * xs[i] + p21 * ys[i] + p22 * zs[i] > contact_thresh
+            or p20 * xs[j] + p21 * ys[j] + p22 * zs[j] > contact_thresh
+            or p20 * xs[k] + p21 * ys[k] + p22 * zs[k] > contact_thresh
         ):
             cr = int(ohr * lk)
             cg = int(ohg * lk)
