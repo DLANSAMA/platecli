@@ -28,7 +28,12 @@ import time
 
 from bambu_cli.ams import parse_ams, parse_tray_address, tray_label
 from bambu_cli.argutils import namespace_get as _namespace_get
-from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
+from bambu_cli.constants import (
+    EXIT_COMMAND_ERROR,
+    EXIT_NETWORK_ERROR,
+    MAX_NOZZLE_TEMP_C,
+    MIN_NOZZLE_TEMP_C,
+)
 from bambu_cli.context import RuntimeContext
 from bambu_cli.errors import CommandUnconfirmed, PrinterConnectionError, abort
 from bambu_cli.logging_utils import logger, safe_log_error
@@ -58,6 +63,19 @@ def _resolve_ams_target(args) -> tuple[int, int, int]:
             failed_step="config",
             extra=extra,
         )
+
+
+def _validate_nozzle_temp(temp: int, flag: str) -> int:
+    """Validate a nozzle temperature against the physical safety bounds (0-350 °C)."""
+    value = int(temp)
+    if not MIN_NOZZLE_TEMP_C <= value <= MAX_NOZZLE_TEMP_C:
+        abort(
+            f"Invalid {flag} {value}: must be between {MIN_NOZZLE_TEMP_C} and {MAX_NOZZLE_TEMP_C} °C.",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="config",
+            extra={"temp": value},
+        )
+    return value
 
 
 def _wire_color(raw: str) -> str:
@@ -198,8 +216,8 @@ def cmd_ams_set(args, ctx=None):
     tray_info_idx = getattr(args, "tray_info_idx", None)
     if tray_info_idx:
         payload["tray_info_idx"] = str(tray_info_idx).strip().upper()
-    temp_min = getattr(args, "nozzle_temp_min", None)
-    temp_max = getattr(args, "nozzle_temp_max", None)
+    temp_min = _namespace_get(args, "nozzle_temp_min", None)
+    temp_max = _namespace_get(args, "nozzle_temp_max", None)
     if (temp_min is None) != (temp_max is None):
         abort(
             "Pass both --nozzle-temp-min and --nozzle-temp-max, or neither.",
@@ -207,8 +225,18 @@ def cmd_ams_set(args, ctx=None):
             failed_step="config",
         )
     if temp_min is not None and temp_max is not None:
-        payload["nozzle_temp_min"] = int(temp_min)
-        payload["nozzle_temp_max"] = int(temp_max)
+        min_c = _validate_nozzle_temp(temp_min, "--nozzle-temp-min")
+        max_c = _validate_nozzle_temp(temp_max, "--nozzle-temp-max")
+        if min_c > max_c:
+            abort(
+                f"Invalid nozzle temperature range: --nozzle-temp-min ({min_c} °C) "
+                f"must not exceed --nozzle-temp-max ({max_c} °C).",
+                exit_code=EXIT_COMMAND_ERROR,
+                failed_step="config",
+                extra={"nozzle_temp_min": min_c, "nozzle_temp_max": max_c},
+            )
+        payload["nozzle_temp_min"] = min_c
+        payload["nozzle_temp_max"] = max_c
 
     printer = ctx.printer()
     _send_ams_command(
@@ -256,6 +284,8 @@ def cmd_ams_change(args, ctx=None):
     ctx = ctx or RuntimeContext.for_request(args)
     unit, slot, tray_key = _resolve_ams_target(args)
     label = tray_label(unit, slot)
+    temp = _namespace_get(args, "temp", None)
+    validated_temp = _validate_nozzle_temp(temp, "--temp") if temp is not None else None
 
     if not getattr(args, "confirm", False):
         logger.warning("⚠️  This will FEED filament from AMS %s. Add --confirm to proceed.", label)
@@ -281,7 +311,6 @@ def cmd_ams_change(args, ctx=None):
     # curr_temp: the printer's current nozzle temperature; Bambu Studio passes
     # 210 when it does not know better. Without --temp the target is the
     # current temperature (feed at whatever the printer is already at).
-    temp = getattr(args, "temp", None)
     data = printer.status()
     curr_temp = 210
     if isinstance(data, dict) and data.get("nozzle_temper") is not None:
@@ -289,7 +318,7 @@ def cmd_ams_change(args, ctx=None):
             curr_temp = int(data["nozzle_temper"])
         except (TypeError, ValueError):
             curr_temp = 210
-    tar_temp = int(temp) if temp is not None else curr_temp
+    tar_temp = validated_temp if validated_temp is not None else curr_temp
 
     payload = {
         "sequence_id": get_sequence_id(),
