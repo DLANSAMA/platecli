@@ -354,14 +354,15 @@ def cmd_snapshot(
             )
         return
 
-    if not streamer_is_allowed(ctx.settings, args):
-        message = _streamer_refused_message(ctx.settings, _fallback_reason)
+    if ctx.simulation:
+        # The simulated printer has no camera and no access code; do not suggest
+        # or invoke the Docker streamer, which would read the real access code
+        # and contact a real printer.
+        message = "Simulation mode has no camera: camera snapshots are not available under --sim."
         emit_json_error(args, "snapshot", EXIT_NETWORK_ERROR, message, failed_step="grab", output=outpath)
 
-    if ctx.simulation:
-        # The simulated printer has no access code; the streamer would read the
-        # real one and contact the real printer.
-        message = "Simulation mode has no camera: the Docker streamer is not available under --sim."
+    if not streamer_is_allowed(ctx.settings, args):
+        message = _streamer_refused_message(ctx.settings, _fallback_reason)
         emit_json_error(args, "snapshot", EXIT_NETWORK_ERROR, message, failed_step="grab", output=outpath)
 
     streamer_url = ctx.settings.camera_stream_url

@@ -737,29 +737,50 @@ ProfileSwitchModal {
 }
 
 
-#settings-error {
+#settings-error-scroll {
     display: none;
-    color: $error;
     background: $error 25%;
-    text-style: bold;
 }
 
-#settings-error.shown {
+#settings-error-scroll.shown {
     display: block;
     height: auto;
     max-height: 5;
     overflow-y: auto;
+}
+
+.-light-mode #settings-error-scroll.shown {
+    background: $error 15%;
+}
+
+#settings-error-scroll:focus {
+    border-left: thick $primary;
+    padding: 0 1 0 0;
+}
+
+#settings-error {
+    height: auto;
+    color: $error;
+    text-style: bold;
     padding: 0 2;
 }
 
-.-light-mode #settings-error.shown {
-    background: $error 15%;
+.-light-mode #settings-error {
     color: $error;
     text-style: bold;
 }
 
-#settings-buttons, #settings-actions, #prepare-actions {
+#settings-buttons, #prepare-actions {
     height: auto;
+    align: left middle;
+}
+
+#settings-actions {
+    height: auto;
+    width: 100%;
+    padding: 0 2;
+    background: $surface;
+    border-top: solid $ui-track;
     align: left middle;
 }
 

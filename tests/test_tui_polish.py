@@ -1399,6 +1399,7 @@ async def test_help_screen_fits_80x24_and_scopes_q_accurately(tmp_path):
     assert "q" not in sections["Anywhere"]
     assert {"f1", "ctrl+q"} <= set(sections["Anywhere"])
     assert {"ctrl+r", "ctrl+n", "ctrl+m"} <= set(sections["Dashboard"])
+    assert "ctrl+s" in sections["Settings, confirm, monitor"]
 
     app = PlateApp(_args(), _deps())
     async with app.run_test(size=_SMALL) as pilot:

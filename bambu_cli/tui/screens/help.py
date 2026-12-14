@@ -45,6 +45,7 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
         # fits inside an 80x24 terminal without scrolling.
         "Settings, confirm, monitor",
         [
+            ("ctrl+s", "Apply (settings)"),
             ("ctrl+r", "Refresh now (monitor)"),
             ("escape", "Back; nothing is sent"),
         ],

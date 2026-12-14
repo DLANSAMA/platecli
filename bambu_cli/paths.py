@@ -44,8 +44,8 @@ def display_path(path):
         return None
     text = str(path)
 
-    # Inline expand_path for speed and caching
-    expanded = os.path.expandvars(os.path.expanduser(text))
+    # Only expand ~, never env vars, so untrusted filenames with $VAR stay literal.
+    expanded = os.path.expanduser(text)
     if not os.path.isabs(expanded):
         return text
 
