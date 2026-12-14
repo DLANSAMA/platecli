@@ -440,7 +440,7 @@ def test_snapshot_docker_unreachable_and_run_fail(tmp_path):
     from bambu_cli.context import RuntimeContext, Settings
 
     args = Namespace(output=str(tmp_path / "out.jpg"), json=False, unique=False, allow_camera_streamer=True)
-    ctx = RuntimeContext(settings=Settings(camera_allow_streamer=True), simulation=True)
+    ctx = RuntimeContext(settings=Settings(camera_allow_streamer=True), simulation=False)
     with pytest.raises(BambuError) as missing:
         cmd_snapshot(args, ctx=ctx, grab_frame=lambda _p: None, which=lambda _n: None)
     assert "Docker" in str(missing.value) or missing.value.exit_code
@@ -511,7 +511,7 @@ def test_snapshot_unique_with_user_output_and_error_paths(tmp_path):
         unique=False,
         allow_camera_streamer=True,
     )
-    ctx3 = RuntimeContext(settings=Settings(camera_allow_streamer=True), simulation=True)
+    ctx3 = RuntimeContext(settings=Settings(camera_allow_streamer=True), simulation=False)
 
     def run_ok_then_urlerror(cmd, **_k):
         return SimpleNamespace(returncode=0, stdout="true\n")
@@ -707,7 +707,7 @@ def test_snapshot_dash_path_and_atomic_unlink(tmp_path):
         raise FileNotFoundError("docker vanished")
 
     args3 = Namespace(output=str(tmp_path / "s.jpg"), json=False, unique=False, allow_camera_streamer=True)
-    ctx3 = RuntimeContext(settings=Settings(camera_allow_streamer=True), simulation=True)
+    ctx3 = RuntimeContext(settings=Settings(camera_allow_streamer=True), simulation=False)
     with pytest.raises(BambuError):
         cmd_snapshot(
             args3,
