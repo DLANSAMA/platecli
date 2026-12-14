@@ -62,13 +62,17 @@ def plan_fingerprint(ctx, args, source: str) -> str:
     slice_options = {
         k: v for k, v in vars(_slice_args_for_job(None, args, None)).items() if k not in _NOT_PLAN_SLICE_FIELDS
     }
+    print_plan = {name: _namespace_get(args, name) for name in _PRINT_OPTIONS}
+    selected_file = _namespace_get(args, "file")
+    if selected_file is not None:
+        print_plan["file"] = selected_file
     plan = {
         "version": PLAN_VERSION,
         "printer": {"serial": settings.serial, "model": settings.printer_model},
         "source": source,
         "source_sha256": _local_file_sha256(_expand_path(source)) if "://" not in source else None,
         "slice": slice_options,
-        "print": {name: _namespace_get(args, name) for name in _PRINT_OPTIONS},
+        "print": print_plan,
     }
     canonical = json.dumps(plan, sort_keys=True, separators=(",", ":"), default=str, ensure_ascii=True)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

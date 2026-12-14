@@ -721,19 +721,47 @@ ProfileSwitchModal {
 
 #override-current {
     height: 4;
-    border: round $secondary;
+    border: round $ui-track;
+    border-title-color: $secondary;
+    border-title-style: bold;
+}
+
+#override-current:focus {
+    border: heavy $foreground;
+    border-title-background: $primary;
+    border-title-color: $background;
+}
+
+.-light-mode #override-current:focus {
+    border-title-color: $surface;
 }
 
 #override-current.-invalid {
     border: round $error;
+    border-title-color: $error;
     background: $error 15%;
     text-style: bold;
 }
 
 .-light-mode #override-current.-invalid {
     border: round $error;
+    border-title-color: $error;
     background: $error 10%;
     text-style: bold;
+}
+
+#override-current.-invalid:focus {
+    border: heavy $error;
+    border-title-background: $error;
+    border-title-color: $background;
+    background: $error 25%;
+}
+
+.-light-mode #override-current.-invalid:focus {
+    border: heavy $error;
+    border-title-background: $error;
+    border-title-color: $surface;
+    background: $error 20%;
 }
 
 
@@ -801,14 +829,18 @@ ProfileSwitchModal {
 
 /* The picture takes what the side panel leaves; one cell is two pixels. */
 #orient-view {
-    border: round $primary;
+    border: round $ui-track;
     border-title-color: $secondary;
     border-title-style: bold;
 }
 
 #orient-view:focus {
-    border: round $accent;
-    border-title-color: $accent;
+    border: double $foreground;
+    border-title-color: $focus-fg;
+    border-title-background: $focus-bg;
+    border-subtitle-color: $focus-fg;
+    border-subtitle-background: $focus-bg;
+    border-subtitle-style: bold;
 }
 
 #orient-side {
@@ -880,4 +912,48 @@ ProfileSwitchModal {
 
 #pose-line.warning {
     color: $warning;
+}
+
+#file-summary {
+    height: auto;
+    color: $text-muted;
+}
+
+/* --- file picker modal -------------------------------------------------- */
+
+FilePickerModal {
+    align: center middle;
+    background: $background 70%;
+}
+
+#file-picker-body {
+    width: 72;
+    max-width: 92%;
+    max-height: 85%;
+    padding: 1 2;
+    background: $surface;
+    border: round $primary;
+    border-title-color: $primary;
+    border-title-style: bold;
+}
+
+#file-picker-title {
+    height: auto;
+    text-style: bold;
+    padding: 0 0 1 0;
+}
+
+#file-picker-set {
+    height: auto;
+    max-height: 16;
+    margin: 0 0 1 0;
+}
+
+#file-picker-buttons {
+    height: auto;
+    align: left middle;
+}
+
+#file-picker-buttons Button {
+    margin: 0 1 0 0;
 }

@@ -70,13 +70,33 @@ want to slice):
 plate setup
 ```
 
-Inspect or check the resulting config at any time:
+Inspect, validate, or manage printer profiles at any time:
 
 ```bash
-plate config show       # print config path + contents (access code redacted)
-plate config validate   # check config values without contacting the printer
-plate doctor            # connectivity + cert-pin check (add -v for the LAN IP and full fingerprint)
+plate config show                # print config path + redacted contents (add --printer <name> for one profile)
+plate config validate            # check config values without contacting the printer
+plate config list                # list configured printer profiles
+plate config use <name>          # set default_printer in config.json
+plate config remove <name> --confirm  # remove a named printer profile
+plate doctor                     # connectivity + cert-pin check (add -v for the LAN IP and full fingerprint)
 ```
+
+### Multiple printers
+
+To manage more than one printer, pass `--printer <name>` to `plate setup`. Adding a named profile automatically migrates an existing single-printer `config.json` into the multi-printer `printers` mapping (preserving your existing printer as `default`) without touching your access-code files:
+
+```bash
+plate setup --printer office     # add or update the "office" profile
+plate setup --printer garage     # add a second profile
+plate config list                # show all profiles and the active default_printer
+plate config use garage          # set default_printer to "garage"
+plate status --printer office    # target "office" for a single command
+PLATE_PRINTER=office plate status  # or target via environment variable
+plate config show --printer garage # show redacted effective config for "garage"
+plate config remove office --confirm  # remove a profile (requires --confirm)
+```
+
+Target resolution precedence: `--printer <name>` > `PLATE_PRINTER` > `default_printer` in `config.json` > the sole profile when only one exists. If you remove the active `default_printer` while two or more profiles remain, `default_printer` is cleared so subsequent commands require `--printer <name>`, `PLATE_PRINTER`, or `plate config use <name>`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/DLANSAMA/platecli/main/docs/doctor-dark.gif">
@@ -266,7 +286,7 @@ plate setup \
 
 Or edit `config.json` directly and set the `orca_slicer` and `profiles_dir`
 keys (see [Config reference](#config-reference); there is no `plate config set`
-— `plate config` is `show`/`validate` only).
+— `plate config` supports `show`, `validate`, `list`, `use`, and `remove`).
 
 When a configured path is wrong, `preflight` and `config validate` search for a
 working install and tell you which path to use instead of failing with a generic
@@ -422,6 +442,7 @@ P1, A1 and A2L cameras are captured directly over TLS port 6000 — no extra sof
 | Flag | Description |
 |------|-------------|
 | `--json` | Emit JSON for commands that support it; may appear before or after the subcommand |
+| `--printer NAME` | Target a named printer profile from `config.json` (falls back to `PLATE_PRINTER`, then `default_printer`); may appear before or after the subcommand |
 | `--sim` | Simulation mode (no real printer) |
 | `--max-download-mb` | Cap URL download and ZIP extraction size (default 2048 MB); accepted by `job`, `send`, and `download` |
 | `--allow-private-ips` | Allow downloads that resolve to private/loopback addresses (default: deny). CLI-only, not sticky config |
@@ -606,6 +627,8 @@ or manually.
 | `camera_stream_url` | no | derived | Must be localhost if set; used for Docker frame fetch |
 | `camera_allow_streamer` | no | `false` | Opt in to the unpinned Docker/RTSP streamer when the direct grab fails. Required for the RTSP-camera printers (X1, P2S, H2, X2D). Also available as `--allow-camera-streamer`. |
 | `camera_direct_only` | no | `false` | When `true`, forbids the Docker streamer even if `camera_allow_streamer` is set. Does not imply TLS verification — combine with `cert_fingerprint`. |
+| `printers` | no | — | Multi-printer object mapping profile names (e.g. `"office"`, `"garage"`) to per-printer settings (`printer_ip`, `serial`, `access_code_file`, `cert_fingerprint`, `model`, `nozzle`, etc.). Created automatically by `plate setup --printer <name>` |
+| `default_printer` | no | — | Name of the default profile inside `printers` when `--printer` and `PLATE_PRINTER` are not set. Managed via `plate config use <name>` |
 | Timeouts | no | package defaults | Optional `network_timeout`, `slicer_timeout`, `command_timeout`, `upload_timeout` (seconds) |
 
 \* Either `access_code_file` or `access_code` is required. Inline `access_code` is deprecated and will be removed in a future release.
@@ -618,7 +641,7 @@ or manually.
 
 `--sim` (simulation mode) replaces the real printer with a **canned** local stub — fixed status, files, and camera bytes. It is not a protocol test of MQTT/FTPS. Use it to develop agents and scripts without hardware.
 
-Destructive and physical actions — starting a print, pausing or resuming a print, stopping a job, deleting a file, sending raw G-code, or feeding AMS filament (`ams change`, `ams retry-load`) — are gated behind an explicit `--confirm` flag. `print`, `stop`, `pause`, `resume`, `delete`, `gcode`, `ams change`, and `ams retry-load` refuse without it (exit code `5`, `"status": "confirmation_required"`) and the printer is untouched. `job` / `send` without `--confirm` still download, slice, and upload, then exit `0` with `"status": "uploaded_not_printed"` — only the print step is withheld. Note this is a gate against accidents, not an authorization boundary: anything that can run `plate` can also pass `--confirm`.
+Destructive and physical actions — starting a print, pausing or resuming a print, stopping a job, deleting a file, sending raw G-code, feeding AMS filament (`ams change`, `ams retry-load`), or removing a printer profile (`config remove`) — are gated behind an explicit `--confirm` flag. `print`, `stop`, `pause`, `resume`, `delete`, `gcode`, `ams change`, `ams retry-load`, and `config remove` refuse without it (exit code `5`, `"status": "confirmation_required"`) and leave the printer and config untouched. `job` / `send` without `--confirm` still download, slice, and upload, then exit `0` with `"status": "uploaded_not_printed"` — only the print step is withheld. Note this is a gate against accidents, not an authorization boundary: anything that can run `plate` can also pass `--confirm`.
 
 ```bash
 # Inspect printer state without hardware
@@ -644,7 +667,7 @@ If the file, the printer or any slicing or print option changed in between, the 
 - **Printables downloads** — platecli fetches files from Printables *on your behalf*, from your own machine and network — the same file you would get by clicking Download. It identifies itself honestly as `platecli/<version>`, keeps at least one second between requests to the same host, and honors `Retry-After`. Your use is subject to [Printables' terms of service](https://www.printables.com/legal/terms-of-use) and to the individual model's own licence (often a Creative Commons variant with attribution, non-commercial, or no-derivatives conditions). platecli grants you no rights to any downloaded model — check the licence on the model page before printing, remixing, redistributing, or selling. The Printables API used for resolution is undocumented and may change or stop working without notice.
 - **Safe extraction** — ZIP archives containing model files are fully supported. Existing files are kept safe by creating a numbered sibling such as `model-1.stl`. URL downloads and ZIP extraction have a 2048 MB safety limit, adjustable via `--max-download-mb`.
 - **Modularity** — Run steps individually using `download`, `slice`, `upload`, or `print`.
-- **Safety first** — `print`, `pause`, `resume`, `stop`, `delete`, `ams change`, `ams retry-load`, and raw `gcode` refuse without `--confirm` (exit code `5`). `job` / `send` without `--confirm` still upload and exit `0` with `"status": "uploaded_not_printed"`; only the print step is withheld.
+- **Safety first** — `print`, `pause`, `resume`, `stop`, `delete`, `ams change`, `ams retry-load`, raw `gcode`, and `config remove` refuse without `--confirm` (exit code `5`). `job` / `send` without `--confirm` still upload and exit `0` with `"status": "uploaded_not_printed"`; only the print step is withheld.
 - **TLS pinning** — Pin the printer’s self-signed cert with `cert_fingerprint` (setup/doctor can capture it). Prefer this over `insecure_tls`.
 - **SSRF-hardened downloads** — Private/loopback targets are refused unless you pass `--allow-private-ips` for that invocation.
 - **Diagnostics** — Network, FTPS, and MQTT health checking with `doctor` and `preflight`.

@@ -363,7 +363,7 @@ class TestLazyCliParsing(unittest.TestCase):
         self.assertEqual(args.printer, "studio")
         self.assertTrue(args.sim)
         self.assertTrue(args.json)
-        self.assertEqual(args.slot, 0)
+        self.assertEqual(args.slot, "0")
         self.assertEqual(args.tray_type, "PLA")
 
     def test_parse_cli_args_skips_subparsers_for_root_only_invocations(self):
