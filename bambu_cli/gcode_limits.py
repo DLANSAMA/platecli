@@ -97,6 +97,45 @@ def _comment_problem(comment, heater):
     return None
 
 
+def _strip_paren_comments(code: str) -> tuple[str, list[tuple[int, str]], str | None]:
+    """Remove balanced ``(...)`` comments from pre-semicolon ``code``.
+
+    Each balanced comment is replaced with a single space so adjacent tokens do
+    not merge (e.g. ``M104(g)S400`` -> ``M104 S400``). Returns
+    ``(stripped_code, paren_comments, error)`` where each comment entry is
+    ``(offset_in_stripped, body)``. Unmatched or nested parentheses return an
+    error string.
+    """
+    if "(" not in code and ")" not in code:
+        return code, [], None
+    parts: list[str] = []
+    comments: list[tuple[int, str]] = []
+    stripped_len = 0
+    pos = 0
+    length = len(code)
+    while pos < length:
+        open_idx = code.find("(", pos)
+        close_idx = code.find(")", pos)
+        if close_idx != -1 and (open_idx == -1 or close_idx < open_idx):
+            return "", [], "Unbalanced parentheses in G-code."
+        if open_idx == -1:
+            parts.append(code[pos:])
+            break
+        chunk = code[pos:open_idx]
+        parts.append(chunk)
+        stripped_len += len(chunk)
+        next_close = code.find(")", open_idx + 1)
+        if next_close == -1:
+            return "", [], "Unbalanced parentheses in G-code."
+        if code.find("(", open_idx + 1, next_close) != -1:
+            return "", [], "Nested parentheses in G-code."
+        comments.append((stripped_len, code[open_idx + 1 : next_close]))
+        parts.append(" ")
+        stripped_len += 1
+        pos = next_close + 1
+    return "".join(parts), comments, None
+
+
 def heater_problem(gcode):
     """Why ``gcode`` would set a heater past the limits, or None.
 
@@ -104,27 +143,44 @@ def heater_problem(gcode):
     (``S2e3``, ``S0x3E8``, ``S250T0``) is refused because firmware parsers read
     those forms differently. Text after the first ``;`` is a comment: it is only
     checked for over-limit numbers (``M104 S200 ; S999`` is refused), never for
-    readability. Parenthesised comments are part of the code and read strictly.
+    readability. Balanced ``(...)`` comments before ``;`` are stripped before
+    scanning code words (unmatched or nested parentheses are refused), and their
+    bodies are checked for over-limit numbers too.
     """
     if not gcode.isascii():
         return "G-code must be plain ASCII."
     code, _, comment = gcode.partition(";")
+    stripped, paren_comments, paren_error = _strip_paren_comments(code)
+    if paren_error:
+        return paren_error
     heater = None
-    for match in _WORD.finditer(code):
+    paren_idx = 0
+    for match in _WORD.finditer(stripped):
+        while paren_idx < len(paren_comments) and paren_comments[paren_idx][0] <= match.start():
+            problem = _comment_problem(paren_comments[paren_idx][1], heater)
+            if problem:
+                return problem
+            paren_idx += 1
         letter, value = match.group(1).upper(), match.group(2)
         # T is a parameter here, not a new command: "M104 T0 S3000" heats tool 0.
         if letter in ("G", "M"):
-            heater = _heater_for(value) if letter == "M" else None
+            if _PLAIN_TEMPERATURE.fullmatch(value):
+                heater = _heater_for(value) if letter == "M" else None
             continue
         if heater is None or letter not in heater[2]:
             continue
         label, limit, _letters = heater
         end = match.end()
-        if not _PLAIN_TEMPERATURE.fullmatch(value) or (end < len(code) and code[end].isalpha()):
-            token = code[match.start() :].split(None, 1)[0]
+        if not _PLAIN_TEMPERATURE.fullmatch(value) or (end < len(stripped) and stripped[end].isalpha()):
+            token = stripped[match.start() :].split(None, 1)[0]
             return f"Unreadable {label} temperature '{token}'; write it as a plain number such as {letter}220."
         if float(value) > limit:
             return f"{label.capitalize()} temperature {value} °C is above the {limit} °C limit."
+    while paren_idx < len(paren_comments):
+        problem = _comment_problem(paren_comments[paren_idx][1], heater)
+        if problem:
+            return problem
+        paren_idx += 1
     return _comment_problem(comment, heater) if comment else None
 
 
@@ -298,11 +354,15 @@ def zip_member_heater_problem(archive_path, info):
 
 
 def _targets(code):
+    stripped, _paren_comments, paren_error = _strip_paren_comments(code)
+    if paren_error:
+        raise ValueError(paren_error)
     heater = None
-    for match in _WORD.finditer(code):
+    for match in _WORD.finditer(stripped):
         letter, value = match.group(1).upper(), match.group(2)
         if letter in ("G", "M"):
-            heater = _heater_for(value) if letter == "M" else None
+            if _PLAIN_TEMPERATURE.fullmatch(value):
+                heater = _heater_for(value) if letter == "M" else None
         elif heater is not None and letter in heater[2] and _PLAIN_TEMPERATURE.fullmatch(value):
             yield heater[0], float(value)
 

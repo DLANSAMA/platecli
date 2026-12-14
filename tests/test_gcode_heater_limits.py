@@ -79,6 +79,23 @@ class _Ctx:
         "M104 (Set nozzle) S2e3",  # parenthesised comments are code
         "M104 S220 ; layer 5 ; then S9999",
         "M104 S220 ; " + "9" * 400 + " S" + "9" * 400,
+        "M104 (g) S400",
+        "M140 (m) S200",
+        "M141 (g) S100",
+        "M104 (M106) S400",
+        "M104 (G1) S400",
+        "M104(g)S400",
+        "M104 G S400",
+        "M104 M S400",
+        "M140 m S200",
+        "M104 (S999) S220",
+        "M104 S200 (S999)",
+        "M104 (S999) M106 S255",
+        "(M104 S999) G28",
+        "M104 (g S400",
+        "M104 ) S400",
+        "M104 ((g)) S400",
+        "M104 (a) ) S400",
     ],
 )
 def test_out_of_range_or_unreadable_heater_values_are_refused_before_sending(gcode):
@@ -131,6 +148,10 @@ def test_ordinary_g_code_still_passes(gcode):
         "M104 S220 ; G1 S999",
         "M106 S255 ; B999",
         "M" + "9" * 400,
+        "(init) M104 S220",
+        "M104 (set nozzle) S220",
+        "M104 (g) S220",
+        "M104 S220 ; (unbalanced in semicolon comment",
     ],
 )
 def test_comments_and_new_words_that_are_fine_pass(gcode):
@@ -165,3 +186,30 @@ def test_chamber_limit_matches_the_constant():
 
 def test_non_ascii_gcode_is_still_refused_even_in_a_comment():
     assert _heater_problem("M104 S220 ; caf\u00e9") == "G-code must be plain ASCII."
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    ("gcode", "expected_fragment"),
+    [
+        ("M104 (g) S400", "above the 350 °C limit"),
+        ("M140 (m) S200", "above the 150 °C limit"),
+        ("M141 (g) S100", "above the 65 °C limit"),
+        ("M104 (M106) S400", "above the 350 °C limit"),
+        ("M104 (g S400", "Unbalanced parentheses"),
+        ("M104 ) S400", "Unbalanced parentheses"),
+        ("M104 ((g)) S400", "Nested parentheses"),
+    ],
+)
+def test_gcode_json_refuses_paren_comment_bypass_at_validate_step(capsys, gcode, expected_fragment):
+    from bambu_cli.cli import build_parser
+    from bambu_cli.context import RuntimeContext
+
+    args = build_parser().parse_args(["gcode", gcode, "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        cmd_gcode(args, ctx=RuntimeContext())
+    assert excinfo.value.exit_code == EXIT_COMMAND_ERROR
+    assert excinfo.value.failed_step == "validate"
+    assert expected_fragment in str(excinfo.value)
+    assert capsys.readouterr().out == ""
+

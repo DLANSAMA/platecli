@@ -16,6 +16,7 @@ from bambu_cli.errors import abort
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import expand_path as _expand_path
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import _secure_makedirs, emit_json_error
 
 _ORIG_COMMON_CONFIG_PATH = CONFIG_PATH
@@ -48,12 +49,19 @@ def _normalize_model(model, default=None):
     return resolved
 
 
-def _normalize_nozzle(nozzle):
-    nozzle = str(nozzle or "0.4").strip()
-    if nozzle not in ["0.2", "0.4", "0.6", "0.8"]:
+_VALID_NOZZLES = ("0.2", "0.4", "0.6", "0.8")
+
+
+def _normalize_nozzle(nozzle, default="0.4", *, strict=False):
+    raw = str(nozzle).strip() if nozzle is not None else ""
+    if not raw:
+        return default
+    if raw not in _VALID_NOZZLES:
+        if strict:
+            raise ValueError(f"Invalid nozzle size '{display_safe(raw)}'. Enter one of: {', '.join(_VALID_NOZZLES)}.")
         logger.warning("⚠️  Standard nozzle size should be one of 0.2, 0.4, 0.6, or 0.8. Using standard '0.4'.")
         return "0.4"
-    return nozzle
+    return raw
 
 
 def _atomic_secure_write(path, text, *, backup=False):
@@ -238,16 +246,92 @@ def _prompt_secret(prompt, args=None):  # pragma: no cover -- interactive secret
         abort("", exit_code=EXIT_COMMAND_ERROR)
 
 
-def _prompt_access_code_file_path(args=None, printer_name=None):  # pragma: no cover -- interactive path
-    """Return a secret-file path for guided setup, or None if the user opts out."""
-    default_path = _default_access_code_file_path(printer_name=printer_name)
-    choice = _prompt_text(f"Store access code outside config.json at {default_path}? [Y/n]: ", args).lower()
-    if choice in ("", "y", "yes"):
-        return default_path
-    if choice in ("n", "no"):
+def _format_prompt_with_default(prompt, default=None):
+    """Append a ``[default: ...]`` hint to ``prompt`` when ``default`` is provided."""
+    has_default = default is not None and str(default).strip() != ""
+    if prompt.endswith(": "):
+        base = prompt[:-2]
+        return f"{base} [default: {default}]: " if has_default else prompt
+    return f"{prompt} [default: {default}]: " if has_default else f"{prompt}: "
+
+
+def _prompt_validated(
+    prompt,
+    validator,
+    args=None,
+    *,
+    default=None,
+    max_attempts=3,
+    exit_code=EXIT_CONFIG_ERROR,
+    exhausted_message=None,
+    prompt_fn=None,
+    hint=None,
+    log=None,
+):
+    """Prompt for input and validate it, retrying up to ``max_attempts`` times.
+
+    Shows an optional default value in the prompt text. When ``validator`` raises
+    ``ValueError``, prints the error and recovery guidance before re-prompting.
+    Aborts with ``exit_code`` once all attempts are exhausted.
+    """
+    ask = prompt_fn or _prompt_text
+    active_logger = log or logger
+    full_prompt = _format_prompt_with_default(prompt, default=default)
+    for attempt in range(max_attempts):
+        raw = ask(full_prompt, args)
+        cleaned = str(raw or "").strip()
+        candidate = cleaned if cleaned else (str(default) if default is not None else "")
+        try:
+            return validator(candidate)
+        except ValueError as exc:
+            active_logger.error(str(exc))
+            remaining = max_attempts - attempt - 1
+            if remaining > 0:
+                suffix = f"({remaining} {'attempt' if remaining == 1 else 'attempts'} remaining)"
+                if hint:
+                    active_logger.info(f"   {hint} {suffix}")
+                else:
+                    active_logger.info(f"   Please try again {suffix}.")
+    active_logger.error(exhausted_message or "Too many invalid attempts; setup was not saved.")
+    abort("", exit_code=exit_code)
+
+
+def _prompt_access_code_file_path(args=None, printer_name=None, *, default_path=None, prompt_fn=None, log=None):
+    """Return a secret-file path for guided setup, or None if the user explicitly confirms inline storage."""
+    ask = prompt_fn or _prompt_text
+    active_logger = log or logger
+    target_path = default_path or _default_access_code_file_path(printer_name=printer_name)
+
+    def _validate_yes_no(raw):
+        choice = str(raw or "").strip().lower()
+        if choice in ("", "y", "yes"):
+            return True
+        if choice in ("n", "no"):
+            return False
+        raise ValueError(f"Unrecognized choice '{display_safe(raw)}'. Enter 'y' or 'n'.")
+
+    use_file = _prompt_validated(
+        f"Store access code outside config.json at {target_path}? [Y/n]: ",
+        _validate_yes_no,
+        args,
+        max_attempts=3,
+        exit_code=EXIT_CONFIG_ERROR,
+        exhausted_message="No valid storage choice entered; setup was not saved.",
+        prompt_fn=ask,
+        log=active_logger,
+    )
+    if use_file:
+        return target_path
+
+    active_logger.warning(
+        "⚠️  Storing an inline access_code in config.json is deprecated and will be removed in a future release. "
+        "Store it in an access_code_file instead (or migrate later with: plate setup --migrate-access-code)."
+    )
+    confirm = str(ask("Store the access code inline in config.json anyway? [y/N]: ", args) or "").strip().lower()
+    if confirm in ("y", "yes"):
         return None
-    logger.warning("⚠️  Unrecognized choice; storing access code in a separate access_code file.")
-    return default_path
+    active_logger.info(f"Storing access code in a separate file at {target_path}.")
+    return target_path
 
 
 def _build_setup_config(
@@ -490,7 +574,10 @@ def _write_setup_config(config, access_code_file_secret=None, *, printer_name=No
         logger.info(f"\n✅ Saved printer profile '{target_profile}' to {_display_path(_config_path())}")
     else:
         logger.info(f"\n✅ Config saved to {_display_path(_config_path())}")
-    logger.info("Run 'doctor' command to verify setup.")
+    if target_profile is not None and target_profile != "default":
+        logger.info(f"Run 'plate doctor --printer {target_profile}' to verify setup.")
+    else:
+        logger.info("Run 'plate doctor' to verify setup.")
     return {
         "config_path": _display_path(_config_path()),
         "access_code_file": _display_path(config.get("access_code_file")),
