@@ -1402,6 +1402,144 @@ async def test_feed_selector_external_spool_overrides_matching_ams_tray_and_fits
         assert "External spool" in _text(screen.query_one("#preview", Static))
 
 
+async def test_material_change_matches_loaded_ams_tray_and_falls_back_to_external(tmp_path):
+    """Switching Material selects a matching AMS tray and only falls back to External spool when unmatched."""
+    _install_ready_settings(tmp_path)
+    trays = _sample_ams_trays()
+    app = PlateApp(_args(), _deps(ams_detector=lambda _args: trays))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen.selected_ams_slot() == 0
+        assert screen.selected_material() == "PLA"
+
+        # Select PETG -> matches loaded tray A2 (#feed-slot-1).
+        screen.query_one("#material-petg", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_material() == "PETG"
+        assert screen.selected_ams_slot() == 1
+
+        # Select ABS (not in AMS) -> falls back to External spool.
+        screen.query_one("#material-abs", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_material() == "ABS"
+        assert screen.selected_ams_slot() is None
+
+        # Select PLA again -> switches back to active PLA tray A1 (#feed-slot-0).
+        screen.query_one("#material-pla", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_material() == "PLA"
+        assert screen.selected_ams_slot() == 0
+
+
+async def test_explicit_external_spool_pin_survives_material_change(tmp_path):
+    """Once the user explicitly selects External spool, changing Material keeps External spool active."""
+    _install_ready_settings(tmp_path)
+    trays = _sample_ams_trays()
+    app = PlateApp(_args(), _deps(ams_detector=lambda _args: trays))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen.selected_ams_slot() == 0
+
+        screen.query_one("#feed-external", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_ams_slot() is None
+
+        # Switching to PETG (even though A2 holds PETG) must keep External spool pinned.
+        screen.query_one("#material-petg", RadioButton).value = True
+        await _settle(pilot)
+        assert screen.selected_material() == "PETG"
+        assert screen.selected_ams_slot() is None
+
+
+async def test_idle_ams_tray_now_255_defaults_to_matching_ams_tray_and_tag(tmp_path):
+    """When AMS is idle (tray_now=255), PrepareScreen selects the matching tray and tags its material."""
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    idle_trays = [
+        AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FFFFFF", remain=80, active=False),
+        AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", color="0000FF", remain=60, active=False),
+    ]
+
+    def idle_detector(_args, on_active_slot=None):
+        if hasattr(on_active_slot, "see_trays"):
+            on_active_slot.see_trays(idle_trays)
+        return "PLA"
+
+    app = PlateApp(_args(), _deps(ams_detector=idle_detector))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen.selected_ams_slot() == 0
+        assert screen.selected_material() == "PLA"
+        assert "(detected in AMS)" in str(screen.query_one("#material-pla", RadioButton).label)
+
+
+async def test_prepare_ctrl_r_and_app_refresh_update_ams_tags_and_invalidate_stale_result(tmp_path):
+    """ctrl+r and PlateApp.action_refresh() re-query AMS, clear stale tags, and invalidate changed trays."""
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+
+    snapshots = [
+        [
+            AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", remain=80, active=True),
+            AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", remain=60, active=False),
+        ],
+        [
+            AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", remain=75, active=True),
+            AmsTrayOption(slot=1, label="A2", material_type="ABS", preset="ABS", remain=90, active=False),
+        ],
+        [
+            AmsTrayOption(slot=0, label="A1", material_type="PETG", preset="PETG", remain=95, active=True),
+        ],
+    ]
+    reads = {"n": 0}
+
+    def detector(_args):
+        idx = min(reads["n"], len(snapshots) - 1)
+        reads["n"] += 1
+        return snapshots[idx]
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=detector))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert reads["n"] == 1
+        assert screen.selected_ams_slot() == 0
+        assert "(detected in AMS)" in str(screen.query_one("#material-pla", RadioButton).label)
+        assert "(detected in AMS)" not in str(screen.query_one("#material-petg", RadioButton).label)
+
+        # Prepare with A1 (PLA).
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+
+        # Refresh via ctrl+r: A1 is still PLA, A2 changed to ABS -> result stays valid, A2 label updates.
+        await pilot.press("ctrl+r")
+        await _settle(pilot)
+        assert reads["n"] == 2
+        assert screen.result is not None
+        assert screen.selected_ams_slot() == 0
+        assert "ABS" in str(screen.query_one("#feed-slot-1", RadioButton).label)
+
+        # Refresh via PlateApp.action_refresh(): A1 swapped to PETG -> stale result invalidated & tags updated.
+        app.action_refresh()
+        await _settle(pilot)
+        assert reads["n"] == 3
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert "(detected in AMS)" not in str(screen.query_one("#material-pla", RadioButton).label)
+        assert "(detected in AMS)" in str(screen.query_one("#material-petg", RadioButton).label)
+        assert "PETG" in str(screen.query_one("#feed-slot-0", RadioButton).label)
+        assert screen.selected_ams_slot() == 0
+        assert screen.selected_material() == "PETG"
+
+
 @pytest.mark.parametrize("size", [(100, 30), (80, 24)])
 async def test_prepare_screen_tab_traversal_skips_scroll_containers(tmp_path, size):
     """Tab traversal cycles through interactive controls only and never focuses FormScroll containers."""
@@ -1528,6 +1666,177 @@ async def test_readonly_screens_keep_vertical_scroll_focusable(tmp_path):
         assert app.screen.query_one("#monitor-body", VerticalScroll).can_focus is True
         await pilot.press("escape")
         await _settle(pilot)
+
+
+async def test_overflowing_prepare_failure_is_keyboard_focusable_and_scrollable(tmp_path):
+    """Wide overflowing failure makes #prepare-output focusable after #settings-button with double accent border."""
+    from textual.color import Color
+
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    long_error = "\n".join(f"Slicer diagnostic line {i:02d}: extrusion mismatch detail" for i in range(1, 61))
+    steps = GoSteps(download=Recorder(), slice=Recorder(raises=BambuError(long_error)))
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=(110, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        output = screen.query_one("#prepare-output", FormScroll)
+        # Idle: no overflow, must not be a Tab stop.
+        assert output.max_scroll_y == 0
+        assert output.allow_focus() is False
+
+        await _submit_source(pilot, screen, stl)
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert screen.query_one("#cancel-button", Button).display is False
+        assert output.max_scroll_y > 0
+        assert output.allow_focus() is True
+
+        # #prepare-output joins the Tab ring immediately after #settings-button.
+        expected_ring = [
+            "source-input",
+            "material-set",
+            "quality-set",
+            "supports-check",
+            "prepare-button",
+            "orient-button",
+            "settings-button",
+            "prepare-output",
+        ]
+        screen.query_one("#source-input", Input).focus()
+        await pilot.pause()
+        seen = [screen.focused.id]
+        for _ in range(len(expected_ring)):
+            await pilot.press("tab")
+            await pilot.pause()
+            assert screen.focused is not None
+            seen.append(screen.focused.id)
+
+        assert seen[:-1] == expected_ring
+        assert seen[-1] == "source-input"
+
+        # Shift+Tab back onto #prepare-output and verify visible focus style.
+        await pilot.press("shift+tab")
+        await pilot.pause()
+        assert screen.focused is output
+        accent = Color.parse(app.get_css_variables()["accent"])
+        assert output.styles.border_top[0] == "double"
+        assert output.styles.border_top[1] == accent
+        assert output.styles.border_title_color == accent
+
+        # Native VerticalScroll bindings scroll the pane directly.
+        assert output.scroll_y == 0
+        await pilot.press("pagedown")
+        await pilot.pause()
+        after_pagedown = output.scroll_y
+        assert after_pagedown > 0
+
+        await pilot.press("down")
+        await pilot.pause()
+        assert output.scroll_y > after_pagedown
+
+        await pilot.press("end")
+        await pilot.pause()
+        assert output.scroll_y == output.max_scroll_y
+
+        await pilot.press("pageup")
+        await pilot.pause()
+        assert output.scroll_y < output.max_scroll_y
+
+        await pilot.press("home")
+        await pilot.pause()
+        assert output.scroll_y == 0
+
+
+async def test_prepare_output_stays_non_focusable_when_print_enabled_or_narrow(tmp_path):
+    """#prepare-output is never focusable when a focusable child exists or in narrow layout."""
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps_ok = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+
+    # Enabled #print-button prevents #prepare-output from becoming a duplicate Tab stop,
+    # even when the pane overflows vertically.
+    app_ok = PlateApp(_args(), _deps(steps_ok))
+    async with app_ok.run_test(size=(110, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+        assert screen.query_one("#print-button", Button).disabled is False
+
+        output = screen.query_one("#prepare-output", FormScroll)
+        screen.query_one("#prepare-status", Static).update("\n".join(f"Note {i}" for i in range(40)))
+        await pilot.pause()
+        assert output.max_scroll_y > 0
+        assert output.allow_focus() is False
+        assert output not in screen.focus_chain
+
+    # Narrow (80x24) layout stacks #prepare-output with height: auto -> never focusable.
+    long_error = "\n".join(f"Narrow failure line {i:02d}" for i in range(1, 50))
+    steps_err = GoSteps(download=Recorder(), slice=Recorder(raises=BambuError(long_error)))
+    app_narrow = PlateApp(_args(), _deps(steps_err))
+    async with app_narrow.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+
+        output = screen.query_one("#prepare-output", FormScroll)
+        assert screen.query_one("#prepare-columns").has_class("narrow") is True
+        assert output.max_scroll_y == 0
+        assert output.allow_focus() is False
+        assert output not in screen.focus_chain
+
+
+async def test_prepare_output_releases_focus_when_resize_clears_overflow(tmp_path):
+    """If a terminal resize clears overflow while #prepare-output is focused, focus moves to a valid control."""
+    from bambu_cli.tui.form_focus import FormScroll
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    long_error = "\n".join(f"Overflowing error line {i:02d}" for i in range(1, 35))
+    steps = GoSteps(download=Recorder(), slice=Recorder(raises=BambuError(long_error)))
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=(110, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+
+        output = screen.query_one("#prepare-output", FormScroll)
+        assert output.max_scroll_y > 0
+        output.focus()
+        await pilot.pause()
+        assert screen.focused is output
+
+        # Narrowing below TWO_COLUMN_MIN_WIDTH sets height: auto and clears overflow.
+        await pilot.resize_terminal(80, 24)
+        await pilot.pause()
+        assert output.max_scroll_y == 0
+        assert output.allow_focus() is False
+        assert screen.focused is not None
+        assert screen.focused is not output
+        assert screen.focused.focusable is True
+
+        # Growing back to wide 110x24 restores overflow; growing tall to 110x60 clears it again.
+        await pilot.resize_terminal(110, 24)
+        await pilot.pause()
+        assert output.max_scroll_y > 0
+        output.focus()
+        await pilot.pause()
+        assert screen.focused is output
+
+        await pilot.resize_terminal(110, 60)
+        await pilot.pause()
+        assert output.max_scroll_y == 0
+        assert output.allow_focus() is False
+        assert screen.focused is not None
+        assert screen.focused is not output
+        assert screen.focused.focusable is True
 
 
 @pytest.mark.parametrize("model", ["H2C", "X2D"])

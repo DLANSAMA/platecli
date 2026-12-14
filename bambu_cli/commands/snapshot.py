@@ -183,6 +183,7 @@ def _abort_snapshot_too_large(outpath: str) -> None:
         failed_step="snapshot",
         extra={"output": outpath},
         command="snapshot",
+        logged=True,
     )
 
 
@@ -198,6 +199,7 @@ def _require_localhost_streamer_url(args, streamer_url, outpath):
             failed_step="validate",
             extra={"output": outpath},
             command="snapshot",
+            logged=True,
         )
 
 

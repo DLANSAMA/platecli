@@ -35,6 +35,7 @@ from bambu_cli.mesh import (
 )
 from bambu_cli.slicer.orientation import parse_orientation_summary, request_flags
 from bambu_cli.textsafe import display_safe
+from bambu_cli.tui.keymap import ORIENT_AUTO_KEY, ORIENT_KEY, ORIENT_RESET_KEY, key_label
 
 QUARTER_TURN = 90.0
 SPIN_STEP = 15.0
@@ -144,23 +145,31 @@ def pose_line(summary: dict | None) -> tuple[str, bool] | None:
         return None
     if parsed.auto_failed:
         return "Auto could not read this model, so it is sliced as exported.", True
+    orient_key = key_label(ORIENT_KEY)
+    auto_key = key_label(ORIENT_AUTO_KEY)
+    reset_key = key_label(ORIENT_RESET_KEY)
     tips = parsed.tips_over
     tip_suffix = " · it may tip over" if tips else ""
     if parsed.mode == "keep" and not parsed.rotations:
         if parsed.unstable_keep:
-            return "As exported it rests on a point or an edge · o, then a, lays it on its best face", True
-        return f"As exported{tip_suffix} · o changes it", tips
+            return (
+                f"As exported it rests on a point or an edge · {orient_key}, then {auto_key}, lays it on its best face",
+                True,
+            )
+        return f"As exported{tip_suffix} · {orient_key} changes it", tips
     if parsed.mode == "auto" and not parsed.rotations:
         if parsed.turned:
-            line = f"Auto turned this model {parsed.turned} · o, then 0, keeps the file's orientation"
+            line = (
+                f"Auto turned this model {parsed.turned} · {orient_key}, then {reset_key}, keeps the file's orientation"
+            )
         else:
-            line = "Auto: it already lies on its best face, as exported · o changes it"
+            line = f"Auto: it already lies on its best face, as exported · {orient_key} changes it"
         return f"{line}{tip_suffix}", tips
     base = f"Face {parsed.face}" if parsed.mode == "face" else ("Auto" if parsed.mode == "auto" else "As exported")
     turns = ", ".join(parsed.rotations)
     what = f"{base} + {turns}" if turns else base
     moved = f"turned {parsed.turned} from the file" if parsed.turned else "the file's own pose"
-    return f"{what}: {moved}{tip_suffix} · o changes it", tips
+    return f"{what}: {moved}{tip_suffix} · {orient_key} changes it", tips
 
 
 class PoseEditor:
@@ -280,7 +289,9 @@ class PoseEditor:
             ("CLI", flags(self.request) or "(no flags needed)"),
         ]
         if self.plan.warning:
-            rows.insert(0, ("Note", "it rests on a point or an edge as exported; press a for auto"))
+            rows.insert(
+                0, ("Note", f"it rests on a point or an edge as exported; press {key_label(ORIENT_AUTO_KEY)} for auto")
+            )
         return rows
 
     def face_rows(self) -> list[tuple[bool, str]]:

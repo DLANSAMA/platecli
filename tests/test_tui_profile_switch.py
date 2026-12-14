@@ -482,7 +482,7 @@ async def test_profile_switch_blocked_during_prepare_confirm_monitor_and_job_in_
         app.set_job_in_flight(False)
 
         # Blocked on MonitorScreen
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _settle(pilot)
         assert isinstance(app.screen, MonitorScreen)
         assert "left-p1s · P1S · 192.168.1.21" in widget_text(app.screen.query_one("#topbar-printer", Static))

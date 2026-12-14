@@ -48,12 +48,25 @@ TopBar {
 #topbar-badge.-tone-busy { color: $secondary; background: $secondary 15%; }
 
 
+/* Shared focus indicator for read-only scrollable panes (C15 / G195): a
+   left accent bar with zero vertical overhead. Full-screen panes reduce left
+   padding by 1 cell on :focus so content never shifts horizontally; bordered
+   modals (#help-body) swap round for heavy + accent border instead. */
+
+ReadOnlyScroll:focus {
+    border-left: thick $accent;
+}
+
 /* Dashboard: job hero, heater cards, AMS strip (scrolls only when the AMS
    has more units than the terminal has rows). */
 
 #dashboard-body {
     height: 1fr;
     padding: 0 1;
+}
+
+#dashboard-body:focus {
+    padding: 0 1 0 0;
 }
 
 JobHero {
@@ -212,6 +225,21 @@ TrayCard > .tray--meter-low { color: $error; }
 TrayCard > .tray--track { color: $ui-track; }
 TrayCard > .tray--muted { color: $text-muted; }
 
+#dashboard-actions {
+    height: auto;
+    width: 100%;
+    align: left middle;
+}
+
+#dashboard-actions Button {
+    width: 1fr;
+    margin: 0 1 0 0;
+}
+
+#dashboard-actions Button:last-of-type {
+    margin: 0;
+}
+
 
 /* Prepare flow (Phase 2). */
 
@@ -254,6 +282,11 @@ TrayCard > .tray--muted { color: $text-muted; }
     border-title-color: $secondary;
     border-title-style: bold;
     padding: 0 1;
+}
+
+#prepare-output:focus {
+    border: double $accent;
+    border-title-color: $accent;
 }
 
 #prepare-inputs .settings-label {
@@ -417,6 +450,10 @@ BusyStatus .busy-bar {
     padding: 1 2;
 }
 
+#preflight-body:focus {
+    padding: 1 2 1 1;
+}
+
 #preflight-title {
     text-style: bold;
     color: $error;
@@ -491,6 +528,10 @@ ConfirmModal {
     padding: 0 1;
 }
 
+#monitor-body:focus {
+    padding: 0 1 0 0;
+}
+
 #monitor-title {
     height: auto;
     padding: 1 1 0 1;
@@ -519,7 +560,12 @@ HelpScreen {
     border-title-color: $secondary;
     border-title-style: bold;
     background: $surface;
-    padding: 1 2;
+    padding: 0 2;
+}
+
+#help-body:focus {
+    border: heavy $accent;
+    border-title-color: $accent;
 }
 
 #help-keys {
