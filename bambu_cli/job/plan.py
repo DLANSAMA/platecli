@@ -40,7 +40,7 @@ _PRINT_OPTIONS = (
 )
 
 # Slice-argument fields that name a place, UI preview, or resource limit, not the result.
-_NOT_PLAN_SLICE_FIELDS = frozenset({"file", "output", "threads", "orient_preview"})
+_NOT_PLAN_SLICE_FIELDS = frozenset({"file", "output", "threads", "orient_preview", "_resolved_paths"})
 
 
 def _local_file_sha256(path: str) -> str | None:

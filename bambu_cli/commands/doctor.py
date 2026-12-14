@@ -136,6 +136,7 @@ def cmd_doctor(args, ctx=None):
     from bambu_cli.utils import emit_json
 
     ctx = ctx or RuntimeContext.for_request(args)
+    simulation = bool(getattr(ctx, "simulation", False))
     json_mode = bool(_namespace_get(args, "json", False))
 
     def emit_doctor_failure(failed_step, exit_code, error, extra=None):
@@ -174,22 +175,25 @@ def cmd_doctor(args, ctx=None):
 
     logger.info("🩺 Running Bambu printer health check...")
 
-    logger.info(f"   [1/4] Checking config at {_display_path(CONFIG_PATH)}...")
     from bambu_cli.config import resolve_requested_printer
 
     requested_printer = resolve_requested_printer(args)
-    try:
-        if requested_printer is not None:
-            load_config(printer_name=requested_printer)
-        else:
-            load_config()
-        logger.info("   ✅ Config loaded successfully.")
-    except BambuError as exc:
-        raw_msg = str(exc).strip()
-        message = raw_msg if raw_msg and not raw_msg.startswith("Command failed (exit ") else "Config check failed."
-        logger.error(f"   ❌ {message}")
-        emit_doctor_failure("config", EXIT_CONFIG_ERROR, message)
-        abort("", exit_code=EXIT_CONFIG_ERROR)
+    if simulation:
+        logger.info("   [1/4] Simulation mode enabled — using synthetic printer config (skipping config.json).")
+    else:
+        logger.info(f"   [1/4] Checking config at {_display_path(CONFIG_PATH)}...")
+        try:
+            if requested_printer is not None:
+                load_config(printer_name=requested_printer)
+            else:
+                load_config()
+            logger.info("   ✅ Config loaded successfully.")
+        except BambuError as exc:
+            raw_msg = str(exc).strip()
+            message = raw_msg if raw_msg and not raw_msg.startswith("Command failed (exit ") else "Config check failed."
+            logger.error(f"   ❌ {message}")
+            emit_doctor_failure("config", EXIT_CONFIG_ERROR, message)
+            abort("", exit_code=EXIT_CONFIG_ERROR)
 
     verbose = bool(_namespace_get(args, "verbose", False))
 
@@ -244,7 +248,7 @@ def cmd_doctor(args, ctx=None):
         if callable(release_mqtt):
             release_mqtt()
 
-    if not fp:
+    if not fp and not simulation:
         try:
             fp = probe_cert_fingerprint(ctx.settings.printer_ip, 990, timeout=5)
         except Exception:
@@ -311,7 +315,7 @@ def cmd_doctor(args, ctx=None):
         logger.warning(f"   ⚠️  {slicer_problem}")
         logger.warning("      Pre-sliced .gcode and .gcode.3mf files still print without OrcaSlicer.")
 
-    if fp:
+    if fp and not simulation:
         pinned = _expected_fingerprint()
         if pinned == fp:
             # Already pinned and matching: the hex adds nothing and is the value
@@ -345,6 +349,17 @@ def cmd_doctor(args, ctx=None):
             f"{reported.full_name}: run plate setup{printer_flag} --model {reported.key}"
         )
 
+    if simulation:
+        camera_snapshot = False
+        camera_snapshot_note = "Simulation mode has no camera: camera snapshots are unavailable under --sim."
+    else:
+        camera_snapshot = bool(configured and configured.direct_camera)
+        camera_snapshot_note = _camera_note(
+            configured,
+            direct_only=bool(ctx.settings.camera_direct_only),
+            allow_streamer=bool(ctx.settings.camera_allow_streamer),
+        )
+
     capabilities = {
         "model": status.get("hw_ver") or (configured.full_name if configured else ctx.settings.printer_model),
         "firmware": firmware or "Unknown",
@@ -352,12 +367,8 @@ def cmd_doctor(args, ctx=None):
         "capabilities": {
             "ams": "ams" in status,
             "chamber_light": True,
-            "camera_snapshot": bool(configured and configured.direct_camera),
-            "camera_snapshot_note": _camera_note(
-                configured,
-                direct_only=bool(ctx.settings.camera_direct_only),
-                allow_streamer=bool(ctx.settings.camera_allow_streamer),
-            ),
+            "camera_snapshot": camera_snapshot,
+            "camera_snapshot_note": camera_snapshot_note,
         },
     }
 

@@ -76,7 +76,7 @@ def _printing_this_file(printer, filename):
 def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
     """Upload a file to the printer via FTPS with binary retry/resume."""
     ctx = ctx or RuntimeContext.for_request(args)
-    filepath = _expand_path(args.file)
+    filepath = str(args.file) if _namespace_get(args, "_resolved_paths", False) is True else _expand_path(args.file)
     if filepath.startswith("-"):
         message = f"Invalid filepath: {_path_for_message(filepath)}"
         abort(

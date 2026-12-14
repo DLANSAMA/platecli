@@ -1235,15 +1235,18 @@ async def test_settings_error_banner_pinned_in_viewport_across_fields(tmp_path, 
 
 async def test_settings_error_banner_caps_height_and_handles_unmapped_problem(tmp_path):
     from bambu_cli.interactive.core import GoSteps
-    from bambu_cli.tui.form_focus import apply_form_errors
+    from bambu_cli.tui.form_focus import ErrorBannerScroll, apply_form_errors
 
     _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
     app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
     async with app.run_test(size=(80, 24)) as pilot:
         await _settle(pilot)
         _prepare, settings = await _open_settings(pilot, app)
+        error_scroll = settings.query_one("#settings-error-scroll", ErrorBannerScroll)
         error_box = settings.query_one("#settings-error", Static)
         body = settings.query_one("#settings-body")
+
+        assert error_scroll.can_focus is False
 
         # Trigger many field errors at once on an 80x24 terminal.
         bad_fields = [field for field in sm.SETTING_FIELDS if field.kind != "choice"][:10]
@@ -1254,9 +1257,13 @@ async def test_settings_error_banner_caps_height_and_handles_unmapped_problem(tm
         settings.action_apply()
         await pilot.pause()
 
+        assert error_scroll.has_class("shown")
         assert error_box.has_class("shown")
-        assert settings.region.contains_region(error_box.region)
-        assert 1 <= error_box.region.height <= 5
+        assert settings.region.contains_region(error_scroll.region)
+        assert 1 <= error_scroll.region.height <= 5
+        assert error_scroll.max_scroll_y > 0
+        assert error_box.region.height > error_scroll.region.height
+        assert error_scroll.can_focus is True
         assert body.region.height > 0
         assert body.max_scroll_y > 0
 
@@ -1266,15 +1273,123 @@ async def test_settings_error_banner_caps_height_and_handles_unmapped_problem(tm
         await pilot.pause()
         assert apply_form_errors(settings, [(None, "Generic refusal")], "#settings-error", ()) is True
         await pilot.pause()
+        assert error_scroll.has_class("shown")
         assert error_box.has_class("shown")
-        assert settings.region.contains_region(error_box.region)
+        assert error_scroll.max_scroll_y == 0
+        assert error_scroll.can_focus is False
+        assert settings.region.contains_region(error_scroll.region)
         assert settings.focused is apply_btn
 
         # Clearing errors removes .shown and collapses the banner back to zero height.
         assert apply_form_errors(settings, [], "#settings-error", ()) is False
         await pilot.pause()
+        assert not error_scroll.has_class("shown")
         assert not error_box.has_class("shown")
+        assert error_scroll.region.height == 0
         assert error_box.region.height == 0
+        assert error_scroll.can_focus is False
+
+
+@pytest.mark.parametrize("size", [(80, 24), (110, 24)])
+async def test_settings_error_banner_keyboard_scroll_and_focusability(tmp_path, size):
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.form_focus import ErrorBannerScroll, apply_form_errors
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=size) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        error_scroll = settings.query_one("#settings-error-scroll", ErrorBannerScroll)
+        error_box = settings.query_one("#settings-error", Static)
+
+        # Hidden banner is not focusable.
+        assert error_scroll.can_focus is False
+
+        # Single non-overflowing error stays non-focusable and keeps the 34-control tab loop.
+        assert apply_form_errors(settings, [("set-layer-height", "Single error")], "#settings-error", ()) is True
+        await pilot.pause()
+        assert error_scroll.has_class("shown")
+        assert error_scroll.max_scroll_y == 0
+        assert error_scroll.can_focus is False
+        assert settings.focused is not None
+        assert settings.focused.id == "set-layer-height"
+
+        # Overflowing errors (> 5 lines) make the banner keyboard-focusable and scrollable.
+        bad_fields = [field for field in sm.SETTING_FIELDS if field.kind != "choice"][:10]
+        for field in bad_fields:
+            settings.query_one(f"#{field.widget_id}", Input).value = "abc"
+        await pilot.pause()
+
+        settings.action_apply()
+        await pilot.pause()
+
+        assert 1 <= error_scroll.region.height <= 5
+        assert error_scroll.max_scroll_y > 0
+        assert error_box.region.height > error_scroll.region.height
+        assert error_scroll.can_focus is True
+        assert settings.focused is not None
+        assert settings.focused.id == bad_fields[0].widget_id
+
+        # Shift+Tab from the first form control reaches the overflowing error banner.
+        await pilot.press("shift+tab")
+        await pilot.pause()
+        assert settings.focused is error_scroll
+        assert error_scroll.scroll_y == 0
+
+        # Keyboard scrolling: down, pagedown, end, home.
+        await pilot.press("down")
+        await pilot.pause()
+        after_down = error_scroll.scroll_y
+        assert after_down > 0
+
+        await pilot.press("pagedown")
+        await pilot.pause()
+        assert error_scroll.scroll_y >= after_down
+
+        await pilot.press("end")
+        await pilot.pause()
+        assert error_scroll.scroll_y == error_scroll.max_scroll_y
+
+        await pilot.press("home")
+        await pilot.pause()
+        assert error_scroll.scroll_y == 0
+
+        # Scroll down, then re-apply errors: scroll position resets to top.
+        await pilot.press("end")
+        await pilot.pause()
+        assert error_scroll.scroll_y > 0
+
+        settings.action_apply()
+        await pilot.pause()
+        assert error_scroll.scroll_y == 0
+
+        # Focus the banner, then replace with a non-overflowing unmapped error:
+        # focusability turns off and focus shifts away instead of stranding.
+        error_scroll.focus()
+        await pilot.pause()
+        assert settings.focused is error_scroll
+
+        assert apply_form_errors(settings, [(None, "Short refusal")], "#settings-error", ()) is True
+        await pilot.pause()
+        assert error_scroll.max_scroll_y == 0
+        assert error_scroll.can_focus is False
+        assert settings.focused is not error_scroll
+        assert settings.focused is not None
+
+        # Clearing errors while focused also shifts focus away cleanly.
+        settings.action_apply()
+        await pilot.pause()
+        assert error_scroll.can_focus is True
+        error_scroll.focus()
+        await pilot.pause()
+        assert settings.focused is error_scroll
+
+        assert apply_form_errors(settings, [], "#settings-error", ()) is False
+        await pilot.pause()
+        assert error_scroll.can_focus is False
+        assert settings.focused is not error_scroll
+        assert settings.focused is not None
 
 
 async def test_settings_screen_tab_traversal_skips_scroll_container(tmp_path):
@@ -1339,5 +1454,192 @@ async def test_restore_focus_to_enabled_skips_disabled_and_hidden_widgets(tmp_pa
         # Invisible widget is also skipped; returns False when no candidate is eligible.
         add_btn.visible = False
         assert restore_focus_to_enabled(settings, "#settings-apply", "#settings-cancel", "#override-add") is False
+
+
+async def test_settings_actions_pinned_above_footer_at_80x24(tmp_path):
+    """Apply and Cancel stay visible above Footer at 80x24 without scrolling #settings-body."""
+    from textual.widgets import Footer
+
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+        body = settings.query_one("#settings-body")
+        actions = settings.query_one("#settings-actions")
+        apply_btn = settings.query_one("#settings-apply", Button)
+        cancel_btn = settings.query_one("#settings-cancel", Button)
+        footer = settings.query_one(Footer)
+
+        assert body.scroll_y == 0
+        assert body.max_scroll_y > 0
+        assert actions.parent is settings
+        assert settings.region.contains_region(apply_btn.region)
+        assert settings.region.contains_region(cancel_btn.region)
+        assert body.region.bottom <= actions.region.y
+        assert actions.region.bottom <= footer.region.y
+
+
+async def test_ctrl_s_applies_from_any_focused_control(tmp_path):
+    """Pressing ctrl+s validates and applies overrides from inputs, selects, and buttons."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+
+        # From a named Input: invalid value keeps screen open with error.
+        layer = settings.query_one("#set-layer-height", Input)
+        layer.value = "not-a-number"
+        layer.focus()
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        assert "number" in _text(settings.query_one("#settings-error", Static))
+
+        # Fix value and press ctrl+s from a Select control.
+        layer.value = "0.16"
+        seam = settings.query_one("#set-seam-position", Select)
+        seam.value = "aligned"
+        seam.focus()
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert prepare.overrides.fields == {"layer_height": 0.16, "seam_position": "aligned"}
+
+
+async def test_enter_in_named_input_triggers_apply(tmp_path):
+    """Pressing Enter in any named text input validates and applies settings."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+        layer = settings.query_one("#set-layer-height", Input)
+        layer.value = "0.16"
+        layer.focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert prepare.overrides.fields == {"layer_height": 0.16}
+
+
+async def test_enter_in_override_key_with_empty_value_focuses_value_and_adds_nothing(tmp_path):
+    """Enter in #override-key moves focus to #override-value when value is empty; Enter in #override-value adds blank."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+        key_input = settings.query_one("#override-key", Input)
+        bucket_select = settings.query_one("#override-bucket", Select)
+        value_input = settings.query_one("#override-value", Input)
+
+        key_input.value = "filament_flow_ratio"
+        await pilot.pause()
+        bucket_select.value = sm.FILAMENT
+        key_input.focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert settings.focused is value_input
+        assert _pending(settings) == []
+
+        # Explicitly submitting empty #override-value still adds a blank override (--set key=) and clears drafts.
+        await pilot.press("enter")
+        await pilot.pause()
+        assert _pending(settings) == ["[filament] filament_flow_ratio="]
+        assert key_input.value == ""
+        assert value_input.value == ""
+        assert bucket_select.value == sm.PROCESS
+
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert prepare.overrides.filament == {"filament_flow_ratio": ""}
+
+
+async def test_apply_commits_typed_draft_override_and_rejects_dangling_value(tmp_path):
+    """Apply commits a typed draft override and rejects a value without a key or an invalid key."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+        key_input = settings.query_one("#override-key", Input)
+        bucket_select = settings.query_one("#override-bucket", Select)
+        value_input = settings.query_one("#override-value", Input)
+
+        # Value without key: inline error on #override-key, screen stays open.
+        value_input.value = "0.95"
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        assert key_input.has_class("-invalid")
+        assert settings.focused is key_input
+        assert "Type the name" in _text(settings.query_one("#settings-error", Static))
+
+        # Invalid key containing '=': inline error on #override-key, screen stays open.
+        key_input.value = "bad=key"
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        assert key_input.has_class("-invalid")
+        assert "cannot contain '='" in _text(settings.query_one("#settings-error", Static))
+
+        # Valid draft key + filament bucket + value: Apply commits it without clicking Add / update.
+        key_input.value = "filament_flow_ratio"
+        await pilot.pause()
+        bucket_select.value = sm.FILAMENT
+        value_input.value = "0.95"
+        await pilot.pause()
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert prepare.overrides.filament == {"filament_flow_ratio": "0.95"}
+
+
+async def test_clear_overrides_button_label_and_scope(tmp_path):
+    """#override-clear is labeled 'Clear overrides' and leaves named fields intact."""
+    from bambu_cli.interactive.core import GoSteps
+
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        prepare, settings = await _open_settings(pilot, app)
+        clear_btn = settings.query_one("#override-clear", Button)
+        assert str(clear_btn.label) == "Clear overrides"
+
+        settings.query_one("#set-walls", Input).value = "4"
+        await _add_override(pilot, settings, "top_shell_layers", "5")
+        await _add_override(pilot, settings, "filament_flow_ratio", "0.95", bucket=sm.FILAMENT)
+        clear_btn.press()
+        await pilot.pause()
+        assert _pending(settings) == []
+        assert settings.query_one("#set-walls", Input).value == "4"
+
+        await pilot.press("ctrl+s")
+        await _settle(pilot)
+        assert prepare.overrides.fields == {"walls": 4}
+        assert prepare.overrides.process == {}
+        assert prepare.overrides.filament == {}
+
 
 

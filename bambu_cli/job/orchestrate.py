@@ -371,6 +371,7 @@ def _download_url_source(state: _JobState) -> None:
                 max_download_mb=getattr(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB),
                 json=False,
                 progress=not getattr(args, "json", False),
+                _resolved_paths=True,
             )
         )
     except BambuError as exc:
@@ -696,6 +697,7 @@ def _upload_printable(state: _JobState) -> str:
         dry_run=False,
         json=False,
         progress=not getattr(args, "json", False),
+        _resolved_paths=True,
     )
     cached = state.threemf_cache
     if cached is not None and cached[0] == state.printable_path and not cached[1] and cached[2] and cached[3] is None:
