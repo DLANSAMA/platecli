@@ -515,3 +515,42 @@ async def test_orient_fetch_error_and_success_restore_focus_to_orient_button(tmp
             assert app.focused.id == "orient-button"
     finally:
         gate.set()
+
+
+async def test_narrow_terminal_prepare_success_focuses_and_keeps_print_button_in_viewport(tmp_path):
+    """Focus restoration to #print-button must not race with post-refresh scrolling on 80x24."""
+    _install_ready_settings(tmp_path)
+    stl = tmp_path / "cube.stl"
+    stl.write_text("solid c\nendsolid c\n", encoding="utf-8")
+    sliced = _sliced_3mf(tmp_path)
+
+    steps = GoSteps(download=lambda ns: str(stl), slice=lambda ns: sliced)
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+n")
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        screen = app.screen
+        assert isinstance(screen, PrepareScreen)
+        body = screen.query_one("#prepare-body")
+        button = screen.query_one("#print-button")
+        preview = screen.query_one("#preview", Static)
+        assert not body.region.contains_region(button.region)
+
+        source_input = screen.query_one("#source-input", Input)
+        source_input.value = str(stl)
+        source_input.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause(0.3)
+
+        assert app.focused is button
+        assert "Estimate" in widget_text(preview)
+        assert app.screen.region.contains_region(preview.region)
+        assert app.screen.region.contains_region(button.region)
+        assert body.region.contains_region(button.region)
+

@@ -343,7 +343,7 @@ class PrepareScreen(Screen):
         cancel_btn.set_class(busy, "shown")
         cancel_btn.disabled = not busy
         if busy:
-            restore_focus_to_enabled(self, "#cancel-button")
+            restore_focus_to_enabled(self, "#cancel-button", scroll_visible=False)
 
     def _on_worker_progress(self, token: int, stage: str, percent: int | None, detail: str | None) -> None:
         try:
@@ -411,7 +411,7 @@ class PrepareScreen(Screen):
         status.update(message)
         self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
         if had_focus:
-            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input", scroll_visible=False)
 
     # --- slicer preflight ---------------------------------------------------
 
@@ -951,7 +951,7 @@ class PrepareScreen(Screen):
         if outcome.kind == PRINTED:
             self.app.open_monitor(expect_start=True)
         else:
-            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input", scroll_visible=False)
             self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
 
     # --- prepare ------------------------------------------------------------
@@ -1093,7 +1093,7 @@ class PrepareScreen(Screen):
             preview.update("")
             self._clear_pose()
             self._unlock_slice_controls()
-            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input", scroll_visible=False)
             # Stacked layout: the failure message lands below the fold exactly
             # like a success does, and a run that silently appears to do nothing
             # is the worse of the two.
@@ -1123,7 +1123,7 @@ class PrepareScreen(Screen):
         # column 0 — inside the label column — so "Bambu Lab P1S, 0.4mm nozzle"
         # read as a "Printer" row plus a field called "nozzle".
         preview.update(summary_grid(result.rows))
-        restore_focus_to_enabled(self, "#print-button", "#prepare-button", "#source-input")
+        restore_focus_to_enabled(self, "#print-button", "#prepare-button", "#source-input", scroll_visible=False)
         # Stacked (narrow) layout only: the results sit below the form, so the
         # estimate the user waited for would otherwise land off-screen. After a
         # refresh, because the preview only just grew and scrolling against its
