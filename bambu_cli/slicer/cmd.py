@@ -211,7 +211,8 @@ def cmd_slice(
         # agent contract identical to argparse's own missing-required-arg error.
         message = "the following arguments are required: file"
         emit_json_error(args, "slice", EXIT_COMMAND_ERROR, message, failed_step="parse")
-    filepath = _expand_path(args.file)
+    resolved_paths = _namespace_get(args, "_resolved_paths", False) is True
+    filepath = str(args.file) if resolved_paths else _expand_path(args.file)
     source_filepath = filepath
     if filepath.startswith("-"):
         message = f"Invalid filepath: {_path_for_message(filepath)}"
@@ -328,7 +329,10 @@ def cmd_slice(
         layer = quality_map.get(requested_quality, f"0.20mm Standard @BBL {model_code}")
         process_file = f"{layer}.json"
 
-        outdir = _expand_path(args.output) if args.output else os.path.dirname(os.path.abspath(source_filepath))
+        if args.output:
+            outdir = str(args.output) if resolved_paths else _expand_path(args.output)
+        else:
+            outdir = os.path.dirname(os.path.abspath(source_filepath))
         if outdir.startswith("-"):
             message = f"Invalid output directory: {_path_for_message(outdir)}"
             emit_json_error(
