@@ -43,6 +43,7 @@ RANKS: dict[str, int] = {
     "jsonio": 10,
     "tlspin": 10,
     "fsutil": 10,
+    "catalog": 10,
     "ziputil": 10,
     "textsafe": 10,
     "gcode_limits": 10,

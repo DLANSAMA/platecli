@@ -29,6 +29,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
+from bambu_cli.catalog import format_catalog_entry as _format_catalog_entry
 from bambu_cli.constants import (
     DEFAULT_ORIENT_MODE,
     EXIT_COMMAND_ERROR,
@@ -50,6 +51,7 @@ from bambu_cli.interactive.core import cleanup_workdir as _cleanup_workdir
 from bambu_cli.interactive.core import decline_message as _decline_message
 from bambu_cli.interactive.core import detect_ams_inventory as _detect_ams_inventory
 from bambu_cli.interactive.core import detect_ams_material as _detect_ams_material  # noqa: F401
+from bambu_cli.interactive.core import inspect_source_files as _inspect_source_files
 from bambu_cli.interactive.core import make_workdir as _make_workdir
 from bambu_cli.interactive.core import match_material_preset as _match_material_preset
 from bambu_cli.interactive.core import preserve_printable as _preserve_printable  # noqa: F401
@@ -213,6 +215,25 @@ def _step_source(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> 
         exit_code=EXIT_FILE_ERROR,
         failed_step="validate",
     )
+
+
+def _step_select_file(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
+    """Prompt the user to pick one file when the source contains multiple supported files."""
+    assert state.source is not None  # set by _step_source  # noqa: S101
+    catalog = _inspect_source_files(deps.get_steps(), state.source)
+    if catalog is None or len(catalog.entries) <= 1:
+        return
+
+    prompts = deps.get_prompts()
+    title = f" ({display_safe(catalog.title)})" if catalog.title else ""
+    prompts.print(f"Found {len(catalog.entries)} supported files{title}:")
+    for entry in catalog.entries:
+        prompts.print(f"  {entry.index}. {display_safe(_format_catalog_entry(entry))}")
+    default_entry = catalog.default_entry or catalog.entries[0]
+    choices = [str(entry.index) for entry in catalog.entries]
+    answer = _check(prompts.choice("Select a file", choices, default=str(default_entry.index)))
+    chosen = catalog.select(str(answer))
+    state.selected_file = chosen.selector_value()
 
 
 # ---------------------------------------------------------------------------
@@ -556,6 +577,7 @@ def _run_go(args: argparse.Namespace, deps: GoDeps) -> None:
         _step_preflight(args, deps)
         _step_source(args, deps, state)
         _check_local_source_slicer(state)
+        _step_select_file(args, deps, state)
         _step_printer(args, deps, state)
         _step_material(args, deps, state)
         _step_quality(args, deps, state)
