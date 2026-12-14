@@ -8,7 +8,7 @@ How to run the checks yourself is in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Current measurement
 
-Tests and coverage re-measured on Linux on 2026-12-13; the other rows were measured on 2026-12-02, on the branch that became 0.8.0:
+Tests and coverage re-measured on Linux on 2026-12-11 (main at bdc0607); the other rows were measured on 2026-12-02, on the branch that became 0.8.0:
 
 | Metric | Value |
 |--------|-------|
