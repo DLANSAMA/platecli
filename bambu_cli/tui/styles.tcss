@@ -471,6 +471,12 @@ ConfirmModal {
     padding: 0 0 1 0;
 }
 
+#confirm-notice {
+    color: $warning;
+    height: auto;
+    padding: 0 0 1 0;
+}
+
 #confirm-buttons {
     height: auto;
     align: left middle;

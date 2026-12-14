@@ -31,6 +31,7 @@ CONFIG_CHECK_NAMES = {
     "printer-ip",
     "serial",
     "printer-model",
+    "slicing-support",
     "timeouts",
     "cert-fingerprint",
     "camera-port",
