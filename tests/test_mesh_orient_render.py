@@ -1262,3 +1262,217 @@ def test_coarse_pruning_and_height_first_contact_filter():
     assert all(t < 12 for t in read_indices), f"unexpected normal reads for floating triangles: {read_indices}"
 
 
+def _brute_extents(mesh: Mesh, d: tuple[float, float, float]) -> tuple[float, float]:
+    verts = mesh._vertex_tuples()
+    a, b, c = d
+    x0, y0, z0 = verts[0]
+    lo = hi = a * x0 + b * y0 + c * z0
+    for x, y, z in verts:
+        v = a * x + b * y + c * z
+        if v < lo:
+            lo = v
+        elif v > hi:
+            hi = v
+    return lo, hi
+
+
+def _subdivide_mesh(mesh: Mesh, copies_x: int, copies_y: int, dx: float, dy: float) -> Mesh:
+    """Tile a mesh on a grid to exceed the spatial-cell vertex threshold."""
+    from array import array
+
+    xs = array("d")
+    ys = array("d")
+    zs = array("d")
+    tris = array("l")
+    for ix in range(copies_x):
+        ox = ix * dx
+        for iy in range(copies_y):
+            oy = iy * dy
+            off = len(xs)
+            xs.extend(x + ox for x in mesh.xs)
+            ys.extend(y + oy for y in mesh.ys)
+            zs.extend(mesh.zs)
+            tris.extend(i + off for i in mesh.tris)
+    return Mesh(xs, ys, zs, tris)
+
+
+def _open_hemisphere(stacks: int, slices: int, radius: float = 20.0) -> Mesh:
+    import math
+    from array import array
+
+    xs = array("d", [0.0])
+    ys = array("d", [0.0])
+    zs = array("d", [radius])
+    tris = array("l")
+    for i in range(1, stacks + 1):
+        phi = (math.pi * 0.5) * i / stacks
+        sp, cp = math.sin(phi), math.cos(phi)
+        for j in range(slices):
+            theta = 2.0 * math.pi * j / slices
+            xs.append(radius * sp * math.cos(theta))
+            ys.append(radius * sp * math.sin(theta))
+            zs.append(radius * cp)
+    for j in range(slices):
+        tris.extend((0, 1 + j, 1 + (j + 1) % slices))
+    for i in range(stacks - 1):
+        r0 = 1 + i * slices
+        r1 = 1 + (i + 1) * slices
+        for j in range(slices):
+            jn = (j + 1) % slices
+            tris.extend((r0 + j, r1 + j, r1 + jn, r0 + j, r1 + jn, r0 + jn))
+    return Mesh(xs, ys, zs, tris)
+
+
+def test_spatial_extent_pruning_bit_for_bit_identical_to_linear_scan():
+    from array import array
+
+    from bambu_cli.mesh.geometry import normalize
+
+    # Degenerate zero-thickness flat plate (0-span Z, >= 512 vertices)
+    n_grid = 25  # 625 vertices
+    flat_xs = array("d", (float(i) * 1.3 - 15.0 for i in range(n_grid) for _ in range(n_grid)))
+    flat_ys = array("d", (float(j) * 0.9 - 10.0 for _ in range(n_grid) for j in range(n_grid)))
+    flat_zs = array("d", (4.25 for _ in range(n_grid * n_grid)))
+    flat_plate = Mesh(flat_xs, flat_ys, flat_zs, array("l", [0, 1, 2]))
+
+    # Collinear vertices (0-span X and Y, >= 512 vertices)
+    collinear = Mesh(
+        array("d", (2.5 for _ in range(600))),
+        array("d", (-3.0 for _ in range(600))),
+        array("d", (float(i) * 0.1 - 30.0 for i in range(600))),
+        array("l", [0, 1, 2]),
+    )
+
+    # Single-point degenerate mesh (0-span X, Y, and Z, >= 512 vertices)
+    point_cloud = Mesh(
+        array("d", (1.25 for _ in range(600))),
+        array("d", (-2.5 for _ in range(600))),
+        array("d", (3.75 for _ in range(600))),
+        array("l", [0, 1, 2]),
+    )
+
+    # Dense concave rotated part
+    dense_concave = (
+        _subdivide_mesh(flared_on_stem(), 6, 6, 35.0, 35.0)
+        .rotated(rotation_about("x", 27.0))
+        .rotated(rotation_about("y", 19.0))
+        .rotated(rotation_about("z", 41.0))
+    )
+
+    meshes = [
+        _uv_sphere(stacks=32, slices=32, radius=1.0),
+        _subdivide_mesh(box(10.0, 20.0, 15.0), 8, 8, 12.0, 22.0),
+        _subdivide_mesh(thin_plate(), 8, 8, 45.0, 45.0),
+        box(20.0, 15.0, 10.0),  # below threshold
+        thin_plate(),  # below threshold
+        flat_plate,
+        collinear,
+        point_cloud,
+        _open_hemisphere(stacks=24, slices=32, radius=20.0),
+        dense_concave,
+    ]
+
+    # Directions covering all 8 sign octants plus axis-adjacent angles
+    raw_dirs = [
+        (0.37, 0.59, 0.71),
+        (-0.37, 0.59, 0.71),
+        (0.37, -0.59, 0.71),
+        (0.37, 0.59, -0.71),
+        (-0.37, -0.59, 0.71),
+        (-0.37, 0.59, -0.71),
+        (0.37, -0.59, -0.71),
+        (-0.37, -0.59, -0.71),
+        (0.999, -0.03, 0.03),
+        (0.0, 0.6, -0.8),
+    ]
+    dirs = [normalize(d) for d in raw_dirs]
+
+    for mesh in meshes:
+        for d in dirs:
+            assert mesh._project_extents(d) == _brute_extents(mesh, d)
+        for i in range(0, len(dirs), 2):
+            d0, d1 = dirs[i], dirs[i + 1]
+            assert mesh._project_extents_pair(d0, d1) == (*_brute_extents(mesh, d0), *_brute_extents(mesh, d1))
+
+
+def test_spatial_extent_pruning_inspects_small_fraction_of_vertices():
+    from bambu_cli.mesh.geometry import normalize
+
+    sphere = _uv_sphere(stacks=48, slices=48, radius=25.0)
+    cells = sphere._get_spatial_cells()
+    assert cells is not None
+
+    inspected = 0
+
+    class _CountingVerts(list):
+        def __iter__(self):
+            nonlocal inspected
+            inspected += len(self)
+            return super().__iter__()
+
+    sphere._spatial_cells = tuple((aabb, _CountingVerts(cv)) for aabb, cv in cells)
+
+    dirs = [
+        normalize((0.37, 0.59, 0.71)),
+        normalize((-0.61, 0.42, -0.67)),
+        normalize((0.81, -0.51, 0.29)),
+        normalize((-0.23, -0.74, 0.63)),
+    ]
+    for d in dirs:
+        assert sphere._project_extents(d) == _brute_extents(sphere, d)
+
+    avg_fraction = inspected / (len(dirs) * sphere.vertex_count)
+    assert avg_fraction < 0.25, f"expected cell pruning to scan <25% of vertices, scanned {avg_fraction:.1%}"
+
+    # Verify _project_extents_pair also uses cell pruning and scans a small fraction.
+    inspected = 0
+    assert sphere._project_extents_pair(dirs[0], dirs[1]) == (
+        *_brute_extents(sphere, dirs[0]),
+        *_brute_extents(sphere, dirs[1]),
+    )
+    pair_fraction = inspected / (2 * sphere.vertex_count)
+    assert pair_fraction < 0.25, f"expected pair pruning to scan <25% of vertices, scanned {pair_fraction:.1%}"
+
+
+def test_spatial_cells_threshold_invalidation_and_empty_error():
+    empty = Mesh.empty()
+    with pytest.raises(MeshError):
+        empty._project_extents((0.5, 0.5, 0.7))
+    with pytest.raises(MeshError):
+        empty._project_extents_pair((0.5, 0.5, 0.7), (-0.5, 0.5, 0.7))
+
+    # Small mesh below threshold never builds spatial cells.
+    small = box(10.0, 20.0, 30.0)
+    assert small._project_extents((0.6, 0.8, 0.0)) == _brute_extents(small, (0.6, 0.8, 0.0))
+    assert small._spatial_cells is None
+
+    # Dense mesh builds spatial cells lazily and invalidates when vertex lengths change.
+    sphere = _uv_sphere(stacks=24, slices=24, radius=10.0)
+    assert sphere._spatial_cells is None
+    d = (0.6, 0.8, 0.0)
+    lo0, hi0 = sphere._project_extents(d)
+    cells_before = sphere._spatial_cells
+    assert cells_before is not None
+    # Second call reuses the cached spatial index.
+    assert sphere._project_extents(d) == (lo0, hi0)
+    assert sphere._spatial_cells is cells_before
+
+    # Appending an extremal vertex invalidates and rebuilds the spatial index.
+    sphere.xs.append(100.0)
+    sphere.ys.append(100.0)
+    sphere.zs.append(0.0)
+    lo1, hi1 = sphere._project_extents(d)
+    assert sphere._spatial_cells is not None
+    assert sphere._spatial_cells is not cells_before
+    assert (lo1, hi1) == _brute_extents(sphere, d)
+    assert hi1 > hi0
+
+    # Truncating below threshold clears cached spatial cells and falls back to linear scan.
+    del sphere.xs[10:]
+    del sphere.ys[10:]
+    del sphere.zs[10:]
+    assert sphere._project_extents(d) == _brute_extents(sphere, d)
+    assert sphere._spatial_cells is None
+
+
+
