@@ -23,6 +23,7 @@ from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printer_models import dual_nozzle_slice_refusal
+from bambu_cli.slicer import output as _slicer_output
 from bambu_cli.slicer.options import (
     _directory_input_message,
     _is_directory_input,
@@ -32,7 +33,7 @@ from bambu_cli.slicer.options import (
 )
 from bambu_cli.slicer.orca import _build_orcaslicer_cmd, _run_orcaslicer
 from bambu_cli.slicer.orientation import apply_orientation, asks_to_turn, presliced_refusal
-from bambu_cli.slicer.output import _finalize_slice, _is_valid_sliced_3mf, _output_snapshot
+from bambu_cli.slicer.output import _finalize_slice, _output_snapshot
 from bambu_cli.slicer.packed_profiles import packed_cache_path, resolve_profiles_dir
 from bambu_cli.slicer.profiles import (
     _available_layer_heights,
@@ -52,18 +53,24 @@ from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import _ensure_output_dir, emit_json_error
 
 
-def _produced_is_accepted(result, produced: str) -> bool:
+def _produced_is_accepted(result, produced: str, is_valid_3mf: bool | None = None) -> bool:
     """True when the work-dir file is a result ``_finalize_slice`` would accept."""
-    from bambu_cli.slicer.output import SliceOutcome, _classify_slice_result, _is_valid_sliced_3mf
+    from bambu_cli.slicer.output import SliceOutcome, _classify_slice_result
 
     size = os.path.getsize(produced)
+    if size <= 0:
+        valid = False
+    elif is_valid_3mf is not None:
+        valid = is_valid_3mf
+    else:
+        valid = _slicer_output._is_valid_sliced_3mf(produced)
     outcome = _classify_slice_result(
         returncode=result.returncode if result is not None else -1,
         stdout_stderr=((result.stdout or "") + (result.stderr or "")) if result is not None else "",
         fresh=True,
         file_exists=True,
         file_size=size,
-        is_valid_3mf=_is_valid_sliced_3mf(produced) if size > 0 else False,
+        is_valid_3mf=valid,
     )
     return outcome in (SliceOutcome.SUCCESS, SliceOutcome.BENIGN_GL_WARNING)
 
@@ -231,6 +238,7 @@ def cmd_slice(
     orientation_summary: dict | None = None
 
     step_converted = False
+    owns_step_temp = False
     tmp_process = None
     tmp_filament = None
     tmp_machine = None
@@ -268,18 +276,29 @@ def cmd_slice(
 
         # Auto-convert STEP → STL (OrcaSlicer CLI doesn't support STEP)
         if filepath.lower().endswith((".step", ".stp")):
-            new_filepath, success = _convert_step_to_stl(filepath)
-            if not success:
-                emit_json_error(
-                    args,
-                    "slice",
-                    EXIT_COMMAND_ERROR,
-                    "STEP/STP conversion failed.",
-                    failed_step="convert",
-                    file=filepath,
-                )
-            filepath = new_filepath
-            step_converted = True
+            provided_stl = getattr(args, "_converted_step_stl", None)
+            if (
+                isinstance(provided_stl, str)
+                and provided_stl
+                and os.path.isfile(provided_stl)
+                and os.access(provided_stl, os.R_OK)
+            ):
+                filepath = provided_stl
+                step_converted = True
+            else:
+                new_filepath, success = _convert_step_to_stl(filepath)
+                if not success:
+                    emit_json_error(
+                        args,
+                        "slice",
+                        EXIT_COMMAND_ERROR,
+                        "STEP/STP conversion failed.",
+                        failed_step="convert",
+                        file=filepath,
+                    )
+                filepath = new_filepath
+                step_converted = True
+                owns_step_temp = True
 
         model_code = model_info["token"]
         full_model_name = model_info["full_name"]
@@ -623,8 +642,10 @@ def cmd_slice(
                 orca_slicer=settings.orca_slicer,
                 output=outpath,
             )
+        validated_output: bool | None = None
         produced = os.path.join(work_dir, outfile)
         if os.path.isfile(produced):
+            produced_valid: bool | None = None
             if pre_snapshot is not None and result is not None and result.returncode == 0:
                 try:
                     produced_size = os.path.getsize(produced)
@@ -642,7 +663,8 @@ def cmd_slice(
                         failed_step="slicer",
                         extra={"file": source_filepath, "output": outpath, "bytes": produced_size},
                     )
-                if not _is_valid_sliced_3mf(produced):
+                produced_valid = _slicer_output._is_valid_sliced_3mf(produced)
+                if not produced_valid:
                     raise FileError(
                         f"Slicing produced a corrupt or incomplete .3mf: {_path_for_message(outpath)}",
                         exit_code=EXIT_FILE_ERROR,
@@ -654,10 +676,19 @@ def cmd_slice(
             # failed run must not overwrite an earlier good output; with none
             # to protect, the file moves anyway so _finalize_slice can report
             # exactly what was wrong with it.
-            if os.path.exists(outpath) and not _produced_is_accepted(result, produced):
-                os.unlink(produced)
+            if os.path.exists(outpath):
+                if produced_valid is None:
+                    produced_valid = (
+                        _slicer_output._is_valid_sliced_3mf(produced) if os.path.getsize(produced) > 0 else False
+                    )
+                if not _produced_is_accepted(result, produced, is_valid_3mf=produced_valid):
+                    os.unlink(produced)
+                else:
+                    os.replace(produced, outpath)
+                    validated_output = produced_valid
             else:
                 os.replace(produced, outpath)
+                validated_output = produced_valid
     finally:
         if work_dir is not None:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -667,7 +698,7 @@ def cmd_slice(
                     os.unlink(tmp_file.name)
                 except OSError:
                     pass
-        if step_converted and filepath and os.path.exists(filepath):
+        if owns_step_temp and filepath and os.path.exists(filepath):
             # filepath here is always the bambu_step_* tmpdir's converted STL (see
             # _convert_step_to_stl); rmtree the whole tmpdir so leftover gmsh artifacts
             # don't cause a leak the way a bare os.rmdir(empty-dir-only) would.
@@ -686,6 +717,7 @@ def cmd_slice(
             layer_height=layer_height,
             process_profile=layer,
             filament_profile=filament_name,
+            is_valid_3mf=validated_output,
         )
     except BambuError as exc:
         # A model kept (--orient keep) in a pose that cannot stand, on a point

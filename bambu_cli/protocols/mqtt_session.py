@@ -386,8 +386,11 @@ class MqttSession:
         *,
         require_complete: bool = True,
     ) -> dict[str, Any] | None:
-        with self._op_scope():
-            for attempt in range(retries + 1):
+        for attempt in range(retries + 1):
+            if self._close_event.is_set():
+                return None
+            retry_delay: float | None = None
+            with self._op_scope():
                 if self._close_event.is_set():
                     return None
                 try:
@@ -398,39 +401,38 @@ class MqttSession:
                             return None
                         if attempt < retries:
                             logger.warning(f"MQTT connection timeout on attempt {attempt + 1}. Retrying...")
-                            if self._sleep_or_cancel(2**attempt):
-                                return None
-                            continue
-                        return None
-                    # Background reports may already have assembled a usable
-                    # snapshot. Request a refresh, but do not block or raise
-                    # if the printer stays silent on this pushall.
-                    ready, event = self._snapshot_or_arm(require_complete)
-                    if self._close_event.is_set():
-                        return None
-                    self._publish_pushall()
-                    if ready is not None:
-                        return ready
-                    if event is not None and event.wait(timeout):
+                            retry_delay = 2**attempt
+                        else:
+                            return None
+                    else:
+                        # Background reports may already have assembled a usable
+                        # snapshot. Request a refresh, but do not block or raise
+                        # if the printer stays silent on this pushall.
+                        ready, event = self._snapshot_or_arm(require_complete)
                         if self._close_event.is_set():
                             return None
-                        ready = self._ready_snapshot(require_complete)
+                        self._publish_pushall()
                         if ready is not None:
                             return ready
-                    if self._close_event.is_set():
-                        return None
-                    if attempt < retries:
-                        with self._state_lock:
-                            saw_partial = bool(self._print_state)
-                        if saw_partial:
-                            logger.warning(
-                                f"Printer sent only partial status on attempt {attempt + 1}. "
-                                "Re-requesting full state..."
-                            )
-                        else:
-                            logger.warning(f"MQTT status timeout on attempt {attempt + 1}. Retrying...")
-                        if self._sleep_or_cancel(2**attempt):
+                        if event is not None and event.wait(timeout):
+                            if self._close_event.is_set():
+                                return None
+                            ready = self._ready_snapshot(require_complete)
+                            if ready is not None:
+                                return ready
+                        if self._close_event.is_set():
                             return None
+                        if attempt < retries:
+                            with self._state_lock:
+                                saw_partial = bool(self._print_state)
+                            if saw_partial:
+                                logger.warning(
+                                    f"Printer sent only partial status on attempt {attempt + 1}. "
+                                    "Re-requesting full state..."
+                                )
+                            else:
+                                logger.warning(f"MQTT status timeout on attempt {attempt + 1}. Retrying...")
+                            retry_delay = 2**attempt
                 except (OSError, ssl.SSLError) as exc:
                     self._reset_client()
                     tls_err = classify_tls_error(exc, transport="mqtt", during_connect=True)
@@ -440,25 +442,26 @@ class MqttSession:
                         return None
                     if attempt < retries:
                         logger.warning(f"MQTT status attempt {attempt + 1} failed: {exc}. Retrying...")
-                        if self._sleep_or_cancel(2**attempt):
-                            return None
+                        retry_delay = 2**attempt
                     else:
                         logger.error(f"MQTT status error: {exc}")
-            if self._close_event.is_set():
+            if retry_delay is not None and (self._sleep_or_cancel(retry_delay) or self._close_event.is_set()):
                 return None
-            partial = self._snapshot()
-            if status_is_complete(partial):
-                return partial
-            if partial and require_complete:
-                missing = [key for key in _REQUIRED_STATUS_KEYS if key not in partial]
-                raise PrinterStatusIncomplete(
-                    "Printer returned only partial status updates, never a full snapshot "
-                    f"(missing {', '.join(missing)}). It may be busy mid-print; retry the command.",
-                    detail={"missing_keys": missing, "received_keys": sorted(partial)},
-                    next_command="plate status",
-                    failed_step="status",
-                )
-            return self._ready_snapshot(require_complete)
+        if self._close_event.is_set():
+            return None
+        partial = self._snapshot()
+        if status_is_complete(partial):
+            return partial
+        if partial and require_complete:
+            missing = [key for key in _REQUIRED_STATUS_KEYS if key not in partial]
+            raise PrinterStatusIncomplete(
+                "Printer returned only partial status updates, never a full snapshot "
+                f"(missing {', '.join(missing)}). It may be busy mid-print; retry the command.",
+                detail={"missing_keys": missing, "received_keys": sorted(partial)},
+                next_command="plate status",
+                failed_step="status",
+            )
+        return self._ready_snapshot(require_complete)
 
     def send_command(self, payload: str, timeout: float, retries: int = 2) -> bool:
         """Publish ``payload`` once and wait for its PUBACK.
