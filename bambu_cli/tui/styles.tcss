@@ -212,6 +212,21 @@ TrayCard > .tray--meter-low { color: $error; }
 TrayCard > .tray--track { color: $ui-track; }
 TrayCard > .tray--muted { color: $text-muted; }
 
+#dashboard-actions {
+    height: auto;
+    width: 100%;
+    align: left middle;
+}
+
+#dashboard-actions Button {
+    width: 1fr;
+    margin: 0 1 0 0;
+}
+
+#dashboard-actions Button:last-of-type {
+    margin: 0;
+}
+
 
 /* Prepare flow (Phase 2). */
 
@@ -519,7 +534,7 @@ HelpScreen {
     border-title-color: $secondary;
     border-title-style: bold;
     background: $surface;
-    padding: 1 2;
+    padding: 0 2;
 }
 
 #help-keys {

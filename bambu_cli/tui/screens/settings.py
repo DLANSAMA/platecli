@@ -57,6 +57,7 @@ from bambu_cli.tui.form_focus import (
     clear_field_error,
     focus_initial_control,
 )
+from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY
 from bambu_cli.tui.settings_model import (
     FILAMENT,
     PROCESS,
@@ -82,8 +83,8 @@ class SettingsScreen(Screen[SliceOverrides | None]):
 
     BINDINGS = [
         Binding("ctrl+s", "apply", "Apply", priority=True),
-        ("escape", "cancel", "Cancel"),
-        ("f1", "app.help", "Help"),
+        (BACK_KEY, "cancel", "Cancel"),
+        (HELP_KEY, "app.help", "Help"),
     ]
 
     def __init__(self, overrides: SliceOverrides | None = None) -> None:

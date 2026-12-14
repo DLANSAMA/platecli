@@ -190,6 +190,7 @@ def test_help_rows_only_document_keys_that_are_really_bound():
     from textual.binding import Binding
 
     from bambu_cli.tui.screens.orient import OrientScreen
+    from bambu_cli.tui.screens.settings import SettingsScreen
     from bambu_cli.tui.widgets.model_view import InteractiveModelView
 
     bound: set[str] = set()
@@ -202,6 +203,7 @@ def test_help_rows_only_document_keys_that_are_really_bound():
         MonitorScreen,
         HelpScreen,
         OrientScreen,
+        SettingsScreen,
         InteractiveModelView,
     ):
         for entry in node.BINDINGS:
@@ -291,7 +293,7 @@ async def test_help_is_reachable_from_every_screen(tmp_path):
         # Monitor
         await pilot.press("escape")
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _settle(pilot)
         assert isinstance(app.screen, MonitorScreen)
         await pilot.press("f1")
@@ -308,12 +310,12 @@ async def test_footer_advertises_only_keys_that_work_on_that_screen(tmp_path):
     async with app.run_test() as pilot:
         await _settle(pilot)
         dashboard_keys = _footer_keys(app)
-        assert {"ctrl+r", "ctrl+n", "ctrl+m", "ctrl+q", "f1"} <= dashboard_keys
+        assert {"ctrl+r", "ctrl+n", "ctrl+w", "ctrl+q", "f1"} <= dashboard_keys
 
         await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare_keys = _footer_keys(app)
-        assert {"escape", "ctrl+r", "ctrl+s", "ctrl+o", "f1"} <= prepare_keys
+        assert {"escape", "ctrl+r", "ctrl+t", "ctrl+b", "f1"} <= prepare_keys
         # Single-character shortcuts are never advertised in the footer.
         assert "q" not in prepare_keys
         assert "r" not in prepare_keys
@@ -327,7 +329,7 @@ async def test_monitor_and_preflight_footers(tmp_path):
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _settle(pilot)
         monitor_keys = _footer_keys(app)
         assert {"ctrl+r", "escape", "ctrl+q", "f1"} <= monitor_keys
@@ -367,7 +369,7 @@ async def test_main_flow_at_80x24(tmp_path):
         # One AMS unit fits with nothing scrolled off: the job, both heaters
         # and the trays all end above the footer.
         footer_top = app.screen.size.height - 1
-        for part in ("#job-hero", "#temps", "#ams-panel"):
+        for part in ("#job-hero", "#temps", "#ams-panel", "#dashboard-actions"):
             assert app.screen.query_one(part).region.bottom <= footer_top, part
 
         await pilot.press("f1")
@@ -918,7 +920,7 @@ async def test_monitor_worker_stops_when_the_screen_goes_away_mid_interval(tmp_p
     app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=30.0))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         while provider.calls == 0:
             await pilot.pause()
         await pilot.pause()
@@ -1239,7 +1241,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
         # PrepareScreen with focus on a non-input widget.
         prepare.query_one("#prepare-button").focus()
         stack_len = len(app.screen_stack)
-        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+r"):
+        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+w", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True, f"{key!r} quit from PrepareScreen"
@@ -1253,7 +1255,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
         assert isinstance(settings, SettingsScreen)
         settings.query_one("#settings-apply").focus()
         stack_len = len(app.screen_stack)
-        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+r"):
+        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+w", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True, f"{key!r} quit from SettingsScreen"
@@ -1274,7 +1276,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
         orient = app.screen
         assert isinstance(orient, OrientScreen)
         stack_len = len(app.screen_stack)
-        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+r"):
+        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+w", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True, f"{key!r} quit from OrientScreen"
@@ -1296,7 +1298,7 @@ async def test_help_screen_ignores_n_and_m_and_blocks_programmatic_pushes(tmp_pa
         assert isinstance(app.screen, HelpScreen)
         stack_len = len(app.screen_stack)
 
-        for key in ("n", "m", "r", "ctrl+n", "ctrl+m", "ctrl+r"):
+        for key in ("n", "m", "r", "ctrl+n", "ctrl+m", "ctrl+w", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True
@@ -1323,7 +1325,7 @@ async def test_monitor_suspends_polling_under_help_and_resumes_cleanly(tmp_path)
     app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=0.01))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -1371,7 +1373,7 @@ async def test_monitor_does_not_restart_polling_after_help_when_finished(tmp_pat
     app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=0.01))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -1397,8 +1399,8 @@ async def test_help_screen_fits_80x24_and_scopes_q_accurately(tmp_path):
     _install_ready_settings(tmp_path)
     sections = {name: [key for key, _desc in rows] for name, rows in HELP_ROWS}
     assert "q" not in sections["Anywhere"]
-    assert {"f1", "ctrl+q"} <= set(sections["Anywhere"])
-    assert {"ctrl+r", "ctrl+n", "ctrl+m"} <= set(sections["Dashboard"])
+    assert {"f1", "ctrl+g", "ctrl+q"} <= set(sections["Anywhere"])
+    assert {"ctrl+r", "ctrl+n", "ctrl+w"} <= set(sections["Dashboard"])
     assert "ctrl+s" in sections["Settings, confirm, monitor"]
 
     app = PlateApp(_args(), _deps())

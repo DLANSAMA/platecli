@@ -77,6 +77,7 @@ from bambu_cli.tui.form_focus import (
     focus_initial_control,
     restore_focus_to_enabled,
 )
+from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY, ORIENT_KEY, QUIT_KEY, REFRESH_KEY, SETTINGS_KEY
 from bambu_cli.tui.orient_model import DEFAULT_REQUEST, pose_line
 from bambu_cli.tui.services import PrepareResult, carry_fetched_model, needs_fetch
 from bambu_cli.tui.widgets.busy import BusyStatus
@@ -122,9 +123,9 @@ class PreflightErrorScreen(Screen):
     """
 
     BINDINGS = [
-        ("escape", "back", "Back"),
-        ("f1", "app.help", "Help"),
-        Binding("ctrl+q", "quit", "Quit", priority=True),
+        (BACK_KEY, "back", "Back"),
+        (HELP_KEY, "app.help", "Help"),
+        Binding(QUIT_KEY, "quit", "Quit", priority=True),
     ]
 
     def __init__(self, problem: str) -> None:
@@ -155,11 +156,11 @@ class PrepareScreen(Screen):
     # F1 rather than "?" for help here: the source box has focus most of the
     # time and a text input rightly swallows a printable "?".
     BINDINGS = [
-        ("escape", "back", "Back"),
-        ("ctrl+r", "refresh", "Refresh AMS"),
-        ("ctrl+s", "settings", "Settings"),
-        ("ctrl+o", "orient", "Orient"),
-        ("f1", "app.help", "Help"),
+        (BACK_KEY, "back", "Back"),
+        (REFRESH_KEY, "refresh", "Refresh AMS"),
+        (SETTINGS_KEY, "settings", "Settings"),
+        (ORIENT_KEY, "orient", "Orient"),
+        (HELP_KEY, "app.help", "Help"),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: Any) -> None:
