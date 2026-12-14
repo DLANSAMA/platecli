@@ -802,3 +802,91 @@ def test_quality_map_includes_fine_and_normalizes():
     assert normalize_quality("HIGH") == "high"
 
 
+def test_finalize_slice_reuses_prevalidated_true_and_false(tmp_path):
+    import subprocess
+    from bambu_cli.constants import EXIT_FILE_ERROR
+    from bambu_cli.errors import FileError
+
+    proc = subprocess.CompletedProcess(["orca"], 0, stdout="", stderr="")
+
+    valid_path = tmp_path / "valid.3mf"
+    valid_path.write_bytes(b"placeholder")
+    with patch("bambu_cli.slicer.output._is_valid_sliced_3mf", side_effect=AssertionError("should not revalidate")):
+        res = S._finalize_slice(proc, str(valid_path), Namespace(file="m.stl"), "m.stl", False, is_valid_3mf=True)
+    assert res == str(valid_path)
+
+    bad_path = tmp_path / "bad.3mf"
+    bad_path.write_bytes(b"placeholder")
+    with patch("bambu_cli.slicer.output._is_valid_sliced_3mf", side_effect=AssertionError("should not revalidate")):
+        with pytest.raises(FileError) as exc_info:
+            S._finalize_slice(proc, str(bad_path), Namespace(file="m.stl"), "m.stl", False, is_valid_3mf=False)
+    assert exc_info.value.exit_code == EXIT_FILE_ERROR
+    assert "corrupt or incomplete .3mf" in str(exc_info.value)
+    assert not bad_path.exists()
+
+
+def test_finalize_slice_checks_missing_empty_and_stale_regardless_of_prevalidated(tmp_path):
+    import subprocess
+    from bambu_cli.constants import EXIT_FILE_ERROR
+    from bambu_cli.errors import FileError, SliceError
+
+    proc = subprocess.CompletedProcess(["orca"], 0, stdout="", stderr="")
+
+    # Missing file -> SLICER_ERROR even if is_valid_3mf=True
+    missing = tmp_path / "missing.3mf"
+    with patch("bambu_cli.slicer.output._is_valid_sliced_3mf", side_effect=AssertionError("should not validate")):
+        with pytest.raises(SliceError) as exc_info:
+            S._finalize_slice(proc, str(missing), Namespace(file="m.stl"), "m.stl", False, is_valid_3mf=True)
+    assert exc_info.value.exit_code == 5
+
+    # Empty file -> EMPTY_OUTPUT even if is_valid_3mf=True
+    empty = tmp_path / "empty.3mf"
+    empty.write_bytes(b"")
+    with patch("bambu_cli.slicer.output._is_valid_sliced_3mf", side_effect=AssertionError("should not validate")):
+        with pytest.raises(FileError) as exc_info:
+            S._finalize_slice(proc, str(empty), Namespace(file="m.stl"), "m.stl", False, is_valid_3mf=True)
+    assert exc_info.value.exit_code == EXIT_FILE_ERROR
+    assert "empty output file" in str(exc_info.value)
+
+    # Stale file -> STALE_OUTPUT and skips _is_valid_sliced_3mf for both True and None
+    stale = tmp_path / "stale.3mf"
+    stale.write_bytes(b"old data")
+    snap = _output_snapshot(str(stale))
+    for pre_flag in (True, None):
+        with patch("bambu_cli.slicer.output._is_valid_sliced_3mf", side_effect=AssertionError("should not validate")):
+            with pytest.raises(SliceError) as exc_info:
+                S._finalize_slice(
+                    proc,
+                    str(stale),
+                    Namespace(file="m.stl"),
+                    "m.stl",
+                    False,
+                    pre_snapshot=snap,
+                    is_valid_3mf=pre_flag,
+                )
+        assert exc_info.value.exit_code == 5
+        assert "refusing to reuse the stale" in str(exc_info.value)
+
+
+def test_produced_is_accepted_reuses_is_valid_3mf_flag(tmp_path):
+    import subprocess
+    from bambu_cli.slicer.cmd import _produced_is_accepted
+
+    proc = subprocess.CompletedProcess(["orca"], 0, stdout="", stderr="")
+    nonempty = tmp_path / "out.3mf"
+    nonempty.write_bytes(b"data")
+    empty = tmp_path / "empty.3mf"
+    empty.write_bytes(b"")
+
+    with patch("bambu_cli.slicer.output._is_valid_sliced_3mf", side_effect=AssertionError("should not validate")):
+        assert _produced_is_accepted(proc, str(nonempty), is_valid_3mf=True) is True
+        assert _produced_is_accepted(proc, str(nonempty), is_valid_3mf=False) is False
+        assert _produced_is_accepted(proc, str(empty), is_valid_3mf=True) is False
+        assert _produced_is_accepted(proc, str(empty)) is False
+
+    with patch("bambu_cli.slicer.output._is_valid_sliced_3mf", return_value=True) as mock_valid:
+        assert _produced_is_accepted(proc, str(nonempty)) is True
+        assert mock_valid.call_count == 1
+
+
+

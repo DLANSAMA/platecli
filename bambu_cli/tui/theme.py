@@ -35,6 +35,10 @@ PLATE_DARK = Theme(
         "field-prompt-fg": "#9E9FA2",
         "field-focus-prompt-fg": "#E6F2F0",
         "field-invalid-focus-prompt-fg": "#E8E1E1",
+        "toggle-off-bg": "#78859A",
+        "toggle-off-fg": "#0D1117",
+        "toggle-on-bg": "#2DD4BF",
+        "toggle-on-fg": "#0D1117",
     },
 )
 
@@ -59,6 +63,10 @@ PLATE_LIGHT = Theme(
         "field-prompt-fg": "#626364",
         "field-focus-prompt-fg": "#EEF7F6",
         "field-invalid-focus-prompt-fg": "#221C1D",
+        "toggle-off-bg": "#687280",
+        "toggle-off-fg": "#FFFFFF",
+        "toggle-on-bg": "#0C665F",
+        "toggle-on-fg": "#FFFFFF",
     },
 )
 
