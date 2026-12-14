@@ -41,6 +41,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, Static
+from textual.worker import Worker, WorkerState
 
 from bambu_cli.errors import BambuError
 from bambu_cli.interactive.core import ams_change_problem, build_job_namespace, cleanup_workdir, decline_message
@@ -82,6 +83,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         self._rows = list(rows or [])
         self._owns = True
         self._job_running = False
+        self._job_confirm = False
 
     def on_mount(self) -> None:
         self.query_one("#confirm-body").border_title = "Confirm"
@@ -143,6 +145,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         if self._job_running:
             return
         self._job_running = True
+        self._job_confirm = confirm
         self._set_app_job_in_flight(True)
         for button in self.query(Button):
             button.disabled = True
@@ -167,7 +170,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
             return
         self.query_one("#confirm-busy", BusyStatus).update_progress(stage, percent, detail)
 
-    def _job_worker(self, confirm: bool) -> None:
+    def _job_worker(self, confirm: bool) -> tuple[bool, str | None]:
         error: str | None = None
         # cmd_job logs to the console; inside a full-screen app that would draw
         # over the UI, so its output is captured here and a short tail of it is
@@ -180,7 +183,11 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         buffer = io.StringIO()
         control = OperationControl(on_progress=self._on_job_progress)
         try:
-            problem = ams_change_problem(self._deps.get_ams_detector(), self._args, self._state) if confirm else None
+            problem = (
+                ams_change_problem(self._deps.get_ams_detector(), self._args, self._state, retries=0)
+                if confirm
+                else None
+            )
             if problem is not None:
                 raise BambuError(problem)
             job_ns = build_job_namespace(self._state, self._args, confirm=confirm)
@@ -192,7 +199,33 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
             error = str(exc) or f"The job failed ({type(exc).__name__})."
         if error is not None:
             error = _with_output_tail(error, buffer.getvalue())
-        self.app.call_from_thread(self._job_done, confirm, error)
+        return confirm, error
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        """Finalize the job after its thread worker has exited cleanly.
+
+        Dismissing the modal from inside ``call_from_thread`` in ``_job_worker``
+        races with Textual's unmount cleanup (``workers.cancel_node(self)``),
+        which can cancel the still-returning worker thread. Handling completion
+        here guarantees the worker is already in a terminal state before
+        ``dismiss()`` unmounts this screen.
+        """
+        if event.worker.group != "job":
+            return
+        if event.state == WorkerState.SUCCESS:
+            result = event.worker.result
+            if isinstance(result, tuple) and len(result) == 2:
+                confirm, error = result
+                self._job_done(bool(confirm), error)
+            else:
+                self._job_done(self._job_confirm, None)
+        elif event.state == WorkerState.ERROR:
+            exc = event.worker.error
+            message = str(exc) if exc else "The job failed."
+            self._job_done(self._job_confirm, message)
+        elif event.state == WorkerState.CANCELLED:
+            self._job_running = False
+            self._set_app_job_in_flight(False)
 
     @property
     def busy_with_job(self) -> bool:
@@ -209,7 +242,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         Textual ignores ``dismiss()`` from a screen that is not on top, and the
         worker's completion callback would then be swallowed — leaving the modal
         frozen with its buttons disabled and the run's outcome lost. Runs on the
-        main thread (``call_from_thread``), so touching the stack is safe.
+        main thread (from ``on_worker_state_changed``), so touching the stack is safe.
         """
         app = self.app
         for _ in range(len(app.screen_stack)):

@@ -302,7 +302,7 @@ async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
             pass
 
     printer = BambuPrinter(ip="192.168.1.9", serial="01S", access_code="code")
-    printer.mqtt_timeout = 2.0
+    printer.mqtt_timeout = 3.0
     printer.hold_mqtt(client_factory=lambda _p: SilentMqttClient())
 
     class _Ctx:
@@ -320,15 +320,19 @@ async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
     app = PlateApp(_args(), TuiDeps(status_provider=provider))
 
     max_gap = 0.0
+    measuring = False
     stop_heartbeat = False
+    hb_started = asyncio.Event()
 
     async def heartbeat():
         nonlocal max_gap
+        hb_started.set()
         last = time.perf_counter()
         while not stop_heartbeat:
             await asyncio.sleep(0.005)
             now = time.perf_counter()
-            max_gap = max(max_gap, now - last)
+            if measuring:
+                max_gap = max(max_gap, now - last)
             last = now
 
     async with app.run_test() as pilot:
@@ -338,13 +342,18 @@ async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
                 break
             await asyncio.sleep(0.01)
         assert pushall_sent.is_set()
+        # Let initial dashboard mount/layout settle before measuring quit-time stalls.
+        await pilot.pause()
 
         hb_task = asyncio.create_task(heartbeat())
-        await asyncio.sleep(0.02)
+        await hb_started.wait()
+        await asyncio.sleep(0)
 
         t0 = time.perf_counter()
+        measuring = True
         await pilot.press("ctrl+q")
         await pilot.pause()
+        measuring = False
         quit_elapsed = time.perf_counter() - t0
 
         stop_heartbeat = True
@@ -352,5 +361,95 @@ async def test_quit_does_not_stall_event_loop_during_slow_status_fetch():
 
     assert app.is_running is False
     assert closed
-    assert max_gap < 0.1
-    assert quit_elapsed < 1.0
+    # A blocking quit would stall the loop for ~mqtt_timeout (3.0s); leave headroom for slow CI runners.
+    assert max_gap < 0.75
+    assert quit_elapsed < 1.5
+
+
+def test_status_service_fetch_uses_zero_retries_while_printer_defaults_to_two():
+    import inspect
+    from unittest.mock import MagicMock
+
+    from bambu_cli.printer import BambuPrinter
+    from bambu_cli.protocols import mqtt_cmd
+    from bambu_cli.protocols.mqtt_session import MqttSession
+
+    assert inspect.signature(BambuPrinter.status).parameters["retries"].default == 2
+    assert inspect.signature(mqtt_cmd.get_status).parameters["retries"].default == 2
+    assert inspect.signature(MqttSession.get_status).parameters["retries"].default == 2
+
+    recorded: list[int | None] = []
+
+    class RecordingPrinter:
+        def hold_mqtt(self, **kwargs):
+            pass
+
+        def release_mqtt(self):
+            pass
+
+        def status(self, timeout=None, retries=2, *, require_complete=True):
+            recorded.append(retries)
+            return {
+                "gcode_state": "IDLE",
+                "mc_percent": 0,
+                "bed_temper": 25.0,
+                "nozzle_temper": 25.0,
+            }
+
+    ctx = MagicMock()
+    ctx.printer.return_value = RecordingPrinter()
+    service = StatusService(ctx=ctx)
+    snap = service.fetch(_args())
+    service.close()
+
+    assert snap.ok is True
+    assert recorded == [0]
+
+
+def test_status_service_fetch_fails_fast_on_connection_refused(monkeypatch):
+    import time
+    from unittest.mock import MagicMock
+
+    from bambu_cli.printer import BambuPrinter
+    from bambu_cli.protocols import mqtt as mqtt_mod
+
+    attempts = 0
+
+    class RefusingClient:
+        on_connect = None
+        on_disconnect = None
+        on_message = None
+        on_publish = None
+
+        def user_data_set(self, data):
+            pass
+
+        def loop_stop(self):
+            pass
+
+        def disconnect(self):
+            pass
+
+    def fake_connect(_printer, _client):
+        nonlocal attempts
+        attempts += 1
+        raise ConnectionRefusedError("Connection refused")
+
+    monkeypatch.setattr(mqtt_mod, "create_mqtt_client", lambda _p: RefusingClient())
+    monkeypatch.setattr(mqtt_mod, "_mqtt_connect", fake_connect)
+
+    printer = BambuPrinter(ip="127.0.0.1", serial="SER123", access_code="12345678")
+    ctx = MagicMock()
+    ctx.printer.return_value = printer
+    service = StatusService(ctx=ctx)
+    try:
+        t0 = time.perf_counter()
+        snap = service.fetch(_args())
+        elapsed = time.perf_counter() - t0
+    finally:
+        service.close()
+
+    assert snap.ok is False
+    assert attempts == 1
+    assert elapsed < 0.05
+

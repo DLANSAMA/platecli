@@ -366,17 +366,22 @@ def test_interactive_zeroconf_missing_refuse_manual():
             assert cm.value.exit_code == 1
 
 
-def test_interactive_manual_setup_missing_ip_or_serial():
+def test_interactive_manual_setup_missing_ip_or_serial(tmp_path):
+    cfg = tmp_path / "config.json"
     args = Namespace(json=False)
-    with patch.dict("sys.modules", {"zeroconf": None}):
-        # Choice 'y', but empty IP
-        with patch("bambu_cli.setup_cmd.wizard._prompt_text", side_effect=["y", ""]):
+    with (
+        patch.dict("sys.modules", {"zeroconf": None}),
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+    ):
+        # Choice 'y', then 3 empty IP attempts -> aborts
+        with patch("bambu_cli.setup_cmd.wizard._prompt_text", side_effect=["y", "", "", ""]):
             with pytest.raises(BambuError) as cm:
                 wizard_mod._cmd_setup_interactive(args)
             assert cm.value.exit_code == 1
 
-        # Choice 'y', IP given, but empty serial
-        with patch("bambu_cli.setup_cmd.wizard._prompt_text", side_effect=["y", "192.168.1.50", ""]):
+        # Choice 'y', valid IP given, then 3 empty serial attempts -> aborts
+        with patch("bambu_cli.setup_cmd.wizard._prompt_text", side_effect=["y", "192.168.1.50", "", "", ""]):
             with pytest.raises(BambuError) as cm:
                 wizard_mod._cmd_setup_interactive(args)
             assert cm.value.exit_code == 1
