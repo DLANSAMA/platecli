@@ -499,7 +499,7 @@ async def test_s_key_opens_settings_from_the_prepare_screen(tmp_path):
         await _settle(pilot)
         prepare = app.screen
         prepare.query_one("#material-set").focus()
-        await pilot.press("ctrl+s")
+        await pilot.press("ctrl+t")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 
@@ -737,7 +737,7 @@ async def test_s_key_cannot_bypass_the_pre_sliced_settings_gate(tmp_path):
 
         # The KEY path (focus off the source box, as a keyboard user would be).
         prepare.query_one("#material-set").focus()
-        await pilot.press("ctrl+s")
+        await pilot.press("ctrl+t")
         await _settle(pilot)
 
         assert isinstance(app.screen, PrepareScreen), "the s key bypassed the pre-sliced gate"
@@ -764,7 +764,7 @@ async def test_settings_lock_reason_is_clear_once_a_sliced_result_exists(tmp_pat
         await _prepare_with(pilot, app, prepare, stl)
         assert prepare.settings_lock_reason() is None
         prepare.query_one("#material-set").focus()
-        await pilot.press("ctrl+s")
+        await pilot.press("ctrl+t")
         await _settle(pilot)
         assert isinstance(app.screen, SettingsScreen)
 

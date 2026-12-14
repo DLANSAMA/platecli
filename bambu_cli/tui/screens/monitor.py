@@ -33,6 +33,7 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Footer, Static
 
+from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY, QUIT_KEY, REFRESH_KEY
 from bambu_cli.tui.services import (
     HEATERS,
     MonitorWatchState,
@@ -52,10 +53,10 @@ class MonitorScreen(Screen):
     """Follows a running print until FINISH/FAILED/STOP/IDLE."""
 
     BINDINGS = [
-        ("ctrl+r", "refresh", "Refresh"),
-        ("escape", "detach", "Back (keeps printing)"),
-        ("f1", "app.help", "Help"),
-        Binding("ctrl+q", "app.quit", "Quit", priority=True),
+        (REFRESH_KEY, "refresh", "Refresh"),
+        (BACK_KEY, "detach", "Back (keeps printing)"),
+        (HELP_KEY, "app.help", "Help"),
+        Binding(QUIT_KEY, "app.quit", "Quit", priority=True),
     ]
 
     def __init__(
