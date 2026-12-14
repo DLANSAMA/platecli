@@ -43,6 +43,7 @@ def cmd_light(args, ctx=None):
             failed_step="mqtt",
             extra={"action": action, "changed": False},
             command="light",
+            logged=True,
         )
     logger.info(f"💡 Light turned {action}")
     if bool(_namespace_get(args, "json", False)):
@@ -85,6 +86,7 @@ def cmd_pause(args, ctx=None):
             failed_step="mqtt",
             extra={"paused": False},
             command="pause",
+            logged=True,
         )
     logger.info("⏸️  Print paused")
     if bool(_namespace_get(args, "json", False)):
@@ -127,6 +129,7 @@ def cmd_resume(args, ctx=None):
             failed_step="mqtt",
             extra={"resumed": False},
             command="resume",
+            logged=True,
         )
     logger.info("▶️  Print resumed")
     if bool(_namespace_get(args, "json", False)):
@@ -169,6 +172,7 @@ def cmd_stop(args, ctx=None):
             failed_step="mqtt",
             extra={"stopped": False},
             command="stop",
+            logged=True,
         )
     logger.info("⏹️  Print stopped")
     if bool(_namespace_get(args, "json", False)):
