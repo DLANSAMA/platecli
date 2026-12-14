@@ -545,3 +545,37 @@ class TestPrintStructuredErrors(unittest.TestCase):
         self.assertEqual(payload["print_error"]["printer_error_code"], 83935248)
         self.assertEqual(payload["print_error"]["printer_error_code_hex"], "0x0500C010")
 
+
+def test_cmd_print_ams_mapping_labels_and_indexes_produce_identical_payload():
+    import json
+
+    from bambu_cli.cliparse import build_parser
+    from bambu_cli.commands.print_cmd import cmd_print
+    from bambu_cli.job.payload import generate_print_payload
+
+    for mapping_arg in ("A1,B2", "0,5"):
+        sent = []
+
+        class _FakePrinter:
+            def print_url(self, basename, model=None):
+                return f"file:///sdcard/model/{basename}"
+
+        args = build_parser().parse_args(
+            ["print", "model.3mf", "--use-ams", "--ams-mapping", mapping_arg, "--confirm"]
+        )
+        ctx = MagicMock(printer=lambda: _FakePrinter())
+        ctx.settings.printer_model = "P1S"
+        with (
+            patch("bambu_cli.commands.print_cmd.generate_print_payload", generate_print_payload),
+            patch(
+                "bambu_cli.protocols.mqtt.execute_print_command",
+                side_effect=lambda _printer, payload, _basename, **_kw: sent.append(json.loads(payload)),
+            ),
+        ):
+            cmd_print(args, ctx=ctx)
+
+        assert len(sent) == 1
+        assert sent[0]["print"]["use_ams"] is True
+        assert sent[0]["print"]["ams_mapping"] == [0, 5]
+
+

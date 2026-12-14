@@ -18,6 +18,9 @@ Headless Textual pilot tests that verify:
   contrast, >= 3.0:1 unfocused-to-focused compositor contrast, and >= 4.5:1
   border-title and option text contrast across empty/populated and
   valid/invalid states in both themes.
+- ``OrientScreen`` ``#orient-view`` provides a non-color focus indicator
+  (``round`` -> ``double`` border and ``border_subtitle`` cue) with at least
+  3.0:1 non-text contrast and 4.5:1 title/subtitle text contrast in both themes.
 - All ``PrepareScreen`` toggle controls (``#feed-set``, ``#material-set``,
   ``#quality-set``, and ``#supports-check``) meet WCAG 2.2 SC 1.4.11 non-text
   contrast for both inner glyphs (>= 4.5:1) and outer pill boundaries (>= 4.5:1
@@ -28,12 +31,13 @@ from __future__ import annotations
 
 import argparse
 import time
+from pathlib import Path
 
 import pytest
 
 pytest.importorskip("textual")
 
-from textual.widgets import Checkbox, Input, OptionList, RadioButton, RadioSet, Select, Static  # noqa: E402
+from textual.widgets import Button, Checkbox, Input, OptionList, RadioButton, RadioSet, Select, Static  # noqa: E402
 from textual.widgets._footer import FooterKey  # noqa: E402
 from textual.widgets._select import SelectCurrent  # noqa: E402
 
@@ -41,16 +45,19 @@ from bambu_cli import context as _context  # noqa: E402
 from bambu_cli.interactive.core import AmsTrayOption, SliceOverrides  # noqa: E402
 from bambu_cli.tui.app import PlateApp  # noqa: E402
 from bambu_cli.tui.deps import TuiDeps  # noqa: E402
+from bambu_cli.tui.screens.orient import OrientScreen  # noqa: E402
 from bambu_cli.tui.screens.prepare import PrepareScreen  # noqa: E402
 from bambu_cli.tui.screens.settings import SettingsScreen  # noqa: E402
 from bambu_cli.tui.services import StateBadge, StatusSnapshot  # noqa: E402
 from bambu_cli.tui.theme import THEMES  # noqa: E402
+from bambu_cli.tui.widgets.model_view import InteractiveModelView  # noqa: E402
 from bambu_cli.tui.widgets.temps import TempCard  # noqa: E402
 from bambu_cli.tui.widgets.topbar import TONES, TopBar  # noqa: E402
 
 _WCAG_AA_MIN_RATIO = 4.5
 _WCAG_NON_TEXT_MIN_RATIO = 3.0
 _TOGGLE_FOCUSED_OUTER_MIN_RATIO = 4.0
+_CUBE_STL = Path(__file__).parent / "fixtures" / "cube.stl"
 _THEME_NAMES = tuple(theme.name for theme in THEMES)
 
 
@@ -368,6 +375,85 @@ async def test_settings_override_list_focus_meets_wcag_contrast(theme_name: str)
 
             app.pop_screen()
             await pilot.pause()
+
+
+@pytest.mark.parametrize("theme_name", _THEME_NAMES)
+async def test_orient_view_focus_indicator_meets_wcag_contrast(theme_name: str) -> None:
+    deps = TuiDeps(status_provider=_IdleStatus())
+    args = argparse.Namespace(cmd="tui", sim=False, json=False, verbose=False)
+    app = PlateApp(args, deps)
+    app.theme = theme_name
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause()
+        app.push_screen(OrientScreen(deps, str(_CUBE_STL)))
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        view = app.screen.query_one("#orient-view", InteractiveModelView)
+        next_face = app.screen.query_one("#orient-next-face", Button)
+
+        # Unfocused state: round border, no focus subtitle.
+        next_face.focus()
+        await pilot.pause()
+        assert not view.has_focus
+        assert view.styles.border_top[0] == "round"
+        assert view.border_subtitle == ""
+        unfocused_border = view.styles.border_top[1]
+        unfocused_cells = view.cell_size()
+
+        # Focused state: double border, subtitle cue, unchanged cell_size.
+        view.focus()
+        await pilot.pause()
+        assert view.has_focus
+        assert view.styles.border_top[0] == "double"
+        assert view.border_subtitle == "▸ Pose keys active"
+        assert view.cell_size() == unfocused_cells
+
+        focused_border = view.styles.border_top[1]
+        bg = app.screen.styles.background
+
+        # Non-text contrast (>= 3.0:1): border state change, focused border vs bg, and pill vs bg.
+        border_shift_ratio = _contrast_ratio(unfocused_border.rgb, focused_border.rgb)
+        assert border_shift_ratio >= _WCAG_NON_TEXT_MIN_RATIO, (
+            f"#orient-view unfocused->focused border in {theme_name!r} failed WCAG 1.4.11: "
+            f"{unfocused_border.hex} vs {focused_border.hex} = {border_shift_ratio:.2f}:1"
+        )
+
+        border_bg_ratio = _contrast_ratio(focused_border.rgb, bg.rgb)
+        assert border_bg_ratio >= _WCAG_NON_TEXT_MIN_RATIO, (
+            f"#orient-view:focus border on background in {theme_name!r} failed WCAG 1.4.11: "
+            f"{focused_border.hex} on {bg.hex} = {border_bg_ratio:.2f}:1"
+        )
+
+        title_fg = view.styles.border_title_color
+        title_bg = view.styles.border_title_background
+        assert title_fg is not None and title_bg is not None
+        title_pill_ratio = _contrast_ratio(title_bg.rgb, bg.rgb)
+        assert title_pill_ratio >= _WCAG_NON_TEXT_MIN_RATIO, (
+            f"#orient-view:focus title pill on background in {theme_name!r} failed WCAG 1.4.11: "
+            f"{title_bg.hex} on {bg.hex} = {title_pill_ratio:.2f}:1"
+        )
+        title_text_ratio = _contrast_ratio(title_fg.rgb, title_bg.rgb)
+        assert title_text_ratio >= _WCAG_AA_MIN_RATIO, (
+            f"#orient-view:focus title text in {theme_name!r} failed WCAG AA: "
+            f"{title_fg.hex} on {title_bg.hex} = {title_text_ratio:.2f}:1"
+        )
+
+        subtitle_fg = view.styles.border_subtitle_color
+        subtitle_bg = view.styles.border_subtitle_background
+        assert subtitle_fg is not None and subtitle_bg is not None
+        subtitle_pill_ratio = _contrast_ratio(subtitle_bg.rgb, bg.rgb)
+        assert subtitle_pill_ratio >= _WCAG_NON_TEXT_MIN_RATIO, (
+            f"#orient-view:focus subtitle pill on background in {theme_name!r} failed WCAG 1.4.11: "
+            f"{subtitle_bg.hex} on {bg.hex} = {subtitle_pill_ratio:.2f}:1"
+        )
+        subtitle_text_ratio = _contrast_ratio(subtitle_fg.rgb, subtitle_bg.rgb)
+        assert subtitle_text_ratio >= _WCAG_AA_MIN_RATIO, (
+            f"#orient-view:focus subtitle text in {theme_name!r} failed WCAG AA: "
+            f"{subtitle_fg.hex} on {subtitle_bg.hex} = {subtitle_text_ratio:.2f}:1"
+        )
+
+        await app.workers.wait_for_complete()
 
 
 def _sample_ams_trays() -> list[AmsTrayOption]:
