@@ -17,12 +17,19 @@ from bambu_cli.errors import FileError
 
 Vec3 = tuple[float, float, float]
 Matrix = tuple[Vec3, Vec3, Vec3]
+_CellAABB = tuple[float, float, float, float, float, float]
+_SpatialCell = tuple[_CellAABB, list[Vec3]]
 
 IDENTITY: Matrix = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 # A mesh bigger than this is refused rather than slowly eating the machine's
 # memory in pure Python (about 60 bytes per triangle once loaded).
 MAX_TRIANGLES = 2_000_000
+
+# Spatial AABB-cell pruning threshold and uniform 3D grid resolution for
+# exact extent projection queries on dense meshes.
+_SPATIAL_MIN_VERTICES = 512
+_SPATIAL_GRID_DIVS = 8
 
 
 class MeshError(FileError):
@@ -173,6 +180,8 @@ class Mesh:
     _bounds_len: int = field(default=-1, repr=False, compare=False)
     _vertices: list[Vec3] | None = field(default=None, repr=False, compare=False)
     _vertices_len: tuple[int, int, int] = field(default=(-1, -1, -1), repr=False, compare=False)
+    _spatial_cells: tuple[_SpatialCell, ...] | None = field(default=None, repr=False, compare=False)
+    _spatial_cells_len: tuple[int, int, int] = field(default=(-1, -1, -1), repr=False, compare=False)
     _render_xyz: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...]] | None = field(
         default=None, repr=False, compare=False
     )
@@ -230,8 +239,147 @@ class Mesh:
             self._vertices_len = key
         return self._vertices
 
+    def _get_spatial_cells(self) -> tuple[_SpatialCell, ...] | None:
+        """Lazy 3D grid of tight AABB cells for exact extent pruning on dense meshes."""
+        key = (len(self.xs), len(self.ys), len(self.zs))
+        if self._spatial_cells is not None and self._spatial_cells_len == key:
+            return self._spatial_cells
+        if min(key) < _SPATIAL_MIN_VERTICES:
+            if self._spatial_cells is not None:
+                self._spatial_cells = None
+                self._spatial_cells_len = (-1, -1, -1)
+            return None
+        verts = self._vertex_tuples()
+        (bmin_x, bmin_y, bmin_z), (bmax_x, bmax_y, bmax_z) = self.bounds()
+        divs = _SPATIAL_GRID_DIVS
+        dx = bmax_x - bmin_x
+        dy = bmax_y - bmin_y
+        dz = bmax_z - bmin_z
+        scale_max = divs - 1e-9
+        sx = scale_max / dx if dx > 0.0 and math.isfinite(dx) else 0.0
+        sy = scale_max / dy if dy > 0.0 and math.isfinite(dy) else 0.0
+        sz = scale_max / dz if dz > 0.0 and math.isfinite(dz) else 0.0
+        if not math.isfinite(sx):
+            sx = 0.0
+        if not math.isfinite(sy):
+            sy = 0.0
+        if not math.isfinite(sz):
+            sz = 0.0
+
+        buckets: list[list[Vec3]] = [[] for _ in range(divs * divs * divs)]
+        appends = [bucket.append for bucket in buckets]
+        d2 = divs * divs
+        to_int = int
+        for v in verts:
+            x, y, z = v
+            appends[to_int((x - bmin_x) * sx) * d2 + to_int((y - bmin_y) * sy) * divs + to_int((z - bmin_z) * sz)](v)
+
+        cells: list[_SpatialCell] = []
+        for bucket in buckets:
+            if not bucket:
+                continue
+            x0, y0, z0 = bucket[0]
+            xmin = xmax = x0
+            ymin = ymax = y0
+            zmin = zmax = z0
+            for x, y, z in bucket:
+                if x < xmin:
+                    xmin = x
+                elif x > xmax:
+                    xmax = x
+                if y < ymin:
+                    ymin = y
+                elif y > ymax:
+                    ymax = y
+                if z < zmin:
+                    zmin = z
+                elif z > zmax:
+                    zmax = z
+            cells.append(((xmin, xmax, ymin, ymax, zmin, zmax), bucket))
+
+        result = tuple(cells)
+        self._spatial_cells = result
+        self._spatial_cells_len = key
+        return result
+
+    @staticmethod
+    def _project_extents_cells(cells: tuple[_SpatialCell, ...], d: Vec3) -> tuple[float, float]:
+        """Exact ``(min, max)`` of ``v . d`` using AABB-cell support pruning."""
+        a, b, c = d
+        ix_lo = 0 if a >= 0.0 else 1
+        ix_hi = 1 - ix_lo
+        iy_lo = 2 if b >= 0.0 else 3
+        iy_hi = 5 - iy_lo
+        iz_lo = 4 if c >= 0.0 else 5
+        iz_hi = 9 - iz_lo
+
+        # Evaluate each occupied cell's exact left-to-right IEEE-754 support bounds.
+        aabb0, verts0 = cells[0]
+        best_min = a * aabb0[ix_lo] + b * aabb0[iy_lo] + c * aabb0[iz_lo]
+        best_max = a * aabb0[ix_hi] + b * aabb0[iy_hi] + c * aabb0[iz_hi]
+        min_idx = 0
+        max_idx = 0
+        bounds: list[tuple[float, float, list[Vec3]]] = [(best_min, best_max, verts0)]
+        append_bound = bounds.append
+        for idx in range(1, len(cells)):
+            aabb, cell_verts = cells[idx]
+            cmin = a * aabb[ix_lo] + b * aabb[iy_lo] + c * aabb[iz_lo]
+            cmax = a * aabb[ix_hi] + b * aabb[iy_hi] + c * aabb[iz_hi]
+            append_bound((cmin, cmax, cell_verts))
+            if cmin < best_min:
+                best_min = cmin
+                min_idx = idx
+            if cmax > best_max:
+                best_max = cmax
+                max_idx = idx
+
+        # Seed lo and hi from the best-bound cell(s).
+        min_verts = bounds[min_idx][2]
+        x0, y0, z0 = min_verts[0]
+        lo = hi = a * x0 + b * y0 + c * z0
+        for x, y, z in min_verts:
+            v = a * x + b * y + c * z
+            if v < lo:
+                lo = v
+            elif v > hi:
+                hi = v
+        if max_idx != min_idx:
+            for x, y, z in bounds[max_idx][2]:
+                v = a * x + b * y + c * z
+                if v < lo:
+                    lo = v
+                elif v > hi:
+                    hi = v
+
+        # Scan only cells whose exact support interval can strictly improve lo or hi.
+        for idx, (cmin, cmax, cell_verts) in enumerate(bounds):
+            if idx in (min_idx, max_idx):
+                continue
+            if cmin < lo:
+                if cmax > hi:
+                    for x, y, z in cell_verts:
+                        v = a * x + b * y + c * z
+                        if v < lo:
+                            lo = v
+                        elif v > hi:
+                            hi = v
+                else:
+                    for x, y, z in cell_verts:
+                        v = a * x + b * y + c * z
+                        if v < lo:
+                            lo = v
+            elif cmax > hi:
+                for x, y, z in cell_verts:
+                    v = a * x + b * y + c * z
+                    if v > hi:
+                        hi = v
+        return lo, hi
+
     def _project_extents(self, d: Vec3) -> tuple[float, float]:
-        """Return ``(min, max)`` of ``v . d`` in one streaming pass without a list allocation."""
+        """Return ``(min, max)`` of ``v . d`` without allocating a projection list."""
+        cells = self._get_spatial_cells()
+        if cells is not None:
+            return self._project_extents_cells(cells, d)
         verts = self._vertex_tuples()
         if not verts:
             raise MeshError("The model has no vertices.")
@@ -247,7 +395,12 @@ class Mesh:
         return lo, hi
 
     def _project_extents_pair(self, d0: Vec3, d1: Vec3) -> tuple[float, float, float, float]:
-        """Return ``(min0, max0, min1, max1)`` along ``d0`` and ``d1`` in one streaming pass."""
+        """Return ``(min0, max0, min1, max1)`` along ``d0`` and ``d1`` without list allocations."""
+        cells = self._get_spatial_cells()
+        if cells is not None:
+            lo0, hi0 = self._project_extents_cells(cells, d0)
+            lo1, hi1 = self._project_extents_cells(cells, d1)
+            return lo0, hi0, lo1, hi1
         verts = self._vertex_tuples()
         if not verts:
             raise MeshError("The model has no vertices.")

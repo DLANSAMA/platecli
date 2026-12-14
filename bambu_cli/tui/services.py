@@ -10,6 +10,7 @@ unit-tested without a Textual pilot. The screens call these from thread workers
 from __future__ import annotations
 
 import argparse
+import inspect
 import math
 import re
 import threading
@@ -40,6 +41,19 @@ class StatusSnapshot:
     @property
     def gcode_state(self) -> str:
         return str(self.raw.get("gcode_state", "UNKNOWN"))
+
+
+def _call_printer_status(printer: Any, *, retries: int) -> Any:
+    """Invoke ``printer.status(retries=retries)`` when accepted, else ``printer.status()``."""
+    status_fn = printer.status
+    try:
+        sig = inspect.signature(status_fn)
+    except (TypeError, ValueError):
+        return status_fn()
+    params = sig.parameters
+    if "retries" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return status_fn(retries=retries)
+    return status_fn()
 
 
 class StatusService:
@@ -74,7 +88,7 @@ class StatusService:
                     self._printer = self._ctx.printer()
                     self._printer.hold_mqtt()
                 printer = self._printer
-            data = printer.status()
+            data = _call_printer_status(printer, retries=0)
             if not isinstance(data, dict) or not data:
                 return StatusSnapshot(ok=False, error="Printer returned no status.")
             ams = parse_ams(data)
@@ -85,10 +99,12 @@ class StatusService:
     def switch_profile(self, printer_name: str) -> None:
         """Switch the active printer profile and drop the held MQTT session.
 
-        Acquires ``self._lock``, releases any held MQTT client via
-        ``release_mqtt()``, applies ``printer_name`` against the raw config,
-        and clears ``_ctx`` / ``_printer`` so the next ``fetch()`` lazily
-        connects to the new printer.
+        Acquires ``self._lock``, applies ``printer_name`` against the raw
+        config, detaches ``_ctx`` / ``_printer`` so the next ``fetch()``
+        lazily connects to the new printer, and releases ``self._lock`` before
+        tearing down the old MQTT client via ``release_mqtt()``. Teardown
+        errors on the old printer are suppressed so they do not abort the
+        committed profile switch.
         """
         from bambu_cli.config import apply_config
         from bambu_cli.context import current_raw_config
@@ -96,12 +112,15 @@ class StatusService:
         with self._lock:
             if self._closed:
                 return
+            apply_config(current_raw_config(), printer_name=printer_name)
             printer = self._printer
             self._printer = None
             self._ctx = None
-            if printer is not None:
+        if printer is not None:
+            try:
                 printer.release_mqtt()
-            apply_config(current_raw_config(), printer_name=printer_name)
+            except Exception:  # noqa: BLE001 -- old-printer teardown must not abort the committed switch
+                pass
 
     def close(self) -> None:
         """Drop the held MQTT session. Safe to call twice or before any fetch."""

@@ -91,10 +91,10 @@ def _fmt(v: float) -> str:
 
 @dataclass
 class _Object:
-    xs: array = field(default_factory=lambda: array("d"))
-    ys: array = field(default_factory=lambda: array("d"))
-    zs: array = field(default_factory=lambda: array("d"))
-    tris: array = field(default_factory=lambda: array("l"))
+    xs: list[float] = field(default_factory=list)
+    ys: list[float] = field(default_factory=list)
+    zs: list[float] = field(default_factory=list)
+    tris: list[int] = field(default_factory=list)
     components: list[tuple[str, str, Affine]] = field(default_factory=list)
 
 
@@ -219,32 +219,91 @@ class _PartParser:
         self.unit = "millimeter"
         self._current: _Object | None = None
         self._in_build = False
+        self._parser: expat.XMLParserType | None = None
+        self._flush_triangles: Callable[[], None] | None = None
+
+    def _enter_vertices(self, parser: expat.XMLParserType, name: str, obj: _Object) -> None:
+        prefix, sep, _ = name.rpartition(":")
+        vertex_tag = f"{prefix}:vertex" if sep else "vertex"
+        xs_append = obj.xs.append
+        ys_append = obj.ys.append
+        zs_append = obj.zs.append
+        to_float = float
+        is_finite = math.isfinite
+        part = self.part
+        start_handler = self.start
+
+        def vertex_start(tag_name: str, attrs: dict[str, str]) -> None:
+            if tag_name == vertex_tag or _local(tag_name) == "vertex":
+                try:
+                    x = to_float(attrs["x"])
+                    y = to_float(attrs["y"])
+                    z = to_float(attrs["z"])
+                except (KeyError, ValueError) as exc:
+                    raise MeshError(f"Malformed vertex in {part}.") from exc
+                if not (is_finite(x) and is_finite(y) and is_finite(z)):
+                    raise MeshError(f"Non-finite vertex coordinate in {part}.")
+                xs_append(x)
+                ys_append(y)
+                zs_append(z)
+                return
+            parser.StartElementHandler = start_handler
+            start_handler(tag_name, attrs)
+
+        parser.StartElementHandler = vertex_start
+
+    def _enter_triangles(self, parser: expat.XMLParserType, name: str, obj: _Object) -> None:
+        prefix, sep, _ = name.rpartition(":")
+        tri_tag = f"{prefix}:triangle" if sep else "triangle"
+        tris_append = obj.tris.append
+        to_int = int
+        part = self.part
+        budget = self.budget
+        remaining = budget[0]
+        start_handler = self.start
+
+        def flush() -> None:
+            budget[0] = remaining
+
+        self._flush_triangles = flush
+
+        def triangle_start(tag_name: str, attrs: dict[str, str]) -> None:
+            nonlocal remaining
+            if tag_name == tri_tag or _local(tag_name) == "triangle":
+                try:
+                    v1 = to_int(attrs["v1"])
+                    v2 = to_int(attrs["v2"])
+                    v3 = to_int(attrs["v3"])
+                except (KeyError, ValueError) as exc:
+                    budget[0] = remaining
+                    self._flush_triangles = None
+                    raise MeshError(f"Malformed triangle in {part}.") from exc
+                remaining -= 1
+                if remaining < 0:
+                    budget[0] = remaining
+                    self._flush_triangles = None
+                    raise MeshError(
+                        f"The 3MF has more than {MAX_TRIANGLES:,} triangles; platecli will not orient a mesh that large."
+                    )
+                tris_append(v1)
+                tris_append(v2)
+                tris_append(v3)
+                return
+            budget[0] = remaining
+            self._flush_triangles = None
+            parser.StartElementHandler = start_handler
+            start_handler(tag_name, attrs)
+
+        parser.StartElementHandler = triangle_start
 
     def start(self, name: str, attrs: dict[str, str]) -> None:
         tag = _local(name)
         obj = self._current
-        if tag == "vertex" and obj is not None:
-            try:
-                x = float(attrs["x"])
-                y = float(attrs["y"])
-                z = float(attrs["z"])
-            except (KeyError, ValueError) as exc:
-                raise MeshError(f"Malformed vertex in {self.part}.") from exc
-            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
-                raise MeshError(f"Non-finite vertex coordinate in {self.part}.")
-            obj.xs.append(x)
-            obj.ys.append(y)
-            obj.zs.append(z)
-        elif tag == "triangle" and obj is not None:
-            try:
-                obj.tris.extend((int(attrs["v1"]), int(attrs["v2"]), int(attrs["v3"])))
-            except (KeyError, ValueError) as exc:
-                raise MeshError(f"Malformed triangle in {self.part}.") from exc
-            self.budget[0] -= 1
-            if self.budget[0] < 0:
-                raise MeshError(
-                    f"The 3MF has more than {MAX_TRIANGLES:,} triangles; platecli will not orient a mesh that large."
-                )
+        parser = self._parser
+        if tag == "vertices" and obj is not None and parser is not None:
+            self._enter_vertices(parser, name, obj)
+        elif tag == "triangles" and obj is not None and parser is not None:
+            self._enter_triangles(parser, name, obj)
         elif tag == "object":
             obj_id = _attr(attrs, "id")
             if obj_id is None:
@@ -259,7 +318,18 @@ class _PartParser:
             target = path.lstrip("/") if path else self.part
             obj.components.append((target, ref, parse_transform(_attr(attrs, "transform"))))
         elif tag == "build":
+            self._current = None
             self._in_build = True
+            if parser is not None:
+                prefix, sep, _ = name.rpartition(":")
+                build_tag = f"{prefix}:build" if sep else "build"
+
+                def end_build(tag_name: str) -> None:
+                    if tag_name == build_tag or _local(tag_name) == "build":
+                        self._in_build = False
+                        parser.EndElementHandler = None
+
+                parser.EndElementHandler = end_build
         elif tag == "item" and self._in_build:
             ref = _attr(attrs, "objectid")
             if ref is None:
@@ -269,17 +339,10 @@ class _PartParser:
         elif tag == "model":
             self.unit = attrs.get("unit", "millimeter")
 
-    def end(self, name: str) -> None:
-        tag = _local(name)
-        if tag == "object":
-            self._current = None
-        elif tag == "build":
-            self._in_build = False
-
     def parse(self, fh: IO[bytes] | BoundedZipStream) -> None:
         parser = _safe_parser()
+        self._parser = parser
         parser.StartElementHandler = self.start
-        parser.EndElementHandler = self.end
         try:
             while True:
                 chunk = fh.read(DEFAULT_CHUNK_BYTES)
@@ -295,6 +358,11 @@ class _PartParser:
             raise _size_limit_error(exc) from exc
         except ZIP_READ_ERRORS as exc:
             raise MeshError(f"Could not read {self.part} from the 3MF: {exc}") from exc
+        finally:
+            if self._flush_triangles is not None:
+                self._flush_triangles()
+                self._flush_triangles = None
+            self._parser = None
 
 
 _PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
@@ -388,10 +456,10 @@ def load_3mf(path: str) -> ThreeMF:
             visits=_MAX_COMPONENT_VISITS,
         )
         for item in root_part.items:
-            xs = array("d")
-            ys = array("d")
-            zs = array("d")
-            tris = array("l")
+            xs: list[float] = []
+            ys: list[float] = []
+            zs: list[float] = []
+            tris: list[int] = []
             _flatten(
                 part,
                 root,
@@ -406,10 +474,16 @@ def load_3mf(path: str) -> ThreeMF:
                 budget=flatten_budget,
             )
             if unit_mm != 1.0:
-                xs = array("d", [v * unit_mm for v in xs])
-                ys = array("d", [v * unit_mm for v in ys])
-                zs = array("d", [v * unit_mm for v in zs])
-            item_meshes.append(Mesh(xs, ys, zs, tris))
+                item_meshes.append(
+                    Mesh(
+                        array("d", [v * unit_mm for v in xs]),
+                        array("d", [v * unit_mm for v in ys]),
+                        array("d", [v * unit_mm for v in zs]),
+                        array("l", tris),
+                    )
+                )
+            else:
+                item_meshes.append(Mesh(array("d", xs), array("d", ys), array("d", zs), array("l", tris)))
 
     merged = _merge(item_meshes)
     if merged.triangle_count == 0:
@@ -422,10 +496,10 @@ def _flatten(
     part_name: str,
     obj_id: str,
     affine: Affine,
-    xs: array,
-    ys: array,
-    zs: array,
-    tris: array,
+    xs: list[float],
+    ys: list[float],
+    zs: list[float],
+    tris: list[int],
     *,
     depth: int,
     seen: tuple[tuple[str, str], ...],
@@ -449,22 +523,39 @@ def _flatten(
             raise MeshError(
                 f"The 3MF has more than {MAX_TRIANGLES:,} triangles; platecli will not orient a mesh that large."
             )
-        budget.vertices -= len(obj.xs)
+        count = len(obj.xs)
+        budget.vertices -= count
         if budget.vertices < 0:
             raise MeshError(
                 f"The 3MF has more than {MAX_TRIANGLES * 3:,} vertices; platecli will not orient a mesh that large."
             )
+        obj_tris = obj.tris
+        if min(obj_tris) < 0 or max(obj_tris) >= count:
+            raise MeshError(f"A triangle in object {obj_id} refers to a vertex that does not exist.")
         base = len(xs)
-        count = len(obj.xs)
-        (r0, r1, r2), (tx, ty, tz) = affine
-        for x, y, z in zip(obj.xs, obj.ys, obj.zs, strict=True):
-            xs.append(r0[0] * x + r0[1] * y + r0[2] * z + tx)
-            ys.append(r1[0] * x + r1[1] * y + r1[2] * z + ty)
-            zs.append(r2[0] * x + r2[1] * y + r2[2] * z + tz)
-        for idx in obj.tris:
-            if not 0 <= idx < count:
-                raise MeshError(f"A triangle in object {obj_id} refers to a vertex that does not exist.")
-            tris.append(base + idx)
+        if affine == IDENTITY_AFFINE:
+            xs.extend(obj.xs)
+            ys.extend(obj.ys)
+            zs.extend(obj.zs)
+        else:
+            rot, (tx, ty, tz) = affine
+            if rot == IDENTITY:
+                xs.extend([x + tx for x in obj.xs] if tx else obj.xs)
+                ys.extend([y + ty for y in obj.ys] if ty else obj.ys)
+                zs.extend([z + tz for z in obj.zs] if tz else obj.zs)
+            else:
+                (r00, r01, r02), (r10, r11, r12), (r20, r21, r22) = rot
+                xs_append = xs.append
+                ys_append = ys.append
+                zs_append = zs.append
+                for x, y, z in zip(obj.xs, obj.ys, obj.zs, strict=True):
+                    xs_append(r00 * x + r01 * y + r02 * z + tx)
+                    ys_append(r10 * x + r11 * y + r12 * z + ty)
+                    zs_append(r20 * x + r21 * y + r22 * z + tz)
+        if base == 0:
+            tris.extend(obj_tris)
+        else:
+            tris.extend([idx + base for idx in obj_tris])
     for comp_part, comp_id, comp_affine in obj.components:
         _flatten(
             part_of,

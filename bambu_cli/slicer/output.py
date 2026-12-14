@@ -14,7 +14,6 @@ from bambu_cli.fsutil import _remove_partial_file
 from bambu_cli.jsonio import redact_url_credentials
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.paths import exception_for_message as _exception_for_message
-from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json
@@ -297,7 +296,7 @@ def _finalize_slice(
                 Slice(
                     status="sliced",
                     command="slice",
-                    file=_expand_path(args.file),
+                    file=filepath,
                     path=outpath,
                     filename=os.path.basename(outpath),
                     bytes=file_size,
