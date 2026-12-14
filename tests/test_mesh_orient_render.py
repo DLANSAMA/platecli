@@ -15,7 +15,7 @@ from bambu_cli.mesh import (
     write_oriented,
 )
 from bambu_cli.mesh.formats import load_stl, write_stl
-from bambu_cli.mesh.geometry import IDENTITY, Mesh, rotation_about
+from bambu_cli.mesh.geometry import IDENTITY, Mesh, matmul, rotation_about
 from bambu_cli.mesh.orient import MAX_ROTATION_DEGREES, Analyzer, face_number_for, parse_rotation, placement
 from bambu_cli.mesh.render import (
     BACKGROUND,
@@ -804,18 +804,40 @@ def test_render_and_ansi_equivalence_across_mesh_types():
         open_mesh.zs.append(p[2])
     open_mesh.tris.extend((0, 1, 2, 1, 3, 2))
 
+    tilted = matmul(rotation_about("z", 23), rotation_about("x", 37))
+    rot_x90 = rotation_about("x", 90)
+    rot_y_neg90 = rotation_about("y", -90)
+    rot_z90 = rotation_about("z", 90)
+    rot_y40 = rotation_about("y", 40)
+    rot_z30 = rotation_about("z", 30)
+
     cases = [
         # closed meshes
         (box(), IDENTITY, 120, 90, "iso", True),
         (box(), IDENTITY, 120, 90, "front", False),
         (box(20, 30, 15, origin=(100, -50, 7)), rotation_about("x", 35), 100, 75, "iso", True),
         (thin_plate(), IDENTITY, 80, 60, "side", True),
-        # open mesh (both front and back faces via two-sided shading)
+        # tilted poses and 90-degree rotations across all four views
+        (box(20, 30, 15, origin=(10, -5, 3)), tilted, 80, 60, "iso", True),
+        (box(20, 30, 15, origin=(10, -5, 3)), tilted, 80, 60, "front", True),
+        (box(20, 30, 15, origin=(10, -5, 3)), tilted, 80, 60, "side", False),
+        (box(20, 30, 15, origin=(10, -5, 3)), tilted, 80, 60, "top", True),
+        (box(20, 30, 15), rot_x90, 80, 60, "front", True),
+        (box(20, 30, 15), rot_y_neg90, 80, 60, "side", True),
+        (box(20, 30, 15), rot_z90, 80, 60, "top", True),
+        (box(20, 30, 15), rot_y40, 80, 60, "iso", False),
+        (box(20, 30, 15), rot_z30, 80, 60, "front", False),
+        # open mesh (both front and back faces via two-sided shading) across views
         (open_mesh, IDENTITY, 60, 45, "top", True),
         (open_mesh, rotation_about("x", 180), 60, 45, "iso", True),
-        # overhang meshes
+        (open_mesh, tilted, 60, 45, "front", True),
+        (open_mesh, rot_x90, 61, 46, "side", False),
+        # overhang meshes across views and poses
         (pyramid_down(40, 10), IDENTITY, 120, 90, "front", True),
+        (pyramid_down(40, 10), tilted, 80, 60, "iso", True),
+        (pyramid_down(40, 10), rot_x90, 80, 60, "side", True),
         (flared_on_stem(), IDENTITY, 120, 90, "front", True),
+        (flared_on_stem(), tilted, 80, 60, "top", True),
         # sub-pixel meshes (horizontal line, vertical line, and dot fallbacks)
         (box(60, 40, 3), IDENTITY, 29, 14, "front", False),
         (box(3, 40, 60), IDENTITY, 29, 14, "front", False),
@@ -868,10 +890,97 @@ def test_render_and_ansi_avoid_per_triangle_and_per_cell_call_amplification(monk
     assert big.triangle_count == 10 * small.triangle_count
     assert big_calls == small_calls
 
+    tilted = matmul(rotation_about("z", 23), rotation_about("x", 37))
+    small_tilted_calls = count_py_calls(lambda: render(small, tilted, 60, 40, grid=False))
+    big_tilted_calls = count_py_calls(lambda: render(big, tilted, 60, 40, grid=False))
+    assert big_tilted_calls == small_tilted_calls
+
     img = render(small, IDENTITY, 30, 19, grid=False)
     monkeypatch.setattr(Image, "get", lambda *_args, **_kwargs: pytest.fail("ansi_half_blocks must not call Image.get"))
     lines = ansi_half_blocks(img)
     assert len(lines) == 10
+
+
+def test_pose_bounds_cache_reuse_invalidation_and_eviction(monkeypatch):
+    from bambu_cli.mesh.geometry import _POSE_BOUNDS_CACHE_MAX
+
+    # 1. Empty mesh raises MeshError.
+    with pytest.raises(MeshError, match="no vertices"):
+        Mesh.empty()._pose_bounds(IDENTITY)
+
+    # 2. Cache reuse across iso and front views for the same pose.
+    m = box(20, 30, 15, origin=(5, -10, 2))
+    tilted = matmul(rotation_about("z", 23), rotation_about("x", 37))
+    assert len(m._pose_bounds_cache) == 0
+
+    img_iso = render(m, tilted, 60, 45, view="iso", grid=False)
+    assert tilted in m._pose_bounds_cache
+    cached_bounds = m._pose_bounds_cache[tilted]
+
+    # Fail if _pose_bounds tries to recompute via bounds() on the second view.
+    real_bounds = m.bounds
+    bounds_calls = 0
+
+    def counting_bounds():
+        nonlocal bounds_calls
+        bounds_calls += 1
+        return real_bounds()
+
+    monkeypatch.setattr(m, "bounds", counting_bounds)
+    # _pose_bounds hits cache; render() calls m.bounds() once for view-frame unit-axis checks.
+    img_front = render(m, tilted, 60, 45, view="front", grid=False)
+    assert bounds_calls == 1
+    assert m._pose_bounds(tilted) == cached_bounds
+    assert bounds_calls == 1
+    assert img_iso.pixels == _reference_render(m, tilted, 60, 45, view="iso", grid=False).pixels
+    assert img_front.pixels == _reference_render(m, tilted, 60, 45, view="front", grid=False).pixels
+    monkeypatch.setattr(m, "bounds", real_bounds)
+
+    # 3. Cache invalidation after mutating mesh.xs (and corresponding ys/zs).
+    m.xs.append(250.0)
+    m.ys.append(0.0)
+    m.zs.append(0.0)
+    updated_bounds = m._pose_bounds(tilted)
+    assert updated_bounds != cached_bounds
+    assert len(m._pose_bounds_cache) == 1
+
+    # 4. Bounded eviction after 32 poses (oldest entry evicted on 33rd pose).
+    m2 = box(10, 20, 30)
+    poses = [rotation_about("z", float(deg)) for deg in range(1, _POSE_BOUNDS_CACHE_MAX + 2)]
+    for pose in poses[:_POSE_BOUNDS_CACHE_MAX]:
+        m2._pose_bounds(pose)
+    assert len(m2._pose_bounds_cache) == _POSE_BOUNDS_CACHE_MAX
+    assert poses[0] in m2._pose_bounds_cache
+
+    m2._pose_bounds(poses[_POSE_BOUNDS_CACHE_MAX])
+    assert len(m2._pose_bounds_cache) == _POSE_BOUNDS_CACHE_MAX
+    assert poses[0] not in m2._pose_bounds_cache
+    assert poses[1] in m2._pose_bounds_cache
+    assert poses[_POSE_BOUNDS_CACHE_MAX] in m2._pose_bounds_cache
+
+    # 5. All unit-axis / non-axis branch combinations match direct dot-product bounds.
+    branch_poses = [
+        IDENTITY,
+        rotation_about("x", 90),
+        rotation_about("y", -90),
+        rotation_about("z", 180),
+        rotation_about("x", 35),
+        rotation_about("y", 40),
+        rotation_about("z", 25),
+        tilted,
+        # Synthetic single-non-axis-row matrices to cover the 3 single-row branches:
+        ((0.6, 0.8, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        ((1.0, 0.0, 0.0), (0.6, 0.8, 0.0), (0.0, 0.0, 1.0)),
+        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.6, 0.0, 0.8)),
+    ]
+    m3 = box(12, 23, 34, origin=(-7, 4, -2))
+    for pose in branch_poses:
+        got = m3._pose_bounds(pose)
+        px = m3.projection(pose[0])
+        py = m3.projection(pose[1])
+        pz = m3.projection(pose[2])
+        want = (min(px), max(px), min(py), max(py), min(pz))
+        assert got == pytest.approx(want, abs=1e-12)
 
 
 def _uv_sphere(stacks: int = 24, slices: int = 24, radius: float = 15.0) -> Mesh:
