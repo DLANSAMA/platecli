@@ -26,6 +26,46 @@
     },
     "mc_percent": {
       "type": "integer"
+    },
+    "alerts": {
+      "description": "Decoded active `print_error` and `hms` alerts; omitted when no alerts are active.",
+      "items": {
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "print_error",
+              "hms"
+            ],
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "string"
+          },
+          "known": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "source",
+          "severity",
+          "summary",
+          "hint",
+          "known"
+        ],
+        "type": "object",
+        "additionalProperties": true
+      },
+      "type": "array"
     }
   },
   "additionalProperties": true
