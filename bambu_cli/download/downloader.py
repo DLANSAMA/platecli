@@ -365,7 +365,12 @@ def _cmd_download(
         emit_file_catalog(args, "download", catalog)
         return None
 
-    outdir = _expand_path(args.output) if args.output else tempfile.gettempdir()
+    if args.output:
+        outdir = (
+            str(args.output) if _namespace_get(args, "_resolved_paths", False) is True else _expand_path(args.output)
+        )
+    else:
+        outdir = tempfile.gettempdir()
     if outdir.startswith("-"):
         message = f"Invalid output directory: {_path_for_message(outdir)}"
         emit_json_error(

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import os
+import re
 import shutil
 import tempfile
 import zipfile
@@ -33,12 +34,16 @@ from bambu_cli.constants import (
     SLICEABLE_EXTENSIONS,
 )
 from bambu_cli.errors import BambuError, abort
+from bambu_cli.gcode_limits import FileFingerprint, HeaterSummary, inspect_archive_heaters
 from bambu_cli.interactive.presets import parse_args_or_abort, preset_to_job_args
 from bambu_cli.operation import OperationCancelled, OperationControl, call_with_control
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.slicer.estimate import format_estimate, read_3mf_estimate
 from bambu_cli.textsafe import display_safe
+from bambu_cli.ziputil import ZIP_READ_ERRORS
+
+_PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
 
 MATERIAL_CHOICES = ["PLA", "PETG", "ABS", "TPU"]
 MATERIAL_GUIDANCE = {
@@ -182,6 +187,11 @@ class WizardState:
     orientation_summary: dict | None = None
     # File chosen from a multi-file Printables page or ZIP archive (None = default).
     selected_file: str | None = None
+    # Single-pass 3MF inspection captured from slicing (or preview_rows for a
+    # pre-sliced 3MF) and forwarded to cmd_job / cmd_upload via build_job_namespace.
+    plates: tuple[int, ...] | None = None
+    heater_summary: HeaterSummary | None = None
+    file_fingerprint: FileFingerprint | None = None
 
 
 def normalize_source_text(raw: str) -> str:
@@ -902,6 +912,9 @@ def slice_fetched_model(
     ext = _file_extension(model_path)
     preset_ns = preset_to_job_args(state.material, state.quality, state.supports, state.source)
     state.orientation_summary = None
+    state.plates = None
+    state.heater_summary = None
+    state.file_fingerprint = None
     orientation = state.orientation
 
     # An STL/STEP/OBJ, or a 3MF that holds a model but no sliced plate.
@@ -935,6 +948,9 @@ def slice_fetched_model(
         if isinstance(slice_result, SliceResult):
             state.printable_path = str(slice_result)
             state.orientation_summary = slice_result.orientation
+            state.plates = slice_result.plates
+            state.heater_summary = slice_result.heater_summary
+            state.file_fingerprint = slice_result.file_fingerprint
         else:
             state.printable_path = slice_result
         state.sliced = True
@@ -1036,12 +1052,15 @@ def preview_rows(state: WizardState, model_path: str) -> list[tuple[str, str]]:
     else:
         material_line = PRESLICED_MATERIAL_LINE
 
+    temp_path = state.printable_path or model_path
+    heater_summary = _resolve_preview_heater_summary(state, temp_path)
+
     rows = [
         ("Model", name),
         ("Printer", printer_line),
         ("Material", material_line),
         ("Feed", _feed_line(state)),
-        ("Temperatures", _temperatures_line(state.printable_path or model_path)),
+        ("Temperatures", _temperatures_line(temp_path, summary=heater_summary)),
         ("Estimate", estimate_line),
     ]
     orientation = orientation_line(state.orientation_summary) if state.sliced else None
@@ -1176,10 +1195,42 @@ def feed_line(state: WizardState) -> str:
 _feed_line = feed_line
 
 
-def _temperatures_line(path: str) -> str:
+def _resolve_preview_heater_summary(state: WizardState, path: str) -> HeaterSummary | None:
+    """Return a live-verified ``HeaterSummary`` for *path*, scanning a pre-sliced 3MF once."""
+    if state.heater_summary is not None and state.file_fingerprint is not None and state.file_fingerprint.matches(path):
+        return state.heater_summary
+    if not str(path).lower().endswith(".3mf"):
+        return None
+    fp_before = FileFingerprint.from_path(path)
+    try:
+        with zipfile.ZipFile(path) as zf:
+            plate_set: set[int] = set()
+            for name in zf.namelist():
+                match = _PLATE_GCODE_RE.match(name.replace("\\", "/"))
+                if match:
+                    plate_set.add(int(match.group(1)))
+            plates = tuple(sorted(plate_set))
+            summary = inspect_archive_heaters(zf)
+    except ZIP_READ_ERRORS:
+        state.plates = None
+        state.heater_summary = None
+        state.file_fingerprint = None
+        return HeaterSummary(problem=None, peaks_readable=False)
+    if plates and fp_before is not None and fp_before.matches(path):
+        state.plates = plates
+        state.heater_summary = summary
+        state.file_fingerprint = fp_before
+    else:
+        state.plates = None
+        state.heater_summary = None
+        state.file_fingerprint = None
+    return summary
+
+
+def _temperatures_line(path: str, *, summary: HeaterSummary | None = None) -> str:
     from bambu_cli.gcode_limits import peak_heater_targets
 
-    peaks = peak_heater_targets(path)
+    peaks = summary.peaks_dict() if summary is not None else peak_heater_targets(path)
     if peaks is None:
         return "could not read the G-code"
     parts = [f"{label} up to {peaks[label]:g} °C" for label in ("nozzle", "bed") if label in peaks]
@@ -1222,6 +1273,16 @@ def build_job_namespace(state: WizardState, args: argparse.Namespace, *, confirm
         job_ns.sim = True
     if bool(getattr(args, "verbose", False)):
         job_ns.verbose = True
+    if (
+        state.plates
+        and state.heater_summary is not None
+        and state.file_fingerprint is not None
+        and state.file_fingerprint.matches(state.printable_path)
+    ):
+        job_ns.heater_verified_path = state.printable_path
+        job_ns.heater_verified_fingerprint = state.file_fingerprint
+        job_ns.heater_verified_plates = state.plates
+        job_ns.heater_verified_summary = state.heater_summary
     return job_ns
 
 
