@@ -14,7 +14,7 @@ from typing import Any
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, OptionList, Static
 from textual.widgets.option_list import Option
@@ -22,6 +22,7 @@ from textual.widgets.option_list import Option
 from bambu_cli.config import is_multi_printer_config, resolve_printer_model
 from bambu_cli.context import current_printer_name, current_raw_config
 from bambu_cli.textsafe import display_safe
+from bambu_cli.tui.form_focus import FormScroll
 from bambu_cli.tui.keymap import BACK_KEY, HELP_ALT_KEY, HELP_KEY
 
 
@@ -113,7 +114,7 @@ class ProfileSwitchModal(ModalScreen[str | None]):
                     id="profile-switch-buttons",
                 ),
             ]
-        yield VerticalScroll(*body_children, id="profile-switch-body")
+        yield FormScroll(*body_children, id="profile-switch-body")
         yield Footer()
 
     def on_mount(self) -> None:
