@@ -912,4 +912,53 @@ async def test_confirm_modal_ams_mismatch_back_refreshes_prepare_and_allows_repr
     assert job.calls[0].ams_mapping == "0"
 
 
+async def test_dual_nozzle_confirm_modal_focuses_upload_and_disables_print(tmp_path):
+    from textual.widgets import Button, Static
+
+    from bambu_cli.errors import BambuError
+
+    _install_ready_settings(tmp_path, printer_model="H2D")
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    attempts = {"n": 0}
+    job = Recorder()
+
+    def flaky_job(ns):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise BambuError("FTPS timeout")
+        return job(ns)
+
+    steps = GoSteps(download=Recorder(), slice=Recorder(), job=flaky_job)
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, presliced)
+        modal = await _open_modal(pilot, screen)
+
+        print_btn = modal.query_one("#confirm-print", Button)
+        upload_btn = modal.query_one("#confirm-upload", Button)
+        notice = modal.query_one("#confirm-notice", Static)
+
+        assert print_btn.disabled is True
+        assert upload_btn.variant == "primary"
+        assert modal.focused is upload_btn
+        assert "H2D" in _text(notice)
+        assert "printer's screen" in _text(notice)
+
+        # Failed upload keeps #confirm-print disabled while re-enabling #confirm-upload.
+        await _press_button(pilot, modal, "#confirm-upload")
+        assert app.screen is modal
+        assert print_btn.disabled is True
+        assert upload_btn.disabled is False
+        assert "FTPS timeout" in _text(modal.query_one("#confirm-status", Static))
+
+        # Second attempt succeeds with confirm=False and upload-only message.
+        await _press_button(pilot, modal, "#confirm-upload")
+        assert app.screen is screen
+        assert len(job.calls) == 1
+        assert job.calls[0].confirm is False
+        status = _text(screen.query_one("#prepare-status", Static))
+        assert "printer's screen" in status
+        assert "plate print" not in status
+
 

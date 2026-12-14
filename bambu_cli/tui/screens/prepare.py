@@ -51,6 +51,7 @@ from bambu_cli.interactive.core import (
     AmsInventory,
     AmsTrayOption,
     SliceOverrides,
+    active_printer_capabilities,
     ams_feed_slot,
     detect_ams_inventory,
     feed_line,
@@ -59,6 +60,7 @@ from bambu_cli.interactive.core import (
     needs_catalog_inspection,
     normalize_source_text,
     slicer_preflight_problem,
+    source_requires_slicing,
     state_matches_prepare_inputs,
     under_workdir,
     validate_source,
@@ -66,6 +68,7 @@ from bambu_cli.interactive.core import (
 from bambu_cli.mesh.render import RGB
 from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.paths import expand_path
+from bambu_cli.printer_models import PrinterCapabilities
 from bambu_cli.textsafe import display_safe
 from bambu_cli.tui.form_focus import (
     FormScroll,
@@ -95,6 +98,15 @@ _RESULTS_PLACEHOLDER = (
 TWO_COLUMN_MIN_WIDTH = 100
 _PRESLICED_SETTINGS_CAVEAT = "Settings unavailable — pre-sliced file, material and slice settings are not applied."
 _PRESLICED_ORIENT_CAVEAT = "Pre-sliced file: its orientation is fixed in the G-code."
+_DUAL_NOZZLE_SETTINGS_CAVEAT = "Settings unavailable — dual-nozzle printer (upload-only mode)."
+_DUAL_NOZZLE_ORIENT_CAVEAT = "Orientation unavailable — dual-nozzle printer (upload-only mode)."
+_SLICE_ONLY_SELECTORS: tuple[str, ...] = (
+    "#material-set",
+    "#quality-set",
+    "#supports-check",
+    "#orient-button",
+    "#settings-button",
+)
 _TRACKED_ERROR_IDS: tuple[str, ...] = ("source-input",)
 _SLICER_MISSING_NOTICE = (
     "OrcaSlicer not found — pre-sliced .gcode and .gcode.3mf files still print; "
@@ -200,6 +212,7 @@ class PrepareScreen(Screen):
         # from a cancelled worker is ignored and its workdir cleaned up safely.
         self._run_token = 0
         self._active_control: OperationControl | None = None
+        self._capabilities: PrinterCapabilities = active_printer_capabilities()
 
     # --- composition --------------------------------------------------------
 
@@ -302,7 +315,13 @@ class PrepareScreen(Screen):
         from bambu_cli.context import current_settings
 
         settings = current_settings()
+        self._capabilities = active_printer_capabilities(settings)
         focus_initial_control(self, "#source-input")
+        if not self._capabilities.can_start_print:
+            self.query_one("#print-button", Button).label = "Upload…"
+        if not self._capabilities.can_slice:
+            self._apply_upload_only_mode()
+            return
         # Slicer preflight probes the filesystem and can unpack OrcaSlicer's
         # packed .opc profile cache on first run; keep it off the UI thread so
         # the screen mounts and accepts input immediately.
@@ -316,6 +335,22 @@ class PrepareScreen(Screen):
         # The AMS read blocks on MQTT; do it off the UI thread and apply the
         # pre-selection when (and only when) it comes back with a known material.
         self.refresh_status()
+
+    def _apply_upload_only_mode(self) -> None:
+        """Show dual-nozzle upload-only notice and lock slice-only controls."""
+        notice = self.query_one("#slicer-notice", Static)
+        notice_text = self._capabilities.slice_refusal or (
+            "Upload-only mode: this dual-nozzle printer accepts pre-sliced .gcode and .gcode.3mf files only."
+        )
+        notice.update(f"Upload-only mode — {notice_text}")
+        notice.set_class(True, "shown")
+        self._lock_slice_controls_for_capability()
+
+    def _lock_slice_controls_for_capability(self) -> None:
+        for selector in _SLICE_ONLY_SELECTORS:
+            self.query_one(selector).disabled = True
+        self.query_one("#settings-summary", Static).update(_DUAL_NOZZLE_SETTINGS_CAVEAT)
+        self.query_one("#orient-summary", Static).update(_DUAL_NOZZLE_ORIENT_CAVEAT)
 
     def on_unmount(self) -> None:
         # The prepare run owns a temp workdir; leaving the screen must not leak
@@ -342,7 +377,8 @@ class PrepareScreen(Screen):
             "#orient-button",
             "#settings-button",
         ):
-            self.query_one(selector).disabled = busy
+            disabled = busy or (not self._capabilities.can_slice and selector in _SLICE_ONLY_SELECTORS)
+            self.query_one(selector).disabled = disabled
         cancel_btn = self.query_one("#cancel-button", Button)
         cancel_btn.set_class(busy, "shown")
         cancel_btn.disabled = not busy
@@ -424,7 +460,7 @@ class PrepareScreen(Screen):
         self.app.call_from_thread(self._apply_slicer_preflight, problem)
 
     def _apply_slicer_preflight(self, problem: str | None) -> None:
-        if self._left_screen or not problem:
+        if self._left_screen or not problem or not self._capabilities.can_slice:
             return
         notice = self.query_one("#slicer-notice", Static)
         notice.update(_SLICER_MISSING_NOTICE)
@@ -788,6 +824,8 @@ class PrepareScreen(Screen):
         """
         if self._preparing or self._fetching:
             return "Preparing — settings can be changed once it finishes."
+        if not self._capabilities.can_slice:
+            return _DUAL_NOZZLE_SETTINGS_CAVEAT
         if self.result is not None and not getattr(self.result.state, "sliced", False):
             return _PRESLICED_SETTINGS_CAVEAT
         return None
@@ -892,6 +930,10 @@ class PrepareScreen(Screen):
         """Open the orientation screen for the source in the box (fetching it first if needed)."""
         if self._preparing or self._fetching or self._inspecting:
             self.app.notify("Preparing — orientation can be changed once it finishes.", severity="warning")
+            return
+        if not self._capabilities.can_slice:
+            self.query_one("#orient-summary", Static).update(_DUAL_NOZZLE_ORIENT_CAVEAT)
+            self.app.notify(_DUAL_NOZZLE_ORIENT_CAVEAT, severity="warning")
             return
         if self.result is not None and not getattr(self.result.state, "sliced", False):
             self.query_one("#orient-summary", Static).update(_PRESLICED_ORIENT_CAVEAT)
@@ -1026,6 +1068,9 @@ class PrepareScreen(Screen):
 
     def _unlock_slice_controls(self) -> None:
         """Re-enable slice-only controls (Settings and Orient) and restore their summaries."""
+        if not self._capabilities.can_slice:
+            self._lock_slice_controls_for_capability()
+            return
         self.query_one("#settings-button", Button).disabled = False
         self.query_one("#orient-button", Button).disabled = False
         self.query_one("#settings-summary", Static).update(
@@ -1192,6 +1237,16 @@ class PrepareScreen(Screen):
             )
             return
         apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
+        if not self._capabilities.can_slice and source_requires_slicing(source):
+            refusal = self._capabilities.slice_refusal or "Slicing is not supported for this printer model."
+            apply_form_errors(
+                self,
+                [("source-input", refusal)],
+                "#source-error",
+                _TRACKED_ERROR_IDS,
+            )
+            self._invalidate_result(refusal, discard_workdir=True)
+            return
         if self._needs_file_pick(source):
             self._start_catalog_inspect(source, next_action="prepare")
             return
@@ -1347,13 +1402,17 @@ class PrepareScreen(Screen):
         self.query_one("#settings-button", Button).disabled = presliced
         self.query_one("#orient-button", Button).disabled = presliced
         if presliced:
-            self.query_one("#settings-summary", Static).update(_PRESLICED_SETTINGS_CAVEAT)
-            self.query_one("#orient-summary", Static).update(_PRESLICED_ORIENT_CAVEAT)
+            if self._capabilities.can_slice:
+                self.query_one("#settings-summary", Static).update(_PRESLICED_SETTINGS_CAVEAT)
+                self.query_one("#orient-summary", Static).update(_PRESLICED_ORIENT_CAVEAT)
+            else:
+                self._lock_slice_controls_for_capability()
             self._clear_pose()
         else:
             self._show_orientation()
             self._show_pose(getattr(state, "orientation_summary", None), result.model_path)
-        status.update('Ready. Press "Start print…" to confirm.')
+        ready_action = "Start print…" if self._capabilities.can_start_print else "Upload…"
+        status.update(f'Ready. Press "{ready_action}" to confirm.')
         # A grid, not f"{label:<11}{value}": a wrapped value used to continue in
         # column 0 — inside the label column — so "Bambu Lab P1S, 0.4mm nozzle"
         # read as a "Printer" row plus a field called "nozzle".
