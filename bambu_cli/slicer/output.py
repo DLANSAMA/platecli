@@ -221,6 +221,7 @@ def _finalize_slice(
     layer_height: str | None = None,
     process_profile: str | None = None,
     filament_profile: str | None = None,
+    is_valid_3mf: bool | None = None,
 ) -> SliceResult:
     """Evaluate the OrcaSlicer result, emit success/error output, and return the .3mf path."""
     _fresh = _was_written_this_run(outpath, pre_snapshot)
@@ -238,7 +239,10 @@ def _finalize_slice(
                 extra={"file": filepath, "output": outpath},
             ) from exc
 
-    is_valid = _is_valid_sliced_3mf(outpath) if file_exists and file_size > 0 else False
+    if file_exists and file_size > 0 and _fresh:
+        is_valid = _is_valid_sliced_3mf(outpath) if is_valid_3mf is None else is_valid_3mf
+    else:
+        is_valid = False
     rc = result.returncode if result is not None else -1
     stdout_stderr = ((result.stdout or "") + (result.stderr or "")) if result is not None else ""
 

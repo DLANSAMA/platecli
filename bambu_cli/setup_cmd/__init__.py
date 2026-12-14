@@ -17,6 +17,7 @@ from bambu_cli.setup_cmd.common import (  # noqa: F401
     _prompt_access_code_file_path,
     _prompt_secret,
     _prompt_text,
+    _prompt_validated,
     _secure_write_json,
     _secure_write_text,
     _setup_file_error,
