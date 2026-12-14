@@ -427,7 +427,7 @@ class PrepareScreen(Screen):
 
     def _detect_worker(self) -> None:
         detector = self._deps.get_ams_detector()
-        inventory = detect_ams_inventory(detector, self._args)
+        inventory = detect_ams_inventory(detector, self._args, retries=0)
         self.app.call_from_thread(self._apply_detection, inventory)
 
     def _apply_detection(self, inventory: AmsInventory) -> None:
