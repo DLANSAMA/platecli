@@ -38,7 +38,7 @@ from typing import Any
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import Button, Checkbox, Footer, Input, Label, RadioButton, RadioSet, Static
 
@@ -72,6 +72,7 @@ from bambu_cli.printer_models import PrinterCapabilities
 from bambu_cli.textsafe import display_safe
 from bambu_cli.tui.form_focus import (
     FormScroll,
+    ReadOnlyScroll,
     apply_form_errors,
     clear_field_error,
     focus_initial_control,
@@ -134,7 +135,7 @@ class PreflightErrorScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield TopBar("New print", id="topbar")
-        with VerticalScroll(id="preflight-body"):
+        with ReadOnlyScroll(id="preflight-body"):
             yield Static("Not ready to prepare a print", id="preflight-title")
             yield Static(self._problem, id="preflight-problem", markup=False)
             yield Static(_SETUP_HINT, id="preflight-hint")

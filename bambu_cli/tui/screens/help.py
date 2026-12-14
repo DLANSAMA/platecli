@@ -18,10 +18,10 @@ from rich.console import Group
 from rich.table import Table
 from rich.text import Text
 from textual.app import ComposeResult
-from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Static
 
+from bambu_cli.tui.form_focus import ReadOnlyScroll
 from bambu_cli.tui.keymap import (
     BACK_KEY,
     HELP_ALT_KEY,
@@ -182,7 +182,7 @@ class HelpScreen(ModalScreen[None]):
         self.query_one("#help-body").border_title = "Keys"
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll(id="help-body"):
+        with ReadOnlyScroll(id="help-body"):
             yield Static(help_grid(), id="help-keys")
         yield Footer()
 

@@ -75,6 +75,17 @@ class FormScroll(VerticalScroll):
         self.screen.focus_next()
 
 
+class ReadOnlyScroll(VerticalScroll):
+    """Scrollable container for read-only TUI screens and overlays.
+
+    Keeps the scroll container keyboard-focusable so arrow/page keys scroll
+    content (WCAG 2.2 SC 2.1.1 / G202), paired with high-contrast ``:focus``
+    styles in ``styles.tcss`` (WCAG 2.2 SC 2.4.7 / SC 1.4.11).
+    """
+
+    can_focus = True
+
+
 class ErrorBannerScroll(VerticalScroll):
     """Keyboard-scrollable wrapper for pinned form error banners.
 
