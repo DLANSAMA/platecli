@@ -642,7 +642,21 @@ async def test_theme_tokens_meet_wcag_aa_contrast(monkeypatch, theme_name):
         assert app.theme == theme_name
         css_vars = app.get_css_variables()
 
-        for key in ("ui-track", "focus-bg", "focus-fg", "background", "surface", "primary", "warning", "success", "error"):
+        for key in (
+            "ui-track",
+            "focus-bg",
+            "focus-fg",
+            "toggle-off-bg",
+            "toggle-off-fg",
+            "toggle-on-bg",
+            "toggle-on-fg",
+            "background",
+            "surface",
+            "primary",
+            "warning",
+            "success",
+            "error",
+        ):
             assert key in css_vars, f"missing CSS variable {key!r} in {theme_name}"
 
         bg = css_vars["background"]
@@ -650,6 +664,10 @@ async def test_theme_tokens_meet_wcag_aa_contrast(monkeypatch, theme_name):
         ui_track = css_vars["ui-track"]
         focus_bg = css_vars["focus-bg"]
         focus_fg = css_vars["focus-fg"]
+        toggle_off_bg = css_vars["toggle-off-bg"]
+        toggle_off_fg = css_vars["toggle-off-fg"]
+        toggle_on_bg = css_vars["toggle-on-bg"]
+        toggle_on_fg = css_vars["toggle-on-fg"]
 
         # SC 1.4.11 Non-text Contrast (>= 3.0:1)
         assert _wcag_contrast_ratio(ui_track, bg) >= 3.0
@@ -659,6 +677,14 @@ async def test_theme_tokens_meet_wcag_aa_contrast(monkeypatch, theme_name):
             assert _wcag_contrast_ratio(css_vars[status_token], bg) >= 3.0, (
                 f"{theme_name}: {status_token} ({css_vars[status_token]}) vs background ({bg}) < 3.0:1"
             )
+
+        # SC 1.4.11 Non-text Contrast for toggle indicators (targeting >= 4.5:1)
+        assert _wcag_contrast_ratio(toggle_off_bg, bg) >= 4.5
+        assert _wcag_contrast_ratio(toggle_off_bg, surface) >= 4.5
+        assert _wcag_contrast_ratio(toggle_off_fg, toggle_off_bg) >= 4.5
+        assert _wcag_contrast_ratio(toggle_on_bg, bg) >= 4.5
+        assert _wcag_contrast_ratio(toggle_on_bg, surface) >= 4.5
+        assert _wcag_contrast_ratio(toggle_on_fg, toggle_on_bg) >= 4.5
 
         # SC 1.4.3 Contrast Minimum (>= 4.5:1) for focused form text
         assert _wcag_contrast_ratio(focus_fg, focus_bg) >= 4.5

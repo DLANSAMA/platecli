@@ -268,6 +268,36 @@ TrayCard > .tray--muted { color: $text-muted; }
     width: 100%;
 }
 
+/* Shared toggle indicator contrast (WCAG 2.2 SC 1.4.11: G207 glyph contrast,
+   G209 adjoining color boundaries). Targets Checkbox, RadioButton, and
+   RadioSet > RadioButton while preserving native focus styling (G195) and
+   Textual's :ansi fallback for non-truecolor terminals. */
+ToggleButton > .toggle--button,
+RadioSet > RadioButton > .toggle--button {
+    color: $toggle-off-fg;
+    background: $toggle-off-bg;
+}
+
+ToggleButton.-on > .toggle--button,
+RadioSet > RadioButton.-on > .toggle--button {
+    color: $toggle-on-fg;
+    background: $toggle-on-bg;
+}
+
+ToggleButton:ansi > .toggle--button,
+RadioSet > RadioButton:ansi > .toggle--button {
+    background: $ansi-background;
+    color: $ansi-foreground;
+    text-style: dim;
+}
+
+ToggleButton:ansi.-on > .toggle--button,
+RadioSet > RadioButton:ansi.-on > .toggle--button {
+    color: $accent;
+    background: $ansi-background;
+    text-style: bold not dim;
+}
+
 #prepare-actions Button {
     width: 1fr;
 }
