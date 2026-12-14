@@ -174,6 +174,9 @@ async def test_prepare_streams_stage_progress_and_locks_form_controls(tmp_path):
             cancel_btn = screen.query_one("#cancel-button", Button)
             assert cancel_btn.has_class("shown")
             assert cancel_btn.disabled is False
+            await pilot.pause()
+            assert app.focused is not None
+            assert app.focused.id == "cancel-button"
 
             # Advance to slicing stage.
             dl_gate.set()
@@ -200,6 +203,8 @@ async def test_prepare_streams_stage_progress_and_locks_form_controls(tmp_path):
             ):
                 assert screen.query_one(selector).disabled is False
             assert screen.result is not None
+            assert app.focused is not None
+            assert app.focused.id == "print-button"
     finally:
         dl_gate.set()
         slice_gate.set()
@@ -299,6 +304,8 @@ async def test_cancel_prepare_stops_worker_cleans_workdir_and_preserves_form(tmp
             screen.start_prepare()
             await _wait_for(started.is_set, pilot)
             await pilot.pause()
+            assert app.focused is not None
+            assert app.focused.id == "cancel-button"
 
             if cancel_via == "escape":
                 await pilot.press("escape")
@@ -318,6 +325,8 @@ async def test_cancel_prepare_stops_worker_cleans_workdir_and_preserves_form(tmp
             assert screen.selected_supports() is True
             assert screen.query_one("#source-input", Input).disabled is False
             assert "Cancelled" in widget_text(screen.query_one("#prepare-status", Static))
+            assert app.focused is not None
+            assert app.focused.id == "prepare-button"
 
             # Pressing Escape when idle still pops back to the dashboard.
             await pilot.press("escape")
@@ -392,3 +401,156 @@ async def test_confirm_modal_streams_upload_progress_and_start_transition(tmp_pa
     finally:
         upload_gate.set()
         start_gate.set()
+
+
+async def test_prepare_error_restores_focus_to_prepare_button(tmp_path):
+    _install_ready_settings(tmp_path)
+    gate = threading.Event()
+    started = threading.Event()
+
+    def failing_download(ns, *, control=None):
+        started.set()
+        gate.wait(5)
+        raise RuntimeError("Download failed.")
+
+    steps = GoSteps(download=failing_download, slice=lambda ns: "")
+    app = PlateApp(_args(), _deps(steps))
+    try:
+        async with app.run_test(size=(80, 18)) as pilot:
+            await pilot.pause()
+            await pilot.press("ctrl+n")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, PrepareScreen)
+            screen.query_one("#source-input", Input).value = "https://example.com/broken.stl"
+            screen.start_prepare()
+
+            await _wait_for(started.is_set, pilot)
+            await pilot.pause()
+            assert app.focused is not None
+            assert app.focused.id == "cancel-button"
+
+            gate.set()
+            await pilot.app.workers.wait_for_complete()
+            await pilot.pause()
+
+            assert app.focused is not None
+            assert app.focused.id == "prepare-button"
+            status = screen.query_one("#prepare-status", Static)
+            assert "Download failed." in widget_text(status)
+            assert app.screen.region.contains_region(status.region)
+    finally:
+        gate.set()
+
+
+async def test_orient_fetch_error_and_success_restore_focus_to_orient_button(tmp_path):
+    from bambu_cli.tui.screens.orient import OrientScreen
+
+    _install_ready_settings(tmp_path)
+    stl = tmp_path / "remote.stl"
+    stl.write_text(
+        "solid c\n"
+        "facet normal 0 0 1\nouter loop\n"
+        "vertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\n"
+        "endloop\nendfacet\nendsolid c\n",
+        encoding="utf-8",
+    )
+
+    fail_first = True
+    gate = threading.Event()
+    started = threading.Event()
+
+    def scripted_download(ns, *, control=None):
+        started.set()
+        gate.wait(5)
+        if fail_first:
+            raise RuntimeError("Orient fetch failed.")
+        return str(stl)
+
+    steps = GoSteps(download=scripted_download, slice=lambda ns: "")
+    app = PlateApp(_args(), _deps(steps))
+    try:
+        async with app.run_test(size=(120, 32)) as pilot:
+            await pilot.pause()
+            await pilot.press("ctrl+n")
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, PrepareScreen)
+            screen.query_one("#source-input", Input).value = "https://example.com/remote.stl"
+
+            # 1. Orient fetch error restores focus to #orient-button.
+            screen.action_orient()
+            await _wait_for(started.is_set, pilot)
+            await pilot.pause()
+            assert app.focused is not None
+            assert app.focused.id == "cancel-button"
+
+            gate.set()
+            await pilot.app.workers.wait_for_complete()
+            await pilot.pause()
+            assert isinstance(app.screen, PrepareScreen)
+            assert app.focused is not None
+            assert app.focused.id == "orient-button"
+            assert "Orient fetch failed." in widget_text(screen.query_one("#prepare-status", Static))
+
+            # 2. Orient fetch success opens OrientScreen; dismissing returns focus to #orient-button.
+            fail_first = False
+            started.clear()
+            gate.clear()
+            screen.action_orient()
+            await _wait_for(started.is_set, pilot)
+            await pilot.pause()
+            assert app.focused is not None
+            assert app.focused.id == "cancel-button"
+
+            gate.set()
+            await pilot.app.workers.wait_for_complete()
+            await pilot.pause()
+            assert isinstance(app.screen, OrientScreen)
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, PrepareScreen)
+            assert app.focused is not None
+            assert app.focused.id == "orient-button"
+    finally:
+        gate.set()
+
+
+async def test_narrow_terminal_prepare_success_focuses_and_keeps_print_button_in_viewport(tmp_path):
+    """Focus restoration to #print-button must not race with post-refresh scrolling on 80x24."""
+    _install_ready_settings(tmp_path)
+    stl = tmp_path / "cube.stl"
+    stl.write_text("solid c\nendsolid c\n", encoding="utf-8")
+    sliced = _sliced_3mf(tmp_path)
+
+    steps = GoSteps(download=lambda ns: str(stl), slice=lambda ns: sliced)
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+n")
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause()
+
+        screen = app.screen
+        assert isinstance(screen, PrepareScreen)
+        body = screen.query_one("#prepare-body")
+        button = screen.query_one("#print-button")
+        preview = screen.query_one("#preview", Static)
+        assert not body.region.contains_region(button.region)
+
+        source_input = screen.query_one("#source-input", Input)
+        source_input.value = str(stl)
+        source_input.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+        await pilot.pause(0.3)
+
+        assert app.focused is button
+        assert "Estimate" in widget_text(preview)
+        assert app.screen.region.contains_region(preview.region)
+        assert app.screen.region.contains_region(button.region)
+        assert body.region.contains_region(button.region)
+
