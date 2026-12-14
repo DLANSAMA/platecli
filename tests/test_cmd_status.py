@@ -41,7 +41,11 @@ class TestBambuGetStatus(unittest.TestCase):
         result = get_status(_test_printer(), timeout=0.1)
 
         self.assertIsNone(result)
-        mock_logger.error.assert_called_with("Connection failed: rc=5")
+        mock_logger.error.assert_called_once()
+        err_msg = mock_logger.error.call_args[0][0]
+        self.assertIn("rc=5", err_msg)
+        self.assertIn("Not authorized", err_msg)
+        self.assertIn("LAN access code", err_msg)
 
     @patch("bambu_cli.protocols.mqtt.get_status")
     def test_cmd_status_connect_fail(self, mock_get_status):
