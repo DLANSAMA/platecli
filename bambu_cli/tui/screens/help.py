@@ -93,6 +93,7 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
         # scrolling (six sections push the taller column past 19 rows).
         "Settings, confirm, monitor",
         [
+            ("ctrl+s", "Apply (settings)"),
             (REFRESH_KEY, "Refresh now (monitor)"),
             (BACK_KEY, "Back; nothing is sent"),
         ],

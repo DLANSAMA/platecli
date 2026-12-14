@@ -190,6 +190,7 @@ def test_help_rows_only_document_keys_that_are_really_bound():
     from textual.binding import Binding
 
     from bambu_cli.tui.screens.orient import OrientScreen
+    from bambu_cli.tui.screens.settings import SettingsScreen
     from bambu_cli.tui.widgets.model_view import InteractiveModelView
 
     bound: set[str] = set()
@@ -202,6 +203,7 @@ def test_help_rows_only_document_keys_that_are_really_bound():
         MonitorScreen,
         HelpScreen,
         OrientScreen,
+        SettingsScreen,
         InteractiveModelView,
     ):
         for entry in node.BINDINGS:
@@ -1399,6 +1401,7 @@ async def test_help_screen_fits_80x24_and_scopes_q_accurately(tmp_path):
     assert "q" not in sections["Anywhere"]
     assert {"f1", "ctrl+g", "ctrl+q"} <= set(sections["Anywhere"])
     assert {"ctrl+r", "ctrl+n", "ctrl+w"} <= set(sections["Dashboard"])
+    assert "ctrl+s" in sections["Settings, confirm, monitor"]
 
     app = PlateApp(_args(), _deps())
     async with app.run_test(size=_SMALL) as pilot:

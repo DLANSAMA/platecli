@@ -528,7 +528,7 @@ HelpScreen {
     border-title-color: $secondary;
     border-title-style: bold;
     background: $surface;
-    padding: 1 2;
+    padding: 0 2;
 }
 
 #help-keys {
@@ -785,8 +785,17 @@ ProfileSwitchModal {
     text-style: bold;
 }
 
-#settings-buttons, #settings-actions, #prepare-actions {
+#settings-buttons, #prepare-actions {
     height: auto;
+    align: left middle;
+}
+
+#settings-actions {
+    height: auto;
+    width: 100%;
+    padding: 0 2;
+    background: $surface;
+    border-top: solid $ui-track;
     align: left middle;
 }
 
