@@ -65,8 +65,17 @@ def _selector(widget_id: str) -> str:
     return widget_id if widget_id.startswith("#") else f"#{widget_id}"
 
 
-def restore_focus_to_enabled(screen: Screen[Any], *selectors: str) -> bool:
+def restore_focus_to_enabled(
+    screen: Screen[Any],
+    *selectors: str,
+    scroll_visible: bool = True,
+) -> bool:
     """Move focus to the first mounted, enabled, visible control matching ``selectors``.
+
+    Pass ``scroll_visible=False`` when the caller manages post-refresh scrolling
+    itself (for example via ``call_after_refresh`` after content resizes) so
+    Textual's deferred ``scroll_to_center`` animation cannot race with or
+    override the caller's scroll position.
 
     Returns ``True`` when focus was moved to a matching widget, ``False`` otherwise.
     """
@@ -80,7 +89,7 @@ def restore_focus_to_enabled(screen: Screen[Any], *selectors: str) -> bool:
             continue
         if widget.disabled or not widget.display or not widget.visible or not widget.focusable:
             continue
-        widget.focus()
+        widget.focus(scroll_visible=scroll_visible)
         return True
 
     return False
