@@ -77,6 +77,7 @@ if TYPE_CHECKING:
         SliceListSettings,
     )
     from bambu_cli.contracts.status import (
+        PrinterAlert,
         PrinterState,
         Status,
         StatusEvent,
@@ -113,6 +114,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "PreflightCheck": ("bambu_cli.contracts.setup", "PreflightCheck"),
     "Preview": ("bambu_cli.contracts.slicer", "Preview"),
     "Print": ("bambu_cli.contracts.job", "Print"),
+    "PrinterAlert": ("bambu_cli.contracts.status", "PrinterAlert"),
     "PrinterProfileSummary": ("bambu_cli.contracts.setup", "PrinterProfileSummary"),
     "PrinterState": ("bambu_cli.contracts.status", "PrinterState"),
     "ProcessSettings": ("bambu_cli.contracts.slicer", "ProcessSettings"),
@@ -162,6 +164,7 @@ __all__ = [
     "PreflightCheck",
     "Preview",
     "Print",
+    "PrinterAlert",
     "PrinterProfileSummary",
     "PrinterState",
     "ProcessSettings",

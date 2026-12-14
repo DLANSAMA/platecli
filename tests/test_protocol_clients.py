@@ -129,7 +129,11 @@ class TestSendCommand(unittest.TestCase):
             )
 
         self.assertFalse(result)
-        mock_logger.error.assert_called_with("Connection failed: rc=5")
+        mock_logger.error.assert_called_once()
+        err_msg = mock_logger.error.call_args[0][0]
+        self.assertIn("rc=5", err_msg)
+        self.assertIn("Not authorized", err_msg)
+        self.assertIn("LAN access code", err_msg)
 
     def test_send_command_tears_down_if_loop_start_raises(self):
         from bambu_cli.protocols.mqtt import send_command
