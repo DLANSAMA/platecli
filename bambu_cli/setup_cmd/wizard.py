@@ -241,10 +241,18 @@ def _same_path(first, second):
     return bool(first and second) and os.path.abspath(_expand_path(first)) == os.path.abspath(_expand_path(second))
 
 
-def _warn_if_slicer_missing(orca_slicer, profiles_dir):
+def _warn_if_slicer_missing(orca_slicer, profiles_dir, printer_model=None):
     """Warn when OrcaSlicer or its profiles were not found on disk."""
     from bambu_cli.config import orca_install_hint
+    from bambu_cli.printer_models import capabilities_for_model
 
+    capabilities = capabilities_for_model(printer_model)
+    if not capabilities.can_slice:
+        logger.info(
+            f"ℹ️  {capabilities.slice_refusal} "
+            "OrcaSlicer is not required; upload, status, and snapshot commands are ready."
+        )
+        return
     if orca_slicer and profiles_dir:
         return
     if not orca_slicer and not profiles_dir:
@@ -485,7 +493,7 @@ def _cmd_setup_noninteractive(args):
             **_setup_path_details(config_path=_config_path(), access_code_file=expanded_access_code_file),
         )
         abort("", exit_code=EXIT_FILE_ERROR)
-    _warn_if_slicer_missing(orca_slicer, profiles_dir)
+    _warn_if_slicer_missing(orca_slicer, profiles_dir, printer_model=config.get("model"))
     if _namespace_get(args, "json", False):
         emit_json(_setup_summary(config, printer_name=printer_name))
 
@@ -861,7 +869,7 @@ def _cmd_setup_interactive(args):
             **_setup_path_details(config_path=_config_path(), access_code_file=access_code_file),
         )
         abort("", exit_code=EXIT_FILE_ERROR)
-    _warn_if_slicer_missing(orca_slicer, profiles_dir)
+    _warn_if_slicer_missing(orca_slicer, profiles_dir, printer_model=config.get("model"))
     if _namespace_get(args, "json", False):
         emit_json(_setup_summary(config, printer_name=printer_name))
 

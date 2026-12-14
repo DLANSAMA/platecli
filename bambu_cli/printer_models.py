@@ -17,12 +17,27 @@ from dataclasses import dataclass
 
 __all__ = [
     "PRINTER_MODELS",
+    "PrinterCapabilities",
     "PrinterModel",
+    "capabilities_for_model",
+    "dual_nozzle_print_start_refusal",
+    "dual_nozzle_slice_refusal",
     "get_model",
     "model_for_product_name",
     "resolve_model",
     "supported_models_text",
 ]
+
+
+@dataclass(frozen=True)
+class PrinterCapabilities:
+    """What workflows platecli supports for a given printer model."""
+
+    can_slice: bool
+    can_start_print: bool
+    can_upload: bool
+    slice_refusal: str | None = None
+    print_start_refusal: str | None = None
 
 
 @dataclass(frozen=True)
@@ -148,16 +163,60 @@ def supported_models_text() -> str:
     return ", ".join(PRINTER_MODELS)
 
 
-def dual_nozzle_slice_refusal(printer_model) -> str | None:
+def _resolve_model_arg(printer_model: object) -> PrinterModel | None:
+    if isinstance(printer_model, PrinterModel):
+        return printer_model
+    return get_model(printer_model) or resolve_model(printer_model)
+
+
+def dual_nozzle_slice_refusal(printer_model: object) -> str | None:
     """Why platecli will not slice for ``printer_model``, or ``None``.
 
     The one message behind ``plate slice`` and the job pipeline's slice refusal.
     """
-    model = get_model(printer_model)
-    if model is None or not model.dual_nozzle:
-        return None
-    return (
-        f"platecli can't slice for the {model.short_name} yet: it is a dual-nozzle printer and "
-        "platecli only builds single-nozzle jobs. Slice it in Bambu Studio or OrcaSlicer; "
-        "plate status, plate upload and plate snapshot still work."
+    return capabilities_for_model(printer_model).slice_refusal
+
+
+def dual_nozzle_print_start_refusal(printer_model: object) -> str | None:
+    """Why platecli will not start a print on ``printer_model``, or ``None``.
+
+    The one definition behind every print-start refusal: ``plate print``, the
+    job pipeline, ``plate go``, and ``plate tui`` all read it from here. A model
+    that is not in the table is not refused here; an unknown model is the
+    slicer's to refuse.
+    """
+    return capabilities_for_model(printer_model).print_start_refusal
+
+
+def capabilities_for_model(printer_model: object) -> PrinterCapabilities:
+    """Return the workflow capabilities for ``printer_model``.
+
+    Dual-nozzle models (H2D, H2D Pro, H2C, X2D) support monitoring and
+    pre-sliced uploads only. Single-nozzle and unknown models default to full
+    capabilities (unknown models are refused by the slicer and preflight
+    model checks).
+    """
+    model = _resolve_model_arg(printer_model)
+    if model is not None and model.dual_nozzle:
+        return PrinterCapabilities(
+            can_slice=False,
+            can_start_print=False,
+            can_upload=True,
+            slice_refusal=(
+                f"platecli can't slice for the {model.short_name} yet: it is a dual-nozzle printer and "
+                "platecli only builds single-nozzle jobs. Slice it in Bambu Studio or OrcaSlicer; "
+                "plate status, plate upload and plate snapshot still work."
+            ),
+            print_start_refusal=(
+                f"platecli can't start prints on the {model.short_name} yet: dual-nozzle printers need a per-nozzle "
+                "AMS mapping that platecli does not build. Upload with plate upload <file> and start the print "
+                "on the printer's screen."
+            ),
+        )
+    return PrinterCapabilities(
+        can_slice=True,
+        can_start_print=True,
+        can_upload=True,
+        slice_refusal=None,
+        print_start_refusal=None,
     )

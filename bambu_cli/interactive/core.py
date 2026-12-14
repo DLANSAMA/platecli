@@ -658,19 +658,64 @@ def detect_ams_inventory(
 
 
 # ---------------------------------------------------------------------------
-# Preflight
+# Preflight & printer capabilities
 # ---------------------------------------------------------------------------
+
+
+def active_printer_capabilities(settings: Any = None) -> Any:
+    """Return ``PrinterCapabilities`` for the active printer (or ``settings``).
+
+    Shared by ``plate go`` and ``plate tui`` so both interactive front-ends read
+    slicing and print-start support from the same Rank 10 capability model.
+    """
+    from bambu_cli.printer_models import capabilities_for_model
+
+    if settings is None:
+        from bambu_cli.context import current_settings
+
+        settings = current_settings()
+    return capabilities_for_model(getattr(settings, "printer_model", None))
+
+
+def source_requires_slicing(source: str | None) -> bool:
+    """Return True when ``source`` is a local sliceable file or known-sliceable URL.
+
+    Archives (``.zip``), ``.3mf`` URLs, and extensionless URLs (such as
+    Printables pages) cannot be judged until fetched, so this returns False for
+    them and lets the prepare pipeline decide after download/extraction.
+    """
+    from urllib.parse import urlparse
+
+    from bambu_cli.download import _is_http_url
+    from bambu_cli.download.naming import _file_extension
+    from bambu_cli.job.predict import _ext_would_slice, _path_would_slice
+
+    if not source:
+        return False
+    if _is_http_url(source):
+        url_ext = _file_extension(urlparse(source).path)
+        return _ext_would_slice(url_ext) and url_ext != ".3mf"
+    local_path = _expand_path(source)
+    ext = _file_extension(local_path)
+    if ext in ARCHIVE_DOWNLOAD_EXTENSIONS:
+        return False
+    return _path_would_slice(local_path, ext)
 
 
 def slicer_preflight_problem(settings: Any) -> str | None:
     """Return a message describing an unusable slicer/profiles setup, or None.
 
-    Shared by the wizard's step 0 and the TUI's pre-form preflight: the checks
-    that do not need a prompt (OrcaSlicer executable, profiles directory).
+    Shared by the wizard's step 0 and the TUI's pre-form preflight: checks
+    printer slicing capability first, then OrcaSlicer executable and profiles
+    directory.
     """
     from bambu_cli.errors import BambuError
     from bambu_cli.slicer.packed_profiles import resolve_profiles_dir
     from bambu_cli.slicer.profiles import _profiles_dir_diagnostic, _slicer_executable_problem
+
+    capabilities = active_printer_capabilities(settings)
+    if capabilities.slice_refusal:
+        return capabilities.slice_refusal
 
     orca_slicer = getattr(settings, "orca_slicer", None)
     problem = _slicer_executable_problem(orca_slicer)

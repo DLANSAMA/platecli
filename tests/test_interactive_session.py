@@ -1527,3 +1527,78 @@ def test_edit_material_clears_mismatched_selected_ams_slot(tmp_path):
     assert not getattr(job.calls[0], "use_ams", False)
     assert getattr(job.calls[0], "ams_mapping", None) is None
 
+
+def test_dual_nozzle_go_skips_slicing_prompts_and_uploads_presliced(tmp_path):
+    from bambu_cli.interactive.session import WizardState, _preview_menu_choices
+
+    _install_ready_settings(tmp_path, printer_model="H2D", orca_slicer="", profiles_dir="")
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    slicer = Recorder(return_value=presliced)
+    job = Recorder(return_value=None)
+    steps = GoSteps(download=Recorder(return_value=presliced), slice=slicer, job=job)
+    # Prompts: source, confirm printer, next action ("upload" — no material/quality/supports!)
+    prompts = ScriptedPrompts([presliced, True, "upload"])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert slicer.calls == []
+    assert len(job.calls) == 1
+    assert job.calls[0].confirm is False
+    assert [label for label in prompts.asked if label.startswith("choice:")] == ["choice:Next action"]
+    assert "print" not in _preview_menu_choices(WizardState(), can_start_print=False)
+    assert "upload" in _preview_menu_choices(WizardState(), can_start_print=False)
+    assert any("Upload-only mode" in line for line in prompts.printed)
+    assert any("printer's screen" in line for line in prompts.printed)
+
+
+def test_dual_nozzle_go_fails_fast_on_local_stl_and_sliceable_url(tmp_path):
+    from bambu_cli.constants import EXIT_CONFIG_ERROR
+
+    _install_ready_settings(tmp_path, printer_model="H2DPRO", orca_slicer="", profiles_dir="")
+    stl = _make_stl(tmp_path)
+    download = Recorder()
+    slicer = Recorder()
+    steps = GoSteps(download=download, slice=slicer, job=Recorder())
+
+    with pytest.raises(BambuError) as ei:
+        cmd_go(_args(), GoDeps(prompts=ScriptedPrompts([stl]), steps=steps))
+    assert ei.value.exit_code == EXIT_CONFIG_ERROR
+    assert "H2D Pro" in str(ei.value)
+    assert slicer.calls == []
+
+    # Known-sliceable URL fails immediately after _step_printer without downloading or slicing prompts.
+    with pytest.raises(BambuError) as ei_url:
+        cmd_go(_args(), GoDeps(prompts=ScriptedPrompts(["https://example.com/benchy.stl", True]), steps=steps))
+    assert ei_url.value.exit_code == EXIT_CONFIG_ERROR
+    assert "H2D Pro" in str(ei_url.value)
+    assert download.calls == []
+    assert slicer.calls == []
+
+
+def test_multi_printer_switch_to_dual_nozzle_applies_upload_only_flow(tmp_path):
+    from bambu_cli import context as context_mod
+
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    raw_cfg = {
+        "default_printer": "p1s",
+        "printers": {
+            "p1s": {"printer_ip": "192.0.2.10", "serial": "01S000000000001", "model": "P1S", "nozzle": "0.4"},
+            "h2d": {"printer_ip": "192.0.2.11", "serial": "01S000000000002", "model": "H2D", "nozzle": "0.4"},
+        },
+    }
+    context_mod.set_current(
+        RuntimeContext(
+            settings=Settings(printer_ip="192.0.2.10", printer_model="P1S"),
+            raw_config=raw_cfg,
+            printer_name="p1s",
+        )
+    )
+    job = Recorder(return_value=None)
+    steps = GoSteps(download=Recorder(), slice=Recorder(), job=job)
+    # Choose presliced source, switch to "h2d", then pick "upload" directly (no material/quality/supports).
+    prompts = ScriptedPrompts([presliced, "h2d", "upload"])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    assert len(job.calls) == 1
+    assert job.calls[0].confirm is False
+    assert context_mod.current_settings().printer_model == "H2D"
+
