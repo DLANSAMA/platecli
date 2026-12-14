@@ -27,6 +27,7 @@ import json
 import time
 
 from bambu_cli.ams import parse_ams, parse_tray_address, tray_label
+from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import (
     EXIT_COMMAND_ERROR,
@@ -292,16 +293,20 @@ def cmd_ams_change(args, ctx=None):
         if bool(_namespace_get(args, "json", False)):
             from bambu_cli.contracts import AmsChange
 
-            next_command = ["ams", "change"]
-            if unit:
-                next_command.extend(["--unit", str(unit)])
-            next_command.extend(["--slot", str(slot), "--confirm", "--json"])
+            next_tokens = ["ams", "change"]
+            if unit != 0:
+                next_tokens.extend(["--unit", str(unit)])
+            next_tokens.extend(["--slot", str(slot)])
+            temp = getattr(args, "temp", None)
+            if temp is not None:
+                next_tokens.extend(["--temp", str(int(temp))])
+            next_tokens.extend(["--confirm", "--json"])
             emit_json(
                 AmsChange(
                     status="confirmation_required",
                     command="ams",
                     changed=False,
-                    next_command=next_command,
+                    next_command=build_next_command(next_tokens, args=args, ctx=ctx),
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
@@ -383,7 +388,7 @@ def cmd_ams_retry_load(args, ctx=None):
                     status="confirmation_required",
                     command="ams",
                     resumed=False,
-                    next_command=["ams", "retry-load", "--confirm", "--json"],
+                    next_command=build_next_command(["ams", "retry-load", "--confirm", "--json"], args=args, ctx=ctx),
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
