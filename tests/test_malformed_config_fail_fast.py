@@ -138,6 +138,39 @@ class TestMalformedConfigFailFast:
         assert cfg_payload["command"] == "config"
         assert cfg_payload["failed_step"] == "config"
 
+    def test_sim_mode_keeps_configured_slicer_but_no_printer_details(self, tmp_path):
+        cfg = tmp_path / "config.json"
+        orca, profiles = str(tmp_path / "orca"), str(tmp_path / "BBL")
+        cfg.write_text(
+            json.dumps(
+                {"printer_ip": "192.168.1.10", "serial": "REAL", "orca_slicer": orca, "profiles_dir": profiles}
+            ),
+            encoding="utf-8",
+        )
+
+        code, _, _ = _run_cli(["--sim", "status", "--json"], str(cfg))
+
+        settings = context_mod.current_settings()
+        assert code == 0
+        assert (settings.orca_slicer, settings.profiles_dir) == (orca, profiles)
+        assert (settings.printer_ip, settings.serial) == ("0.0.0.0", "UNKNOWN")
+
+    @pytest.mark.parametrize("content", [None, "{ broken", "[]", '{"orca_slicer": 5}'])
+    def test_sim_mode_detects_the_slicer_without_a_usable_config(self, tmp_path, content):
+        cfg = tmp_path / "config.json"
+        if content is not None:
+            cfg.write_text(content, encoding="utf-8")
+
+        with (
+            patch.object(config_mod, "detect_orca_slicer", return_value="/found/orca"),
+            patch.object(config_mod, "detect_profiles_dir", return_value=None),
+        ):
+            code, _, _ = _run_cli(["--sim", "status", "--json"], str(cfg))
+
+        settings = context_mod.current_settings()
+        assert code == 0
+        assert (settings.orca_slicer, settings.profiles_dir) == ("/found/orca", "")
+
     def test_cmd_doctor_preserves_specific_config_error_message(self):
         from argparse import Namespace
         from bambu_cli.commands import doctor

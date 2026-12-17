@@ -267,6 +267,29 @@ def read_config_json(path):
     return data
 
 
+def simulation_slicer_paths():
+    """``orca_slicer`` / ``profiles_dir`` for a ``--sim`` run.
+
+    Simulation fakes the printer, not the slicer, so local slicing still needs
+    these two. Only they are read: no address, serial or credential reaches a
+    simulated run, and a missing or malformed config falls back to detection
+    instead of failing. A path that is not found stays ``""`` ("not configured").
+    """
+    from bambu_cli.paths import expand_path as _expand_path
+
+    try:
+        cfg = read_config_json(CONFIG_PATH)
+    except (OSError, ValueError):
+        cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    paths = {}
+    for key, detect in (("orca_slicer", detect_orca_slicer), ("profiles_dir", detect_profiles_dir)):
+        configured = cfg.get(key)
+        paths[key] = _expand_path(configured) if isinstance(configured, str) and configured else (detect() or "")
+    return paths
+
+
 def load_config(exit_on_fail=True, printer_name=None, allow_unresolved_multi=False):
     """Load printer config from the platform-native config path.
 
