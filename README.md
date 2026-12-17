@@ -9,8 +9,8 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/platecli)](https://pypi.org/project/platecli/)
 [![Downloads](https://static.pepy.tech/badge/platecli)](https://pepy.tech/projects/platecli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Tests](https://img.shields.io/badge/tests-3306%20passing-brightgreen)](#quality)
-[![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen)](#quality)
+[![Tests](https://img.shields.io/badge/tests-4233%20passing-brightgreen)](#quality)
+[![Coverage](https://img.shields.io/badge/coverage-93%25-brightgreen)](#quality)
 
 [Install](#install) · [Print something](#print-something) · [Try it without a printer](#try-it-in-30-seconds) · [User guide](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md) · [Troubleshooting](https://github.com/DLANSAMA/platecli/blob/main/docs/troubleshooting.md) · [For scripts and agents](#scripts-and-agents)
 
@@ -193,7 +193,7 @@ plate job 3dbenchy.stl --json --confirm --expect-plan <fingerprint>  # exits 5 i
 
 ## Quality
 
-3,701 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 93.26% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules also get nightly mutation testing.
+4,233 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 93.40% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules are also mutation-tested: the last complete run, on 2026-12-13, caught 52.2% of the injected faults, against a floor of 48%.
 
 ## How it compares
 

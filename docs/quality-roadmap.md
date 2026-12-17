@@ -8,15 +8,15 @@ How to run the checks yourself is in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Current measurement
 
-Tests and coverage re-measured on Linux on 2026-12-11 (main at bdc0607); the other rows were measured on 2026-12-02, on the branch that became 0.8.0:
+Tests and coverage re-measured on Linux on 2026-12-16 for 0.8.0; the mutation score is from 2026-12-13, and the other rows were measured on 2026-12-02, on the branch that became 0.8.0:
 
 | Metric | Value |
 |--------|-------|
-| Tests | **4072** passing or skipped non-live tests (`pytest -m "not live"`: 4071 passed, 1 skipped; 4073 collected, the 1 live printer test deselected) |
-| Coverage | **93.2%** line + branch (93.26% unrounded, shown truncated) over the whole `bambu_cli` package; CI coverage floor **92** (`--cov-fail-under=92`) |
+| Tests | **4234** passing or skipped non-live tests (`pytest -m "not live"`: 4233 passed, 1 skipped; 4235 collected, the 1 live printer test deselected) |
+| Coverage | **93.4%** line + branch (93.40% unrounded, shown truncated) over the whole `bambu_cli` package; CI coverage floor **92** (`--cov-fail-under=92`) |
 | Typing | Full-package `mypy` with `check_untyped_defs`, no excluded modules |
 | JSON schemas | 29 files in `docs/schemas/`, generated from `bambu_cli/contracts/`; every `--json` subcommand has one |
-| Mutation score | 50.7% on the safety modules, floor 48 (see [mutation-baseline.md](mutation-baseline.md)) |
+| Mutation score | 52.2% on the safety modules at the last complete run (2026-12-13), floor 48; runs since 2026-12-15 fail before scoring (see [mutation-baseline.md](mutation-baseline.md)) |
 | Test-only code in production | None: no `@mockable`, no `Mock` / `unittest` / `pytest` imports or branches in `bambu_cli/` |
 
 CI runs on a clean checkout across Linux, macOS and Windows, so its coverage
