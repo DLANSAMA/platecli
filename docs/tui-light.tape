@@ -5,7 +5,7 @@
 # repo root (the README's example model; *.stl is gitignored):
 #   plate download "https://www.printables.com/model/3161-3d-benchy" --output .
 # Uses `--sim` so it shows populated AMS tray cards, the two-column Prepare
-# screen, the interactive Orientation editor (`o`), and the sliced result (pose
+# screen, the interactive Orientation editor (ctrl+b), and the sliced result (pose
 # drawing, time and filament) without needing a live printer.
 #
 # Dark/light pair, like demo-*/doctor-*: tui-dark.tape and tui-light.tape share
@@ -63,15 +63,14 @@ Enter
 Sleep 4.5s
 
 # New print (two-column Prepare screen).
-Type "n"
+Ctrl+N
 Sleep 1.5s
 Type "3dbenchy.stl"
 Sleep 1.2s
 
-# Move focus off the input and open the interactive 3D Orientation editor.
-Tab
-Sleep 400ms
-Type "o"
+# Open the interactive 3D Orientation editor. It opens with the model view
+# focused, which is the only place the pose keys below work.
+Ctrl+B
 Sleep 3.5s
 
 # Cycle through ranked faces, then snap back to auto and accept.
@@ -85,6 +84,11 @@ Enter
 Sleep 1s
 
 # Run Prepare (real local OrcaSlicer slice) to show the pose + time/filament preview.
+# Focus is back on the source input: filament, material, quality, supports, Prepare.
+Tab
+Sleep 200ms
+Tab
+Sleep 200ms
 Tab
 Sleep 200ms
 Tab
@@ -97,5 +101,5 @@ Sleep 10s
 # Return to dashboard and quit cleanly.
 Escape
 Sleep 1s
-Type "q"
+Ctrl+Q
 Sleep 1.5s
