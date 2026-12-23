@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import io
 import os
 import platform
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -98,9 +100,6 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
     Raises subprocess.TimeoutExpired when the slice exceeds slicer_timeout, and
     propagates OSError from Popen. Returns a text CompletedProcess on exit.
     """
-    import queue
-    import signal
-
     # Interactive visual feedback logging (A0530-UI-05)
     logger.info("   Running OrcaSlicer background worker...")
     # On POSIX the argv is prefixed with wrappers (xvfb-run is a shell script that
@@ -109,22 +108,24 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
     # top wrapper and leaves OrcaSlicer + Xvfb running as orphans. Windows prepends
     # no wrapper and has no killpg; a plain kill() there is sufficient.
     _new_session = sys.platform != "win32"
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=False,
-        start_new_session=_new_session,
-    )
+    proc: subprocess.Popen[bytes] | None = None
+    progress = None
+    task_id = None
+    started_readers: list[threading.Thread] = []
+    completed = False
 
     def _kill_proc_tree() -> None:
         """SIGKILL the whole process group on POSIX; fall back to proc.kill()."""
+        if proc is None:
+            return
         if _new_session:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                return
-            except (ProcessLookupError, PermissionError, OSError):
-                pass
+            pid = getattr(proc, "pid", None)
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                    return
+                except (ProcessLookupError, PermissionError, OSError):
+                    pass
         try:
             proc.kill()
         except OSError:
@@ -132,46 +133,30 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
 
     stdout_lines: list[str] = []
     stderr_lines: list[str] = []
-
-    progress = None
-    task_id = None
-    try:
-        if show_progress:
-            from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
-
-            progress = Progress(
-                TextColumn("[bold blue]{task.description}", justify="right"),
-                BarColumn(bar_width=None),
-                "[progress.percentage]{task.percentage:>3.1f}%",
-                "•",
-                TimeElapsedColumn(),
-                transient=True,
-            )
-            progress.start()
-            task_id = progress.add_task(f"Slicing {os.path.basename(filepath)}", total=100)
-    except ImportError:
-        pass
-
     chunk_queue: queue.Queue[tuple[str, str]] = queue.Queue()
 
-    def _pump(stream: io.BufferedReader, name: str) -> None:
+    def _pump(stream: io.BufferedReader | None, name: str) -> None:
+        if stream is None:
+            return
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         while True:
-            chunk = stream.read1(4096)
+            try:
+                chunk = stream.read1(4096)
+            except (OSError, ValueError):
+                break
             if not chunk:
                 break
-            chunk_queue.put((name, chunk.decode("utf-8", errors="replace")))
-
-    readers = [
-        threading.Thread(target=_pump, args=(proc.stdout, "stdout"), daemon=True),
-        threading.Thread(target=_pump, args=(proc.stderr, "stderr"), daemon=True),
-    ]
-    for t in readers:
-        t.start()
+            text = decoder.decode(chunk, final=False)
+            if text:
+                chunk_queue.put((name, text))
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            chunk_queue.put((name, tail))
 
     def _handle_stdout_line(line_str: str) -> None:
         pct_match = re.search(r"(\d+)%", line_str)
         if pct_match:
-            pct = int(pct_match.group(1))
+            pct = max(0, min(100, int(pct_match.group(1))))
             if progress and task_id is not None:
                 progress.update(task_id, completed=pct)
             if control is not None:
@@ -198,12 +183,48 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
                 _handle_stdout_line(line_str)
 
     try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=False,
+            start_new_session=_new_session,
+        )
+
+        try:
+            if show_progress:
+                from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
+
+                progress = Progress(
+                    TextColumn("[bold blue]{task.description}", justify="right"),
+                    BarColumn(bar_width=None),
+                    "[progress.percentage]{task.percentage:>3.1f}%",
+                    "•",
+                    TimeElapsedColumn(),
+                    transient=True,
+                )
+                progress.start()
+                task_id = progress.add_task(f"Slicing {os.path.basename(filepath)}", total=100)
+        except ImportError:
+            pass
+
+        readers = [
+            threading.Thread(target=_pump, args=(proc.stdout, "stdout"), daemon=True),
+            threading.Thread(target=_pump, args=(proc.stderr, "stderr"), daemon=True),
+        ]
+        for t in readers:
+            t.start()
+            started_readers.append(t)
+
         start_time = time.monotonic()
         while True:
             if control is not None and control.is_cancelled:
                 raise OperationCancelled("Slicing cancelled.")
+            remaining = slicer_timeout - (time.monotonic() - start_time)
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(cmd, slicer_timeout)
             try:
-                name, text = chunk_queue.get(timeout=0.5)
+                name, text = chunk_queue.get(timeout=min(0.1, remaining))
                 _consume(name, text)
             except queue.Empty:
                 pass
@@ -212,11 +233,26 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
             if time.monotonic() - start_time > slicer_timeout:
                 raise subprocess.TimeoutExpired(cmd, slicer_timeout)
             if proc.poll() is not None:
-                alive = False
-                for t in readers:
-                    t.join(timeout=2)
-                    alive = alive or t.is_alive()
-                if not alive:
+                while True:
+                    try:
+                        name, text = chunk_queue.get_nowait()
+                    except queue.Empty:
+                        break
+                    _consume(name, text)
+                if control is not None and control.is_cancelled:
+                    raise OperationCancelled("Slicing cancelled.")
+                if not any(t.is_alive() for t in started_readers):
+                    break
+                remaining = slicer_timeout - (time.monotonic() - start_time)
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, slicer_timeout)
+                join_timeout = min(0.05, remaining)
+                for t in started_readers:
+                    if t.is_alive():
+                        t.join(timeout=join_timeout)
+                        if control is not None and control.is_cancelled:
+                            raise OperationCancelled("Slicing cancelled.")
+                if not any(t.is_alive() for t in started_readers):
                     break
         # Final drain after both readers exit
         while True:
@@ -227,28 +263,41 @@ def _run_orcaslicer(  # pragma: no cover -- external process + rich TTY UI; cmd_
             _consume(name, text)
         if stdout_carry.strip():
             _handle_stdout_line(stdout_carry.strip())
-    except (subprocess.TimeoutExpired, KeyboardInterrupt, OperationCancelled):
-        # start_new_session put OrcaSlicer/Xvfb in their own process group, so a
-        # terminal SIGINT (Ctrl-C) no longer reaches them and a bare re-raise would
-        # orphan the whole tree. Kill the group explicitly on timeout, interrupt,
-        # AND cooperative cancel, then re-raise so the caller sees the original signal.
-        _kill_proc_tree()
-        proc.wait()
-        raise
+        proc.wait(timeout=2)
+        completed = True
+        return subprocess.CompletedProcess(
+            cmd,
+            returncode=proc.returncode,
+            stdout="".join(stdout_lines),
+            stderr="".join(stderr_lines),
+        )
     finally:
-        if progress:
-            progress.stop()
-        for stream in (proc.stdout, proc.stderr):
+        if progress is not None:
             try:
-                if stream is not None:
-                    stream.close()
+                progress.stop()
             except Exception:
                 pass
-
-    proc.wait()
-    return subprocess.CompletedProcess(
-        cmd,
-        returncode=proc.returncode,
-        stdout="".join(stdout_lines),
-        stderr="".join(stderr_lines),
-    )
+        if proc is not None:
+            try:
+                if not completed:
+                    if _new_session or proc.poll() is None:
+                        _kill_proc_tree()
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        _kill_proc_tree()
+                        try:
+                            proc.wait(timeout=1)
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+            finally:
+                for stream in (proc.stdout, proc.stderr):
+                    try:
+                        if stream is not None:
+                            stream.close()
+                    except Exception:
+                        pass
+                for t in started_readers:
+                    t.join(timeout=0.5)

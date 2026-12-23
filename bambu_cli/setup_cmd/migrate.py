@@ -99,7 +99,7 @@ def migrate_access_code(config_path=None, access_code_file_path=None, printer_na
         if not os.path.exists(expanded_existing):
             # The configured file was never written: the inline value is the only
             # working copy, so move it there rather than deleting it.
-            _secure_write_text(expanded_existing, str(inline_code).rstrip("\n") + "\n")
+            _secure_write_text(expanded_existing, str(inline_code).rstrip("\r\n") + "\n")
             del target_section["access_code"]
             _secure_write_json_no_secret_backup(path, config)
             return _with_printer(
@@ -141,9 +141,18 @@ def migrate_access_code(config_path=None, access_code_file_path=None, printer_na
             }
         )
 
-    target = access_code_file_path or _default_access_code_file_path(printer_name=active_printer)
+    if access_code_file_path:
+        target = access_code_file_path
+    elif config_path:
+        from bambu_cli.config import sanitize_profile_filename
+
+        filename = f"access_code_{sanitize_profile_filename(active_printer)}" if active_printer else "access_code"
+        config_dir = os.path.dirname(expanded_config)
+        target = os.path.join(config_dir, filename) if config_dir else os.path.abspath(f"bambu_{filename}")
+    else:
+        target = _default_access_code_file_path(printer_name=active_printer)
     expanded_target = _expand_path(target)
-    inline_secret = str(inline_code).rstrip("\n") + "\n"
+    inline_secret = str(inline_code).rstrip("\r\n") + "\n"
     # Whether the target existed BEFORE this call. Gates the orphan cleanup on a
     # config-write failure: we may only unlink a secret file *we just created*,
     # never a pre-existing identical file we resumed onto (that is a prior run's
@@ -156,8 +165,8 @@ def migrate_access_code(config_path=None, access_code_file_path=None, printer_na
         # tolerating that makes the two-write migration idempotent/retryable
         # instead of wedging every retry behind "target already exists".
         try:
-            with open(expanded_target, encoding="utf-8") as f:
-                existing_secret = f.read()
+            with open(expanded_target, encoding="utf-8-sig") as f:
+                existing_secret = f.read().rstrip("\r\n") + "\n"
         except OSError:
             existing_secret = None
         if existing_secret != inline_secret:
@@ -215,14 +224,10 @@ def _cmd_migrate_access_code(args):
         )
     except FileNotFoundError:
         message = f"Config not found: {_display_path(_config_path())}"
-        logger.error(message)
         _setup_json_error(args, message)
-        abort("", exit_code=EXIT_CONFIG_ERROR)
     except (OSError, ValueError) as exc:
         message = f"Could not migrate access code: {_exception_for_message(exc)}"
-        logger.error(message)
         _setup_json_error(args, message)
-        abort("", exit_code=EXIT_CONFIG_ERROR)
 
     status = result["status"]
     if status == "migrated":

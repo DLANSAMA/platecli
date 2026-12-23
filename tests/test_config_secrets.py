@@ -15,6 +15,7 @@ from bambu_cli.setup_cmd import wizard as wizard_mod
 
 # --- Finding 4: insecure_tls strict, fail-CLOSED coercion --------------------
 
+
 class TestInsecureTlsCoercion(unittest.TestCase):
     def test_json_string_false_does_not_disable_tls(self):
         # A hand-edited "insecure_tls": "false" is a truthy str; it must NOT
@@ -39,7 +40,9 @@ class TestInsecureTlsCoercion(unittest.TestCase):
         self.assertIs(s.insecure_tls, False)
         self.assertTrue(mock_warn.called)
 
+
 # --- Finding 5: chmod failure degrades to a warning, still reads config ------
+
 
 @unittest.skipIf(os.name == "nt", "POSIX permission enforcement only")
 class TestChmodFailureDegradesToWarning(unittest.TestCase):
@@ -54,16 +57,18 @@ class TestChmodFailureDegradesToWarning(unittest.TestCase):
         with (
             patch.object(config, "CONFIG_PATH", self.config_path),
             patch("os.chmod", side_effect=OSError("EPERM")),
+            self.assertLogs("bambu", level="WARNING") as cm,
         ):
-            with self.assertLogs("bambu", level="WARNING") as cm:
-                cfg = config.load_config(exit_on_fail=True)
+            cfg = config.load_config(exit_on_fail=True)
         # The config is readable, so it must load rather than abort.
         self.assertIsNotNone(cfg)
         self.assertEqual(cfg["serial"], "MOCK")
         joined = "\n".join(cm.output)
         self.assertIn("Could not tighten permissions", joined)
 
+
 # --- Finding 1: migration leaves no plaintext-secret .bak --------------------
+
 
 class TestMigrationNoSecretBackup(unittest.TestCase):
     def setUp(self):
@@ -86,7 +91,9 @@ class TestMigrationNoSecretBackup(unittest.TestCase):
             with open(bak, encoding="utf-8") as f:
                 self.assertNotIn("SECRET123", f.read())
 
+
 # --- Finding 7: migration is idempotent / retryable across its two writes -----
+
 
 class TestMigrationRetryable(unittest.TestCase):
     def setUp(self):
@@ -100,15 +107,17 @@ class TestMigrationRetryable(unittest.TestCase):
 
     def test_config_write_failure_cleans_up_orphan_secret_file(self):
         self._write_config()
-        with patch(
-            "bambu_cli.setup_cmd.migrate._secure_write_json_no_secret_backup",
-            side_effect=OSError("disk full"),
+        with (
+            patch(
+                "bambu_cli.setup_cmd.migrate._secure_write_json_no_secret_backup",
+                side_effect=OSError("disk full"),
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                setup_cmd.migrate_access_code(
-                    config_path=self.config_path,
-                    access_code_file_path=self.access_code_file,
-                )
+            setup_cmd.migrate_access_code(
+                config_path=self.config_path,
+                access_code_file_path=self.access_code_file,
+            )
         # The just-created secret file must be removed so a retry is not wedged
         # behind "target already exists".
         self.assertFalse(os.path.exists(self.access_code_file))
@@ -135,15 +144,17 @@ class TestMigrationRetryable(unittest.TestCase):
         self._write_config()
         with open(self.access_code_file, "w", encoding="utf-8") as f:
             f.write("SECRET123\n")
-        with patch(
-            "bambu_cli.setup_cmd.migrate._secure_write_json_no_secret_backup",
-            side_effect=OSError("disk full"),
+        with (
+            patch(
+                "bambu_cli.setup_cmd.migrate._secure_write_json_no_secret_backup",
+                side_effect=OSError("disk full"),
+            ),
+            self.assertRaises(OSError),
         ):
-            with self.assertRaises(OSError):
-                setup_cmd.migrate_access_code(
-                    config_path=self.config_path,
-                    access_code_file_path=self.access_code_file,
-                )
+            setup_cmd.migrate_access_code(
+                config_path=self.config_path,
+                access_code_file_path=self.access_code_file,
+            )
         self.assertTrue(os.path.exists(self.access_code_file))
         with open(self.access_code_file, encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), "SECRET123")
@@ -161,7 +172,9 @@ class TestMigrationRetryable(unittest.TestCase):
         with open(self.config_path, encoding="utf-8") as f:
             self.assertEqual(json.load(f)["access_code"], "SECRET123")
 
+
 # --- Findings 3 & 9: BOM-tolerant config reads --------------------------------
+
 
 class TestBomTolerantConfigReads(unittest.TestCase):
     def setUp(self):
@@ -180,7 +193,9 @@ class TestBomTolerantConfigReads(unittest.TestCase):
         result = setup_cmd.migrate_access_code(config_path=self.config_path, access_code_file_path=acf)
         self.assertEqual(result["status"], "migrated")
 
+
 # --- Findings 2 & 4: preflight warnings for config conflicts ------------------
+
 
 class TestPreflightWarnings(unittest.TestCase):
     def _run_preflight(self, cfg):
@@ -207,12 +222,15 @@ class TestPreflightWarnings(unittest.TestCase):
         import io
 
         with (
-            patch("bambu_cli.setup_cmd.preflight.load_config", return_value={
-                "printer_ip": "127.0.0.1",
-                "serial": "MOCK",
-                "access_code": "STALE",
-                "access_code_file": "/tmp/access_code",
-            }),
+            patch(
+                "bambu_cli.setup_cmd.preflight.load_config",
+                return_value={
+                    "printer_ip": "127.0.0.1",
+                    "serial": "MOCK",
+                    "access_code": "STALE",
+                    "access_code_file": "/tmp/access_code",
+                },
+            ),
             patch("bambu_cli.setup_cmd.preflight._config_path", return_value="/tmp/config.json"),
             patch("bambu_cli.setup_cmd.preflight._display_path", side_effect=lambda p: p),
             patch("bambu_cli.slicer.cmd._slicer_executable_problem", return_value=None),
@@ -227,14 +245,15 @@ class TestPreflightWarnings(unittest.TestCase):
         self.assertEqual(conflict[0]["status"], "warning")
         self.assertNotIn("STALE", conflict[0]["message"])
 
+
 # --- Finding 6: interactive wizard rejects an empty access code ---------------
+
 
 class TestInteractiveEmptyAccessCode(unittest.TestCase):
     def test_empty_input_is_rejected(self):
         args = Namespace(json=False)
-        with patch.object(wizard_mod, "_prompt_secret", return_value="   "):
-            with self.assertRaises(BambuError):
-                wizard_mod._prompt_interactive_access_code(args, max_attempts=2)
+        with patch.object(wizard_mod, "_prompt_secret", return_value="   "), self.assertRaises(BambuError):
+            wizard_mod._prompt_interactive_access_code(args, max_attempts=2)
 
     def test_reprompts_then_accepts_valid(self):
         args = Namespace(json=False)
@@ -242,7 +261,9 @@ class TestInteractiveEmptyAccessCode(unittest.TestCase):
             code = wizard_mod._prompt_interactive_access_code(args, max_attempts=3)
         self.assertEqual(code, "REAL_CODE")
 
+
 # --- Finding 8: setup refuses to clobber an existing differing secret file ----
+
 
 class TestSetupBothFlagsNoClobber(unittest.TestCase):
     def _args(self, tmp_path, code_file, force=False):
@@ -275,9 +296,9 @@ class TestSetupBothFlagsNoClobber(unittest.TestCase):
         with (
             patch("bambu_cli.setup_cmd.wizard._config_path", return_value=str(cfg)),
             patch("bambu_cli.setup_cmd.common._config_path", return_value=str(cfg)),
+            self.assertRaises(BambuError),
         ):
-            with self.assertRaises(BambuError):
-                wizard_mod._cmd_setup_noninteractive(args)
+            wizard_mod._cmd_setup_noninteractive(args)
         # The pre-existing secret must be left intact.
         self.assertEqual(code_file.read_text(encoding="utf-8").strip(), "OTHER_PRINTER_CODE")
 
@@ -297,7 +318,9 @@ class TestSetupBothFlagsNoClobber(unittest.TestCase):
             wizard_mod._cmd_setup_noninteractive(args)
         self.assertEqual(code_file.read_text(encoding="utf-8").strip(), "NEW_CODE")
 
+
 # --- Review item 2: overwrite guard fails closed on an unreadable file --------
+
 
 class TestOverwriteConflictFailsClosed(unittest.TestCase):
     def setUp(self):
@@ -327,7 +350,9 @@ class TestOverwriteConflictFailsClosed(unittest.TestCase):
         self.assertIsNotNone(conflict)
         self.assertIn("could not be read", conflict)
 
+
 # --- Review item 3: interactive wizard confirms before clobbering -------------
+
 
 class TestInteractiveOverwriteConfirmation(unittest.TestCase):
     def setUp(self):
@@ -338,9 +363,8 @@ class TestInteractiveOverwriteConfirmation(unittest.TestCase):
 
     def test_declining_aborts(self):
         args = Namespace(json=False)
-        with patch.object(wizard_mod, "_prompt_text", return_value="n"):
-            with self.assertRaises(BambuError):
-                wizard_mod._confirm_interactive_access_code_file_overwrite(args, self.code_file, "NEW_CODE")
+        with patch.object(wizard_mod, "_prompt_text", return_value="n"), self.assertRaises(BambuError):
+            wizard_mod._confirm_interactive_access_code_file_overwrite(args, self.code_file, "NEW_CODE")
 
     def test_confirming_proceeds(self):
         args = Namespace(json=False)
@@ -354,6 +378,130 @@ class TestInteractiveOverwriteConfirmation(unittest.TestCase):
             f.write("SAME\n")
         with patch.object(wizard_mod, "_prompt_text", side_effect=AssertionError("should not prompt")):
             wizard_mod._confirm_interactive_access_code_file_overwrite(args, self.code_file, "SAME")
+
+
+# --- Migration edge cases: flat+--printer, unreadable target, unlink OSError,
+# --- JSON error path, default path derivation, BOM/CRLF round-trip -----------
+
+
+class TestMigrationEdgeCases(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.config_path = os.path.join(self.tmpdir, "config.json")
+        self.access_code_file = os.path.join(self.tmpdir, "access_code")
+
+    def _write_config(self, payload, encoding="utf-8"):
+        with open(self.config_path, "w", encoding=encoding) as f:
+            json.dump(payload, f)
+
+    def test_flat_config_rejects_explicit_printer_name(self):
+        self._write_config({"printer_ip": "127.0.0.1", "serial": "MOCK", "access_code": "SECRET123"})
+        with self.assertRaises(BambuError) as cm:
+            setup_cmd.migrate_access_code(
+                config_path=self.config_path,
+                access_code_file_path=self.access_code_file,
+                printer_name="alpha",
+            )
+        self.assertIn("Unknown printer profile", str(cm.exception))
+
+    def test_default_access_code_file_derived_from_explicit_config_dir(self):
+        self._write_config({"printer_ip": "127.0.0.1", "serial": "MOCK", "access_code": "SECRET123"})
+        with patch("bambu_cli.setup_cmd.migrate._config_path", return_value="/nonexistent/global/config.json"):
+            result = setup_cmd.migrate_access_code(config_path=self.config_path)
+        self.assertEqual(result["status"], "migrated")
+        expected_target = os.path.join(self.tmpdir, "access_code")
+        self.assertTrue(os.path.exists(expected_target))
+        with open(self.config_path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertEqual(cfg["access_code_file"], expected_target)
+
+    def test_error_when_existing_target_is_unreadable(self):
+        self._write_config({"printer_ip": "127.0.0.1", "serial": "MOCK", "access_code": "SECRET123"})
+        os.makedirs(self.access_code_file, exist_ok=True)
+        result = setup_cmd.migrate_access_code(
+            config_path=self.config_path,
+            access_code_file_path=self.access_code_file,
+        )
+        self.assertEqual(result["status"], "error")
+        self.assertIn("already exists", result["reason"])
+        with open(self.config_path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["access_code"], "SECRET123")
+
+    def test_orphan_unlink_oserror_is_swallowed_and_original_error_propagates(self):
+        self._write_config({"printer_ip": "127.0.0.1", "serial": "MOCK", "access_code": "SECRET123"})
+        with (
+            patch(
+                "bambu_cli.setup_cmd.migrate._secure_write_json_no_secret_backup",
+                side_effect=OSError("disk full"),
+            ),
+            patch("bambu_cli.setup_cmd.migrate.os.unlink", side_effect=OSError("eperm")),
+            self.assertRaises(OSError) as cm,
+        ):
+            setup_cmd.migrate_access_code(
+                config_path=self.config_path,
+                access_code_file_path=self.access_code_file,
+            )
+        self.assertIn("disk full", str(cm.exception))
+
+    def test_cmd_migrate_access_code_json_error_path_aborts_with_config_error(self):
+        import io
+        from contextlib import redirect_stdout
+
+        from bambu_cli import utils
+        from bambu_cli.constants import EXIT_CONFIG_ERROR
+        from bambu_cli.setup_cmd.migrate import _cmd_migrate_access_code
+
+        self._write_config({"printer_ip": "127.0.0.1", "serial": "MOCK", "access_code": "SECRET123"})
+        with open(self.access_code_file, "w", encoding="utf-8") as f:
+            f.write("DIFFERENT_SECRET\n")
+
+        args = Namespace(access_code_file=self.access_code_file, json=True, printer=None)
+        buf = io.StringIO()
+        utils._JSON_EMITTED = False
+        with (
+            patch("bambu_cli.setup_cmd.migrate._config_path", return_value=self.config_path),
+            redirect_stdout(buf),
+            self.assertRaises(BambuError) as cm,
+        ):
+            _cmd_migrate_access_code(args)
+        self.assertEqual(cm.exception.exit_code, EXIT_CONFIG_ERROR)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["command"], "migrate-access-code")
+        self.assertIn("already exists", payload["reason"])
+
+    def test_bom_and_crlf_round_trip_and_retry_comparison(self):
+        # 1. Fresh migration from a BOM config with CRLF inline secret writes clean LF.
+        self._write_config(
+            {"printer_ip": "127.0.0.1", "serial": "MOCK", "access_code": "SECRET123\r\n"},
+            encoding="utf-8-sig",
+        )
+        result = setup_cmd.migrate_access_code(
+            config_path=self.config_path,
+            access_code_file_path=self.access_code_file,
+        )
+        self.assertEqual(result["status"], "migrated")
+        with open(self.access_code_file, "rb") as f:
+            self.assertEqual(f.read(), b"SECRET123\n")
+
+        # 2. Retry against a pre-existing file written with UTF-8 BOM + CRLF matches.
+        retry_cfg = os.path.join(self.tmpdir, "retry_config.json")
+        retry_secret = os.path.join(self.tmpdir, "retry_access_code")
+        with open(retry_cfg, "w", encoding="utf-8-sig") as f:
+            json.dump({"printer_ip": "127.0.0.1", "serial": "MOCK", "access_code": "SECRET123\r\n"}, f)
+        with open(retry_secret, "wb") as f:
+            f.write(b"\xef\xbb\xbfSECRET123\r\n")
+
+        retry_res = setup_cmd.migrate_access_code(
+            config_path=retry_cfg,
+            access_code_file_path=retry_secret,
+        )
+        self.assertEqual(retry_res["status"], "migrated")
+        with open(retry_cfg, encoding="utf-8") as f:
+            cfg = json.load(f)
+        self.assertNotIn("access_code", cfg)
+        self.assertEqual(cfg["access_code_file"], retry_secret)
+
 
 if __name__ == "__main__":
     unittest.main()

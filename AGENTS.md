@@ -97,7 +97,7 @@ Editing a schema by hand will be overwritten and will red CI. Change the model, 
 
 **Pydantic is a dev/build dependency only** (`[test]` extra, `python_version >= '3.10'`). `bambu_cli` never imports it, and a test asserts that. Serialization stays in `emit_json`, because that pass applies the credential redaction a `model_dump_json()` would bypass. The contracts annotate optionals as `X | None`, which only *evaluates* on 3.10+ — safe because nothing at runtime resolves those annotations (also asserted by a test). Only the generator does, and it refuses to run below 3.10 with an explanatory message.
 
-**Package inventory is derived:** setuptools finds `bambu_cli*`; syntax smoke and CLI help smoke auto-discover modules/commands (`scripts/syntax_smoke.py`, `scripts/cli_help_smoke.py`). Adding a module under `bambu_cli/` or a subcommand in `cli.py` is enough — no triplicated lists.
+**Package inventory is derived:** setuptools finds `bambu_cli*`; syntax smoke and CLI help smoke auto-discover modules/commands (`scripts/syntax_smoke.py`, `scripts/cli_help_smoke.py`). Adding a module under `bambu_cli/` or a subcommand in `cliparse.py` is enough — no triplicated lists.
 
 **Typing (mypy):** CI runs `uvx mypy@<pinned> -p bambu_cli` over the **whole package** with `check_untyped_defs = true` (CI pins the tool version in `.github/workflows/ci.yml`; running it unpinned locally is fine). There is **no residual exclude blocklist** — `printer.py` and `slicer/` are included. New modules are type-checked automatically.
 
@@ -107,7 +107,7 @@ When adding tests, follow the rules in [CONTRIBUTING.md](CONTRIBUTING.md#writing
 
 ### Printer models and the dual-nozzle limit
 
-`bambu_cli/printer_models.py` is the one table of printers; read it before adding a model or a per-model branch. Only the P1P and P1S have run platecli: the rest of the table comes from OrcaSlicer 2.5.2's profiles and the open-source ha-bambulab and Bambuddy clients, so never describe another model as hardware-tested.
+`bambu_cli/printer_models.py` is the one table of printers; read it before adding a model or a per-model branch. The P1P and P1S have run platecli, and a contributor has printed on an A1: the rest of the table comes from OrcaSlicer 2.5.2's profiles and the open-source ha-bambulab and Bambuddy clients, so never describe another model as hardware-tested.
 
 - **Dual-nozzle models (H2D, H2D Pro, H2C, X2D) are monitor-and-upload only.** `slice`, `plate print`, and `job` / `send` with `--confirm` (without `--upload-only`) refuse them before any work with `EXIT_CONFIG_ERROR` and `failed_step: "config"`; `job_would_print` and `dual_nozzle_refusal` in `job/predict.py` are the single definition, so a `--dry-run` predicts that refusal (a `job` / `send` without `--confirm` that must slice gets the slicer's refusal from `dual_nozzle_slice_refusal` in `printer_models.py`, `failed_step: "slice"`, before any download, extraction or slice and in the dry run too; a `.3mf`, a ZIP holding a `.3mf`, and a URL whose path names no model file are judged after the fetch). Preflight adds a non-fatal `slicing-support` warning.
 - **Models without `sdcard_url` (all 2025 models)** are started with `ftp:///model/<file>` and integer `auto_bed_leveling` / `extrude_cali_flag`; the P1/X1/A1 payload is byte-identical to before.

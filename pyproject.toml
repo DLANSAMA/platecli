@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "platecli"
 # Unreleased work carries a .devN suffix so a source build is never mistaken
 # for the released wheel of the same number. Drop the suffix when tagging.
-version = "0.8.0.dev0"
+version = "0.8.0"
 description = "platecli — local CLI for Bambu Lab printers (not affiliated with Bambu Lab)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -175,6 +175,8 @@ pytest_add_cli_args_test_selection = [
     "tests/test_download_validation_boundary.py",
     "tests/test_properties_safety.py",
     "tests/test_slicer_pure.py",
+    "tests/test_slice_override_safety.py",
+    "tests/test_slicer_output_mutants.py",
     "tests/test_job.py",
     "tests/test_netsafety.py",
     "tests/test_netsafety_handlers.py",

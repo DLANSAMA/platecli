@@ -32,6 +32,7 @@ from bambu_cli.tui.widgets.job_hero import JobHero  # noqa: E402
 from bambu_cli.tui.widgets.topbar import TopBar  # noqa: E402
 from tests.tui_text import tree_text, widget_text  # noqa: E402
 
+
 def _snap(state, percent, layer=0, total=100, remaining=0, wifi_signal=None):
     raw = {
         "gcode_state": state,
@@ -50,6 +51,7 @@ def _snap(state, percent, layer=0, total=100, remaining=0, wifi_signal=None):
         ams={"units": []},
     )
 
+
 class ScriptedStatus:
     """Replays scripted snapshots and counts every fetch."""
 
@@ -60,6 +62,7 @@ class ScriptedStatus:
     def fetch(self, args):
         self.calls += 1
         return self._snapshots[min(self.calls - 1, len(self._snapshots) - 1)]
+
 
 class Recorder:
     def __init__(self, return_value=None, raises=None):
@@ -73,6 +76,7 @@ class Recorder:
             raise self.raises
         return self.return_value
 
+
 @pytest.fixture(autouse=True)
 def _isolated_cwd(tmp_path, monkeypatch):
     """Never let a declined print drop its preserved file in the repo.
@@ -82,11 +86,13 @@ def _isolated_cwd(tmp_path, monkeypatch):
     """
     monkeypatch.chdir(tmp_path)
 
+
 @pytest.fixture(autouse=True)
 def _reset_context():
     saved = _context.get_current()
     yield
     _context.set_current(saved)
+
 
 def _install_ready_settings(tmp_path, **overrides):
     from dataclasses import replace
@@ -109,10 +115,12 @@ def _install_ready_settings(tmp_path, **overrides):
     _context.set_current(RuntimeContext(settings=settings, simulation=bool(overrides.get("_sim"))))
     return settings
 
+
 def _args(**kwargs):
     base = {"cmd": "tui", "sim": False, "json": False, "verbose": False}
     base.update(kwargs)
     return argparse.Namespace(**base)
+
 
 def _sliced_3mf(path, name="cube.gcode.3mf"):
     p = Path(path) / name
@@ -126,13 +134,16 @@ def _sliced_3mf(path, name="cube.gcode.3mf"):
         )
     return str(p)
 
+
 def _slicer_into_workdir(ns=None, **kwargs):
     return _sliced_3mf(ns.output)
+
 
 async def _settle(pilot):
     await pilot.pause()
     await pilot.app.workers.wait_for_complete()
     await pilot.pause()
+
 
 async def _pump(pilot, times=10, delay=0.02):
     """Give the poll worker real (short) wall time without waiting on workers."""
@@ -141,6 +152,7 @@ async def _pump(pilot, times=10, delay=0.02):
     for _ in range(times):
         await pilot.pause()
         await asyncio.sleep(delay)
+
 
 async def _wait_until(condition, pilot, timeout=5.0):
     import asyncio
@@ -151,10 +163,13 @@ async def _wait_until(condition, pilot, timeout=5.0):
         await pilot.pause()
         await asyncio.sleep(0.01)
 
+
 def _text(widget) -> str:
     return widget_text(widget)
 
+
 # --- MonitorService unit level (no pilot) ----------------------------------
+
 
 def test_monitor_terminal_states_match_the_cli_monitor():
     from bambu_cli.protocols.mqtt import TERMINAL_GCODE_STATES
@@ -162,6 +177,7 @@ def test_monitor_terminal_states_match_the_cli_monitor():
 
     assert terminal_gcode_states() is TERMINAL_GCODE_STATES
     assert set(TERMINAL_GCODE_STATES) == {"FINISH", "FAILED", "STOP", "IDLE"}
+
 
 def test_monitor_service_is_terminal():
     service = MonitorService(ScriptedStatus([_snap("RUNNING", 10)]))
@@ -171,6 +187,7 @@ def test_monitor_service_is_terminal():
     # An unreadable status is never terminal: we keep watching instead of
     # declaring a print finished because MQTT hiccuped.
     assert service.is_terminal(StatusSnapshot(ok=False, error="timeout")) is False
+
 
 def test_job_view_and_formatting():
     from datetime import datetime
@@ -192,7 +209,9 @@ def test_job_view_and_formatting():
     assert offline.percent is None
     assert offline.lines == ("Can't reach the printer", "boom")
 
+
 # --- pilot -----------------------------------------------------------------
+
 
 def _deps(monitor_provider, **kwargs):
     """Deps whose MONITOR polls ``monitor_provider``.
@@ -206,6 +225,7 @@ def _deps(monitor_provider, **kwargs):
         monitor_service=MonitorService(monitor_provider),
         **kwargs,
     )
+
 
 async def test_monitor_progresses_and_stops_on_terminal_state(tmp_path):
     _install_ready_settings(tmp_path)
@@ -232,6 +252,7 @@ async def test_monitor_progresses_and_stops_on_terminal_state(tmp_path):
         # And it really did poll three times (RUNNING, RUNNING, FINISH).
         assert settled == 3
 
+
 async def test_escape_detaches_without_stopping_anything(tmp_path):
     _install_ready_settings(tmp_path)
     provider = ScriptedStatus([_snap("RUNNING", 10)])
@@ -254,6 +275,7 @@ async def test_escape_detaches_without_stopping_anything(tmp_path):
     # ...and nothing was sent to the printer to stop the print.
     assert stop.calls == []
 
+
 async def test_monitor_survives_an_unreadable_status(tmp_path):
     _install_ready_settings(tmp_path)
     provider = ScriptedStatus([StatusSnapshot(ok=False, error="Printer unreachable (timeout)."), _snap("FINISH", 100)])
@@ -268,6 +290,7 @@ async def test_monitor_survives_an_unreadable_status(tmp_path):
         await _wait_until(lambda: screen.finished, pilot)
         assert provider.calls == 2
 
+
 async def test_m_does_not_stack_monitor_screens(tmp_path):
     _install_ready_settings(tmp_path)
     provider = ScriptedStatus([_snap("FINISH", 100)])
@@ -279,6 +302,7 @@ async def test_m_does_not_stack_monitor_screens(tmp_path):
         await pilot.press("ctrl+w")
         await _settle(pilot)
         assert sum(isinstance(s, MonitorScreen) for s in app.screen_stack) == 1
+
 
 async def test_full_sim_end_to_end_dashboard_to_finish(tmp_path):
     """Plan §7 acceptance: dashboard → n → presets → prepare → confirm → FINISH."""
@@ -583,3 +607,463 @@ async def test_monitor_displays_wifi_signal_and_updated_timestamp(tmp_path):
         await _wait_until(lambda: screen.finished, pilot)
         assert "Wi-Fi -48 dBm" in tree_text(screen.query_one("#topbar", TopBar))
         assert str(hero.border_subtitle) == "updated 14:32:05"
+
+
+def test_monitor_service_caches_default_status_provider_and_closes_cleanly(monkeypatch):
+    import bambu_cli.tui.services as tui_services
+
+    instances = []
+
+    class FakeStatusService:
+        def __init__(self):
+            self.fetches = 0
+            self.closes = 0
+            instances.append(self)
+
+        def fetch(self, args):
+            self.fetches += 1
+            return _snap("RUNNING", 10 * self.fetches)
+
+        def close(self):
+            self.closes += 1
+
+    monkeypatch.setattr(tui_services, "StatusService", FakeStatusService)
+
+    owned = MonitorService()
+    for _ in range(3):
+        snap = owned.poll(_args())
+        assert snap.ok is True
+    assert len(instances) == 1
+    assert instances[0].fetches == 3
+
+    owned.close()
+    owned.close()  # idempotent
+    assert instances[0].closes == 1
+
+    # An externally injected provider is NOT owned and must not be closed by MonitorService.close().
+    external = FakeStatusService()
+    unowned = MonitorService(external)
+    unowned.poll(_args())
+    unowned.close()
+    assert external.closes == 0
+
+
+async def test_monitor_screen_unmount_closes_owned_monitor_service(tmp_path, monkeypatch):
+    import bambu_cli.tui.services as tui_services
+
+    _install_ready_settings(tmp_path)
+    created = []
+
+    class FakeStatusService:
+        def __init__(self):
+            self.fetches = 0
+            self.closes = 0
+            created.append(self)
+
+        def fetch(self, args):
+            self.fetches += 1
+            return _snap("FINISH", 100)
+
+        def close(self):
+            self.closes += 1
+
+    monkeypatch.setattr(tui_services, "StatusService", FakeStatusService)
+
+    monitor_service = MonitorService()
+    deps = TuiDeps(
+        status_provider=ScriptedStatus([_snap("IDLE", 0)]),
+        monitor_service=monitor_service,
+        poll_interval=0.01,
+    )
+    app = PlateApp(_args(), deps)
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("ctrl+w")
+        await _settle(pilot)
+        assert isinstance(app.screen, MonitorScreen)
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert isinstance(app.screen, DashboardScreen)
+
+    assert len(created) == 1
+    assert created[0].closes == 1
+
+
+async def test_rapid_keys_malformed_telemetry_and_clean_shutdown(tmp_path):
+    """Malformed telemetry and rapid navigation/refresh/quit keys never crash or leak."""
+    _install_ready_settings(tmp_path)
+    malformed = StatusSnapshot(
+        ok=True,
+        raw={
+            "gcode_state": "RUNNING",
+            "mc_percent": "bad",
+            "bed_temper": "nan",
+            "nozzle_temper": float("inf"),
+            "layer_num": None,
+            "total_layer_num": "nope",
+            "mc_remaining_time": "NaN",
+        },
+        ams={
+            "units": [
+                "not-a-dict",
+                {
+                    "id": 0,
+                    "humidity": "nan",
+                    "temp": "inf",
+                    "trays": [
+                        "bad-tray",
+                        {"slot": 0, "type": None, "color": 12345, "remain": "nan", "empty": False},
+                    ],
+                },
+            ],
+            "external_tray": "bad-ext",
+        },
+    )
+    provider = ScriptedStatus([malformed, _snap("RUNNING", 50)])
+    app = PlateApp(_args(), _deps(provider, poll_interval=0.01))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        for key in ("ctrl+r", "ctrl+w", "ctrl+r", "escape", "ctrl+n", "escape", "ctrl+r", "ctrl+q"):
+            await pilot.press(key)
+            await pilot.pause()
+        await pilot.app.workers.wait_for_complete()
+    assert app.is_running is False
+
+
+def test_monitor_normalizes_lowercase_and_padded_gcode_state():
+    from datetime import datetime
+
+    from bambu_cli.tui.services import job_view
+
+    assert StatusSnapshot(ok=True, raw={"gcode_state": " finish "}).gcode_state == "FINISH"
+    assert StatusSnapshot(ok=True, raw={"gcode_state": ""}).gcode_state == "UNKNOWN"
+
+    service = MonitorService(ScriptedStatus([_snap("running", 10)]))
+    assert service.is_terminal(_snap("running", 10)) is False
+    assert service.is_terminal(_snap("finish", 100)) is True
+    assert service.is_terminal(_snap(" failed ", 50)) is True
+    assert service.is_terminal(_snap("stop", 0)) is True
+    assert service.is_terminal(_snap("idle", 0)) is True
+
+    watch = MonitorWatchState(expect_start=False)
+    assert watch.observe(_snap("running", 10)) == "active"
+    assert watch.observe(_snap("finish", 100)) == "finished"
+    assert watch.stopped is True
+
+    grace_watch = MonitorWatchState(expect_start=True, startup_grace_polls=2)
+    assert grace_watch.observe(_snap("idle", 0)) == "waiting_for_start"
+    assert grace_watch.observe(_snap("prepare", 0)) == "active"
+    assert grace_watch.observe(_snap("finish", 100)) == "finished"
+
+    for immediate_terminal in ("failed", "stop"):
+        immediate = MonitorWatchState(expect_start=True, startup_grace_polls=3)
+        assert immediate.observe(_snap(immediate_terminal, 0)) == "finished"
+
+    view = job_view(_snap("finish", 100), datetime(2026, 11, 6, 12, 0))
+    assert view.badge.label == "Finished"
+
+
+async def test_post_print_monitor_error_banner_during_startup_grace_and_stale_recovery(tmp_path):
+    """Unreadable status during startup grace shows the retry banner and tolerates stale IDLE until RUNNING."""
+    _install_ready_settings(tmp_path)
+    provider = ScriptedStatus(
+        [
+            StatusSnapshot(ok=False, error="Printer unreachable (timeout)."),
+            _snap("IDLE", 0),
+            _snap("RUNNING", 35),
+            _snap("FINISH", 100),
+        ]
+    )
+    app = PlateApp(_args(), _deps(provider, poll_interval=0.01, startup_grace_polls=3))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        app.open_monitor(expect_start=True)
+        await _wait_until(lambda: provider.calls >= 1 and isinstance(app.screen, MonitorScreen), pilot)
+        screen = app.screen
+        assert isinstance(screen, MonitorScreen)
+
+        await _wait_until(lambda: screen.polls >= 1, pilot)
+        screen.query_one("#job-progress", JobHero)
+        # First poll failed while waiting_for_start (or progressed fast); wait until finished and check transition.
+        await _wait_until(lambda: screen.finished, pilot)
+        assert screen.watch_phase == "finished"
+        assert provider.calls >= 4
+        assert "Finished: this job is over" in _text(screen.query_one("#monitor-hint", Static))
+
+    # Deterministic step-by-step gate to verify the exact waiting_for_start + ok=False hint & banner.
+    import threading
+
+    step_gate = threading.Event()
+    calls = {"n": 0}
+
+    class GatedStatus:
+        def fetch(self, _args):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return StatusSnapshot(ok=False, error="Printer unreachable (timeout).")
+            step_gate.wait(5)
+            return _snap("FINISH", 100)
+
+    app2 = PlateApp(_args(), _deps(GatedStatus(), poll_interval=30.0, startup_grace_polls=3))
+    try:
+        async with app2.run_test() as pilot:
+            await _settle(pilot)
+            app2.open_monitor(expect_start=True)
+            await _wait_until(
+                lambda: isinstance(app2.screen, MonitorScreen) and app2.screen.polls >= 1,
+                pilot,
+            )
+            screen2 = app2.screen
+            assert isinstance(screen2, MonitorScreen)
+            assert screen2.watch_phase == "waiting_for_start"
+            assert screen2.finished is False
+            assert str(screen2.query_one("#job-progress", JobHero).border_subtitle) == "press ctrl+r to retry"
+            assert "Status unavailable — still waiting for the job to start" in _text(
+                screen2.query_one("#monitor-hint", Static)
+            )
+            step_gate.set()
+            await pilot.press("escape")
+            await _settle(pilot)
+    finally:
+        step_gate.set()
+
+
+async def test_monitor_ctrl_r_mid_poll_and_clean_exit_without_service_close(tmp_path):
+    """ctrl+r mid-poll wakes immediately; escape/ctrl+q exit cleanly even if poll blocks and service lacks close()."""
+    import threading
+
+    _install_ready_settings(tmp_path)
+    poll1_started = threading.Event()
+    poll1_release = threading.Event()
+    poll2_started = threading.Event()
+    poll3_started = threading.Event()
+    poll3_release = threading.Event()
+
+    class BlockingMonitorService:
+        def __init__(self):
+            self.calls = 0
+
+        def poll(self, _args):
+            self.calls += 1
+            if self.calls == 1:
+                poll1_started.set()
+                poll1_release.wait(5)
+                return _snap("RUNNING", 15)
+            if self.calls == 2:
+                poll2_started.set()
+                return _snap("FINISH", 100)
+            poll3_started.set()
+            poll3_release.wait(5)
+            return _snap("RUNNING", 50)
+
+    service = BlockingMonitorService()
+    deps = TuiDeps(
+        status_provider=ScriptedStatus([_snap("IDLE", 0)]),
+        monitor_service=service,
+        poll_interval=30.0,
+    )
+    app = PlateApp(_args(), deps)
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            await pilot.press("ctrl+w")
+            await _wait_until(lambda: poll1_started.is_set(), pilot)
+            screen = app.screen
+            assert isinstance(screen, MonitorScreen)
+
+            # Pressing ctrl+r while poll 1 is active sets _wake_requested so the worker skips the 30s wait.
+            await pilot.press("ctrl+r")
+            poll1_release.set()
+            await _wait_until(lambda: poll2_started.is_set() and screen.finished, pilot)
+            assert service.calls == 2
+
+            # Pressing ctrl+r after terminal state restarts polling; pressing ctrl+q while poll 3 blocks exits cleanly.
+            await pilot.press("ctrl+r")
+            await _wait_until(lambda: poll3_started.is_set(), pilot)
+            await pilot.press("ctrl+q")
+            poll3_release.set()
+            await _settle(pilot)
+            # Screen has left; calling refresh_status or _apply afterwards must be a safe no-op.
+            screen.refresh_status()
+            screen._apply(_snap("RUNNING", 99), "active")
+    finally:
+        poll1_release.set()
+        poll3_release.set()
+    assert app.is_running is False
+
+
+async def test_monitor_post_unmount_noop_mid_poll_escape_and_call_from_thread_runtime_error(tmp_path):
+    """Post-Escape refresh/_apply inside run_test, mid-poll Escape, and RuntimeError on unmount are safe."""
+    import threading
+
+    _install_ready_settings(tmp_path)
+    poll_started = threading.Event()
+    poll_release = threading.Event()
+
+    class GatedMonitorService:
+        def __init__(self):
+            self.calls = 0
+
+        def poll(self, _args):
+            self.calls += 1
+            if self.calls == 1:
+                poll_started.set()
+                poll_release.wait(5)
+            return _snap("RUNNING", 25)
+
+    app = PlateApp(
+        _args(),
+        TuiDeps(
+            status_provider=ScriptedStatus([_snap("IDLE", 0)]),
+            monitor_service=GatedMonitorService(),
+            poll_interval=30.0,
+        ),
+    )
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            await pilot.press("ctrl+w")
+            await _wait_until(lambda: poll_started.is_set(), pilot)
+            monitor = app.screen
+            assert isinstance(monitor, MonitorScreen)
+
+            # Escape mid-poll sets stop and unmounts MonitorScreen before poll 1 returns.
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, DashboardScreen)
+            assert monitor._left_screen is True
+
+            # Unblocking poll 1 hits `if stop.is_set(): return` right after poll().
+            poll_release.set()
+            await pilot.app.workers.wait_for_complete()
+
+            # Post-unmount calls inside an active app session must be safe no-ops.
+            polls_before = monitor.polls
+            monitor.refresh_status()
+            monitor._apply(_snap("RUNNING", 99), "active")
+            assert monitor.polls == polls_before + 1
+
+            # Direct pre-set stop and unmount call_from_thread RuntimeError containment.
+            pre_stopped = threading.Event()
+            pre_stopped.set()
+            monitor._poll_worker(pre_stopped)
+
+            stop = threading.Event()
+            monitor._stop = stop
+            orig_cft = app.call_from_thread
+            try:
+                app.call_from_thread = lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("unmounted"))  # type: ignore[method-assign]
+                monitor._poll_worker(stop)
+            finally:
+                app.call_from_thread = orig_cft  # type: ignore[method-assign]
+            assert monitor._stop is None
+    finally:
+        poll_release.set()
+
+
+async def test_monitor_terminal_poll_and_ctrl_r_race_continues_polling(tmp_path):
+    """Pressing ctrl+r after terminal _apply sets finished=True but before _poll_worker checks _cond continues loop."""
+    import threading
+
+    _install_ready_settings(tmp_path)
+    snapshots = [_snap("FINISH", 100), _snap("RUNNING", 40), _snap("FINISH", 100)]
+    calls = {"n": 0}
+    poll1_ready = threading.Event()
+    poll1_release = threading.Event()
+
+    class RacingMonitorService:
+        def poll(self, _args):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                poll1_ready.set()
+                poll1_release.wait(5)
+            return snapshots[min(calls["n"] - 1, len(snapshots) - 1)]
+
+    app = PlateApp(
+        _args(),
+        TuiDeps(
+            status_provider=ScriptedStatus([_snap("IDLE", 0)]),
+            monitor_service=RacingMonitorService(),
+            poll_interval=0.01,
+        ),
+    )
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            await pilot.press("ctrl+w")
+            await _wait_until(lambda: poll1_ready.is_set() and isinstance(app.screen, MonitorScreen), pilot)
+            monitor = app.screen
+            assert isinstance(monitor, MonitorScreen)
+
+            orig_apply = monitor._apply
+            raced = {"done": False}
+
+            def racing_apply(snapshot, phase):
+                orig_apply(snapshot, phase)
+                if not raced["done"] and phase == "finished":
+                    raced["done"] = True
+                    # Simulates ctrl+r arriving on main thread before _poll_worker re-acquires _cond.
+                    monitor.refresh_status()
+
+            monitor._apply = racing_apply  # type: ignore[method-assign]
+            poll1_release.set()
+            await _wait_until(lambda: calls["n"] >= 3 and monitor.finished, pilot)
+            await pilot.app.workers.wait_for_complete()
+            assert raced["done"] is True
+            assert calls["n"] == 3
+            assert monitor.finished is True
+    finally:
+        poll1_release.set()
+
+
+async def test_monitor_unexpected_poll_exception_recovers_and_allows_ctrl_r_retry(tmp_path):
+    """Unexpected exception from poll() shows readable error + retry banner and resets _stop for ctrl+r."""
+    _install_ready_settings(tmp_path)
+
+    class FlakyMonitorService:
+        def __init__(self):
+            self.calls = 0
+
+        def poll(self, _args):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("socket exploded")
+            if self.calls == 2:
+                raise OSError("")
+            return _snap("FINISH", 100)
+
+    service = FlakyMonitorService()
+    app = PlateApp(
+        _args(),
+        TuiDeps(status_provider=ScriptedStatus([_snap("IDLE", 0)]), monitor_service=service, poll_interval=30.0),
+    )
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("ctrl+w")
+        await _settle(pilot)
+        screen = app.screen
+        assert isinstance(screen, MonitorScreen)
+        assert service.calls == 1
+        assert screen.finished is False
+        assert screen._stop is None
+        hero = screen.query_one("#job-progress", JobHero)
+        assert str(hero.border_subtitle) == "press ctrl+r to retry"
+        assert "Offline" in tree_text(screen.query_one("#topbar", TopBar))
+        hero_text = tree_text(hero)
+        assert "Can't reach the printer" in hero_text
+        assert "socket exploded" in hero_text
+
+        # Second ctrl+r triggers an exception with an empty message -> readable fallback message.
+        await pilot.press("ctrl+r")
+        await _settle(pilot)
+        assert service.calls == 2
+        assert screen._stop is None
+        assert str(hero.border_subtitle) == "press ctrl+r to retry"
+        assert "Monitor poll failed (OSError)." in tree_text(hero)
+
+        # Third ctrl+r succeeds and finishes cleanly.
+        await pilot.press("ctrl+r")
+        await _settle(pilot)
+        assert service.calls == 3
+        assert screen.finished is True
+        assert "Finished" in tree_text(hero)

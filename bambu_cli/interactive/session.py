@@ -312,7 +312,7 @@ def _step_material(args: argparse.Namespace, deps: GoDeps, state: WizardState) -
         for tray in inventory.trays:
             details = [display_safe(tray.material_type)]
             if tray.color:
-                details.append(f"#{tray.color}")
+                details.append(f"#{display_safe(tray.color)}")
             if tray.remain is not None:
                 details.append(f"{tray.remain}%")
             tag = "  (active)" if tray.active else ""

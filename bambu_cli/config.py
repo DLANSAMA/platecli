@@ -65,14 +65,13 @@ def sanitize_profile_filename(name):
 
 
 def has_unresolved_multi_printer(raw_cfg):
-    """Return True when ``raw_cfg`` has multiple valid profiles and no ``default_printer``."""
+    """Return True when ``raw_cfg`` has multiple profiles and no ``default_printer``."""
     if not is_multi_printer_config(raw_cfg):
         return False
     printers = raw_cfg.get("printers")
     if not isinstance(printers, dict):
         return False
-    valid_profiles = [name for name, entry in printers.items() if isinstance(entry, dict)]
-    if len(valid_profiles) <= 1:
+    if len(printers) <= 1:
         return False
     default_name = raw_cfg.get("default_printer")
     default_name = default_name.strip() or None if isinstance(default_name, str) else None
@@ -265,6 +264,29 @@ def read_config_json(path):
     if not isinstance(data, dict):
         raise ValueError("config.json must contain a JSON object")
     return data
+
+
+def simulation_slicer_paths():
+    """``orca_slicer`` / ``profiles_dir`` for a ``--sim`` run.
+
+    Simulation fakes the printer, not the slicer, so local slicing still needs
+    these two. Only they are read: no address, serial or credential reaches a
+    simulated run, and a missing or malformed config falls back to detection
+    instead of failing. A path that is not found stays ``""`` ("not configured").
+    """
+    from bambu_cli.paths import expand_path as _expand_path
+
+    try:
+        cfg = read_config_json(CONFIG_PATH)
+    except (OSError, ValueError):
+        cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    paths = {}
+    for key, detect in (("orca_slicer", detect_orca_slicer), ("profiles_dir", detect_profiles_dir)):
+        configured = cfg.get(key)
+        paths[key] = _expand_path(configured) if isinstance(configured, str) and configured else (detect() or "")
+    return paths
 
 
 def load_config(exit_on_fail=True, printer_name=None, allow_unresolved_multi=False):
@@ -624,9 +646,12 @@ def apply_config(cfg, printer_name=None):
     """
     from bambu_cli.context import RuntimeContext, Settings, get_current, set_current
 
-    if not cfg:
+    if not cfg and not (isinstance(printer_name, str) and printer_name.strip()):
         return
     effective_cfg, active_printer = resolve_printer_config(cfg, printer_name=printer_name)
+    raw_fp = effective_cfg.get("cert_fingerprint")
+    if raw_fp is not None and not isinstance(raw_fp, str):
+        raise ConfigError(f"config 'cert_fingerprint' must be a string, not {type(raw_fp).__name__}")
     settings = Settings.from_config(effective_cfg, printer_name=active_printer)
     if settings.insecure_tls:
         logger.warning(

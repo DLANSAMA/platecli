@@ -36,7 +36,14 @@ from bambu_cli.constants import (
     MIN_NOZZLE_TEMP_C,
 )
 from bambu_cli.context import RuntimeContext
-from bambu_cli.errors import CommandUnconfirmed, PrinterConnectionError, abort
+from bambu_cli.errors import (
+    BambuError,
+    CommandUnconfirmed,
+    PrinterConnectionError,
+    PrinterStatusIncomplete,
+    TLSError,
+    abort,
+)
 from bambu_cli.logging_utils import logger, safe_log_error
 from bambu_cli.utils import emit_json, get_sequence_id
 
@@ -68,6 +75,13 @@ def _resolve_ams_target(args) -> tuple[int, int, int]:
 
 def _validate_nozzle_temp(temp: int, flag: str) -> int:
     """Validate a nozzle temperature against the physical safety bounds (0-350 °C)."""
+    if isinstance(temp, bool):
+        abort(
+            f"Invalid {flag} {temp!r}: must be an integer between {MIN_NOZZLE_TEMP_C} and {MAX_NOZZLE_TEMP_C} °C.",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="config",
+            extra={"temp": temp},
+        )
     value = int(temp)
     if not MIN_NOZZLE_TEMP_C <= value <= MAX_NOZZLE_TEMP_C:
         abort(
@@ -131,7 +145,15 @@ def _observe(printer, predicate, *, attempts=5):
     for attempt in range(attempts):
         if attempt:
             time.sleep(AMS_POLL_INTERVAL)
-        data = printer.status()
+        try:
+            try:
+                data = printer.status()
+            except PrinterStatusIncomplete:
+                data = printer.status(require_complete=False)
+        except TLSError:
+            raise
+        except BambuError:
+            continue
         if isinstance(data, dict) and predicate(data):
             return data
     return None
@@ -316,12 +338,18 @@ def cmd_ams_change(args, ctx=None):
     # curr_temp: the printer's current nozzle temperature; Bambu Studio passes
     # 210 when it does not know better. Without --temp the target is the
     # current temperature (feed at whatever the printer is already at).
-    data = printer.status()
+    try:
+        try:
+            data = printer.status()
+        except PrinterStatusIncomplete:
+            data = printer.status(require_complete=False)
+    except PrinterStatusIncomplete:
+        data = None
     curr_temp = 210
     if isinstance(data, dict) and data.get("nozzle_temper") is not None:
         try:
             curr_temp = int(data["nozzle_temper"])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             curr_temp = 210
     tar_temp = validated_temp if validated_temp is not None else curr_temp
 

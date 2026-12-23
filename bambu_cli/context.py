@@ -177,8 +177,19 @@ class Settings:
         except Exception:
             pass
 
-        orca_slicer = _expand_path(cfg.get("orca_slicer", default_orca))
-        profiles_dir = _expand_path(cfg.get("profiles_dir", default_profiles))
+        from bambu_cli.errors import ConfigError
+
+        raw_orca = cfg.get("orca_slicer", default_orca)
+        if raw_orca is not None and not isinstance(raw_orca, str):
+            raise ConfigError(f"config 'orca_slicer' must be a string, not {type(raw_orca).__name__}.")
+        raw_profiles = cfg.get("profiles_dir", default_profiles)
+        if raw_profiles is not None and not isinstance(raw_profiles, str):
+            raise ConfigError(f"config 'profiles_dir' must be a string, not {type(raw_profiles).__name__}.")
+        raw_fp = cfg.get("cert_fingerprint")
+        if raw_fp is not None and not isinstance(raw_fp, str):
+            raise ConfigError(f"config 'cert_fingerprint' must be a string, not {type(raw_fp).__name__}.")
+        orca_slicer = _expand_path(raw_orca)
+        profiles_dir = _expand_path(raw_profiles)
         raw_model = cfg.get("model", cfg.get("printer_model", "P1P"))
         # Resolve product names ("A1 mini" -> "A1M"). An unrecognised name is kept
         # as typed, never replaced with a default: the slicer refuses it by name
@@ -208,7 +219,7 @@ class Settings:
             # NOT sneak through truthy and disable TLS validation. The camera
             # switches below use the same strict reader.
             insecure_tls=_coerce_insecure_tls(cfg.get("insecure_tls", False)),
-            cert_fingerprint=cfg.get("cert_fingerprint"),
+            cert_fingerprint=raw_fp,
             orca_slicer=orca_slicer,
             profiles_dir=profiles_dir,
             printer_model=printer_model,

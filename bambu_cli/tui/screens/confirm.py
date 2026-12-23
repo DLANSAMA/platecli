@@ -309,7 +309,13 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         cleanup_workdir(self._state)
         self._owns = False
         uploaded_msg = _UPLOADED_MESSAGE if self._capabilities.can_start_print else _UPLOADED_ONLY_MESSAGE
-        self.dismiss(ConfirmOutcome(PRINTED if confirm else UPLOADED, _PRINTED_MESSAGE if confirm else uploaded_msg))
+        self.dismiss(
+            ConfirmOutcome(
+                PRINTED if confirm else UPLOADED,
+                _PRINTED_MESSAGE if confirm else uploaded_msg,
+                ams_mismatch=self._ams_mismatch,
+            )
+        )
 
     def _set_app_job_in_flight(self, value: bool) -> None:
         setter = getattr(self.app, "set_job_in_flight", None)

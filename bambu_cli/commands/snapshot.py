@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import http.client
+import ipaddress
 import json
 import os
 import re
@@ -45,6 +47,7 @@ from bambu_cli.protocols.camera import (
 from bambu_cli.utils import _ensure_parent_dir, emit_json, emit_json_error
 
 _CONTAINER_PORT_RE = re.compile(r"^\d{1,5}(-\d{1,5})?(/(tcp|udp|sctp))?$", re.IGNORECASE)
+_HOST_PORT_RE = re.compile(r"^\d{1,5}(-\d{1,5})?$")
 _MAX_SNAPSHOT_BYTES = 50 * 1024 * 1024  # 50 MiB safety limit for streamer responses
 
 
@@ -64,14 +67,23 @@ def _is_valid_port_number(token):
 
 def _camera_port_is_valid(camera_port):
     """True if ``camera_port`` is a usable docker ``-p`` value."""
-    if not camera_port:
+    if not camera_port or not isinstance(camera_port, str):
         return False
-    container = camera_port.split(":")[-1]
-    match = _CONTAINER_PORT_RE.match(container)
-    if not match:
+    parts = camera_port.split(":")
+    container = parts[-1]
+    if not _CONTAINER_PORT_RE.match(container):
         return False
     port_spec = container.split("/", 1)[0]
-    return all(_is_valid_port_number(p) for p in port_spec.split("-"))
+    if not all(_is_valid_port_number(p) for p in port_spec.split("-")):
+        return False
+    if len(parts) >= 2:
+        host_port = parts[-2]
+        if not (len(parts) >= 3 and host_port == ""):
+            if not _HOST_PORT_RE.match(host_port):
+                return False
+            if not all(_is_valid_port_number(p) for p in host_port.split("-")):
+                return False
+    return True
 
 
 def _camera_bind_host(camera_port):
@@ -83,7 +95,14 @@ def _camera_bind_host(camera_port):
 
 
 def _bind_is_loopback(host):
-    return host.startswith("127.") or host in ("localhost", "::1")
+    if not isinstance(host, str):
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def streamer_is_allowed(settings, args=None) -> bool:
@@ -187,10 +206,21 @@ def _abort_snapshot_too_large(outpath: str) -> None:
     )
 
 
+def _is_valid_jpeg(data: object) -> bool:
+    """True if *data* is non-empty bytes framed by JPEG SOI/EOI markers."""
+    return isinstance(data, (bytes, bytearray)) and data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9")
+
+
 def _require_localhost_streamer_url(args, streamer_url, outpath):
     """Fail closed unless the configured camera streamer URL targets localhost."""
-    parsed = urlparse(streamer_url)
-    if parsed.scheme not in ("http", "https") or parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+    try:
+        parsed = urlparse(streamer_url)
+        scheme = parsed.scheme
+        host = parsed.hostname
+    except ValueError:
+        scheme = None
+        host = None
+    if scheme not in ("http", "https") or host not in ("localhost", "127.0.0.1", "::1"):
         message = "Security Error: camera_stream_url must point to localhost."
         safe_log_error(message)
         abort(
@@ -230,7 +260,7 @@ def _write_snapshot_atomic(outpath, data):
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         os.replace(temp_path, outpath)
-    except Exception:
+    except BaseException:
         if os.path.exists(temp_path):
             try:
                 os.unlink(temp_path)
@@ -299,12 +329,13 @@ def cmd_snapshot(
             failed_step="validate",
             output=outpath,
         )
-        raise
 
     _fallback_reason = ""
     _frame = None
     model = resolve_model(getattr(ctx.settings, "printer_model", None))
-    if model is not None and not model.direct_camera:
+    if getattr(ctx, "simulation", False) is True and grab_frame is None:
+        _fallback_reason = "simulation mode has no camera"
+    elif model is not None and not model.direct_camera:
         _fallback_reason = f"{model.short_name} uses RTSP"
         logger.debug(f"Skipping direct camera grab for RTSP model {model.short_name}.")
     else:
@@ -476,18 +507,14 @@ def cmd_snapshot(
         for _ in range(30):
             try:
                 with _urlopen(req, timeout=1) as resp:
-                    if resp.status == 200:
+                    if getattr(resp, "status", None) == 200:
                         candidate = resp.read(_MAX_SNAPSHOT_BYTES + 1)
                         if len(candidate) > _MAX_SNAPSHOT_BYTES:
                             _abort_snapshot_too_large(outpath)
-                        if (
-                            isinstance(candidate, (bytes, bytearray))
-                            and candidate.startswith(b"\xff\xd8")
-                            and candidate.endswith(b"\xff\xd9")
-                        ):
+                        if _is_valid_jpeg(candidate):
                             captured_data = bytes(candidate)
                             break
-            except (urllib.error.URLError, TimeoutError):
+            except (urllib.error.URLError, http.client.HTTPException, OSError):
                 pass
             _sleep(0.5)
     elif not config_exposed and ports_line:
@@ -499,10 +526,49 @@ def cmd_snapshot(
             data = captured_data
         else:
             req = urllib.request.Request(streamer_url, headers={"User-Agent": "Mozilla/5.0"})
-            with _urlopen(req, timeout=DEFAULT_NETWORK_TIMEOUT) as resp:
-                data = resp.read(_MAX_SNAPSHOT_BYTES + 1)
-                if len(data) > _MAX_SNAPSHOT_BYTES:
-                    _abort_snapshot_too_large(outpath)
+            try:
+                with _urlopen(req, timeout=DEFAULT_NETWORK_TIMEOUT) as resp:
+                    status = getattr(resp, "status", None)
+                    if isinstance(status, int) and not isinstance(status, bool) and status != 200:
+                        message = f"Camera streamer returned HTTP {status}."
+                        emit_json_error(
+                            args,
+                            "snapshot",
+                            EXIT_NETWORK_ERROR,
+                            message,
+                            failed_step="streamer",
+                            output=outpath,
+                            camera_image=camera_image,
+                        )
+                    data = resp.read(_MAX_SNAPSHOT_BYTES + 1)
+                    if len(data) > _MAX_SNAPSHOT_BYTES:
+                        _abort_snapshot_too_large(outpath)
+                    if not _is_valid_jpeg(data):
+                        if not data:
+                            message = "Camera streamer returned an empty response."
+                        else:
+                            message = "Camera streamer did not return a valid JPEG frame."
+                        emit_json_error(
+                            args,
+                            "snapshot",
+                            EXIT_NETWORK_ERROR,
+                            message,
+                            failed_step="streamer",
+                            output=outpath,
+                            camera_image=camera_image,
+                        )
+            except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+                message = f"Snapshot network error: {e}"
+                logger.info(f"   Make sure the {camera_image} Docker container is running and reachable.")
+                emit_json_error(
+                    args,
+                    "snapshot",
+                    EXIT_NETWORK_ERROR,
+                    message,
+                    failed_step="streamer",
+                    output=outpath,
+                    camera_image=camera_image,
+                )
         _write_snapshot_atomic(outpath, data)
         size = os.path.getsize(outpath)
         captured_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -523,18 +589,6 @@ def cmd_snapshot(
                     docker_container=container_name,
                 )
             )
-    except urllib.error.URLError as e:
-        message = f"Snapshot network error: {e}"
-        logger.info(f"   Make sure the {camera_image} Docker container is running and reachable.")
-        emit_json_error(
-            args,
-            "snapshot",
-            EXIT_NETWORK_ERROR,
-            message,
-            failed_step="streamer",
-            output=outpath,
-            camera_image=camera_image,
-        )
     except OSError as e:
         message = f"Snapshot file error: {_exception_for_message(e)}"
         emit_json_error(

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import http.client
 import os
 import shutil
 import tempfile
+import urllib.error
 import zipfile
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,6 +21,7 @@ from bambu_cli.constants import (
     EXIT_COMMAND_ERROR,
     EXIT_CONFIG_ERROR,
     EXIT_FILE_ERROR,
+    EXIT_NETWORK_ERROR,
     PRINT_READY_EXTENSIONS,
     SLICEABLE_EXTENSIONS,
 )
@@ -75,14 +78,17 @@ from bambu_cli.job.support import (
 from bambu_cli.jsonio import redact_url_credentials as _redact_url_credentials
 from bambu_cli.logging_utils import logger
 from bambu_cli.mesh import inspect_3mf
+from bambu_cli.netsafety import BlockedAddressError
 from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printables import is_printables_url
-from bambu_cli.printer_models import dual_nozzle_slice_refusal
+from bambu_cli.printer_models import dual_nozzle_slice_refusal, get_model
 from bambu_cli.slicer import SliceResult, _directory_input_message, _is_directory_input, _validate_slice_options
 from bambu_cli.slicer.orientation import asks_to_turn, presliced_refusal
+from bambu_cli.slicer.profiles import validate_quality_choice
+from bambu_cli.textsafe import display_safe
 
 
 @dataclass(frozen=True)
@@ -264,6 +270,13 @@ def _validate_job_inputs(state: _JobState) -> None:
     slice_option_error = _validate_slice_options(args)
     if slice_option_error:
         _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, slice_option_error)
+    raw_quality = getattr(args, "quality", None)
+    if raw_quality is not None:
+        model_info = get_model(state.ctx.settings.printer_model)
+        model_code = model_info.token if model_info is not None else "P1P"
+        quality_error, _, _ = validate_quality_choice(raw_quality, model_code=model_code)
+        if quality_error:
+            _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, quality_error)
     try:
         state.orientation_requested = asks_to_turn(args)
     except BambuError as exc:
@@ -439,7 +452,7 @@ def _download_url_source(state: _JobState) -> None:
     if selected_file is not None:
         download_ns.file = selected_file
     try:
-        download_result = state.steps.get_download()(download_ns)
+        download_result = call_with_control(state.steps.get_download(), download_ns, control=state.control)
     except BambuError as exc:
         detail = _last_error_for("download", state.ctx, exc)
         _emit_job_failure(
@@ -676,7 +689,7 @@ def _prepare_sliceable_source(state: _JobState) -> bool:
         return True
     try:
         slice_ns = _slice_args_for_job(state.source_path, args, state.workdir)
-        slice_result = state.steps.get_slice()(slice_ns)
+        slice_result = call_with_control(state.steps.get_slice(), slice_ns, control=state.control)
     except BambuError as exc:
         summary["printable_path"] = state.source_path
         detail = _last_error_for("slice", state.ctx, exc)
@@ -783,6 +796,8 @@ def _upload_printable(state: _JobState) -> str:
         json=False,
         progress=not getattr(args, "json", False),
         _resolved_paths=True,
+        upload_timeout=_namespace_get(args, "upload_timeout", None),
+        network_timeout=_namespace_get(args, "network_timeout", None),
     )
     cached = state.threemf_cache
     if (
@@ -861,6 +876,8 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
                 skip_flow_cali=getattr(args, "skip_flow_cali", False),
                 plate=summary.get("plate") or getattr(args, "plate", None),
                 printer=_namespace_get(args, "printer"),
+                command_timeout=_namespace_get(args, "command_timeout", None),
+                network_timeout=_namespace_get(args, "network_timeout", None),
                 json=False,
             )
         )
@@ -901,6 +918,11 @@ def _handle_list_files(state: _JobState) -> None:
         max_download_mb_error = _max_download_mb_error(args)
         if max_download_mb_error:
             _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, max_download_mb_error)
+        if _is_http_url(state.source) and not is_printables_url(state.source):
+            unsupported_ext = _known_unsupported_download_extension(urlparse(state.source).path)
+            if unsupported_ext:
+                summary["extension"] = unsupported_ext
+                _job_fail(args, summary, "validate", EXIT_FILE_ERROR, _unsupported_download_message(unsupported_ext))
     try:
         catalog = inspect_source_catalog(
             state.source,
@@ -915,8 +937,34 @@ def _handle_list_files(state: _JobState) -> None:
             error=str(exc),
         )
         raise
+    except urllib.error.HTTPError as exc:
+        message = f"Download failed: HTTP Error {exc.code} ({display_safe(exc.reason)})"
+        if exc.code == 404:
+            logger.info("   The requested file or model does not exist. Check that the URL is correct.")
+        elif exc.code == 403:
+            logger.info("   Access is forbidden. Printables or the host may be blocking automated requests.")
+        try:
+            exc.close()
+        except Exception:
+            pass
+        summary["http_status"] = exc.code
+        _job_fail(args, summary, "download", EXIT_NETWORK_ERROR, message)
+    except (urllib.error.URLError, http.client.HTTPException) as exc:
+        blocked = exc if isinstance(exc, BlockedAddressError) else getattr(exc, "reason", None)
+        if isinstance(blocked, BlockedAddressError):
+            message = (
+                f"Refusing to download from {blocked.host}: it resolves only to private or local addresses "
+                f"({', '.join(blocked.addresses)})."
+            )
+            if not state.ctx.settings.allow_private_ips:
+                message += " Pass --allow-private-ips to allow a LAN download."
+            summary["blocked_addresses"] = blocked.addresses
+            _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, message)
+        message = f"Network error during download: {exc}"
+        logger.info("   Please check your internet connection or verify the domain name resolves correctly.")
+        _job_fail(args, summary, "download", EXIT_NETWORK_ERROR, message)
     except (ValueError, OSError) as exc:
-        _job_fail(args, summary, "extract", EXIT_FILE_ERROR, str(exc))
+        _job_fail(args, summary, "extract", EXIT_FILE_ERROR, _exception_for_message(exc))
     emit_file_catalog(args, summary["command"], catalog)
 
 
@@ -974,7 +1022,10 @@ def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
         if held_printer is not None:
             release_mqtt = getattr(held_printer, "release_mqtt", None)
             if callable(release_mqtt):
-                release_mqtt()
+                try:
+                    release_mqtt()
+                except Exception:
+                    pass
         if os.environ.get("BAMBU_KEEP_WORKDIR") != "1":
             for temp_dir in state.temp_dirs:
                 if temp_dir and os.path.exists(temp_dir):

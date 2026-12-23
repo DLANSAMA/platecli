@@ -120,10 +120,10 @@ _HEATERS = {
 }
 # Any heater M-code before a ';' comment (including signed M+104, leading comments,
 # spaced line numbers, or preceding words like T0 / G28).
-_HEATER_CODE = re.compile(rb"[Mm][ \t]*\+?0*1(?:04|09|40|41|90|91)(?![0-9])")
+_HEATER_CODE = re.compile(rb"[Mm][ \t\x0b\x0c]*\+?0*1(?:04|09|40|41|90|91)(?![0-9])")
 # Used when a chunk contains '(' so lines with parenthesized comments between M and
 # digits (M(c)104) or semicolons inside parentheses ((;) M140) are never skipped.
-_HEATER_OR_PAREN = re.compile(rb"[Mm][ \t]*\+?0*1(?:04|09|40|41|90|91)(?![0-9])|\(")
+_HEATER_OR_PAREN = re.compile(rb"[Mm][ \t\x0b\x0c]*\+?0*1(?:04|09|40|41|90|91)(?![0-9])|\(")
 # The number a comment word starts with ("S999", "S999x"); signs and exponents do not count.
 _LEADING_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
 
@@ -232,6 +232,11 @@ def _code_problem(stripped: str, paren_comments: list[tuple[int, str]], comment:
     return _comment_problem(comment, heater) if comment else None
 
 
+def _has_disallowed_control_chars(gcode: str) -> bool:
+    """True when *gcode* contains any ASCII control char other than tab, CR, or LF."""
+    return any((ord(ch) < 0x20 and ch not in "\t\r\n") or ord(ch) == 0x7F for ch in gcode)
+
+
 def heater_problem(gcode):
     """Why ``gcode`` would set a heater past the limits, or None.
 
@@ -245,6 +250,8 @@ def heater_problem(gcode):
     """
     if not gcode.isascii():
         return "G-code must be plain ASCII."
+    if _has_disallowed_control_chars(gcode):
+        return "G-code must not contain control characters."
     code, _, comment = gcode.partition(";")
     stripped, paren_comments, paren_error = _strip_paren_comments(code)
     if paren_error:

@@ -338,3 +338,130 @@ def test_remote_path_injection_rejected(monkeypatch, local_file, tmp_path):
     # list_files
     assert printer.list_files("/model/\r\n") is None
     assert printer.list_files("/model/\0") is None
+
+
+@pytest.mark.parametrize(
+    "rest_err",
+    [
+        "502 REST not implemented",
+        "504 Command not implemented for that parameter",
+    ],
+)
+def test_rest_5xx_fallback_deletes_partial_calls_on_resume_0_and_uploads_from_zero(
+    monkeypatch, local_file, sleeps, rest_err
+):
+    calls, sleep = sleeps
+    path = local_file(2048)
+    resume_offsets = []
+
+    ftp_fail = FakeFTP(size_script=[1024], storbinary_script=[OSError("connection reset")])
+    ftp_probe = ftp_fail
+    ftp_retry = FakeFTP(
+        size_script=[2048],
+        storbinary_script=[ftplib.error_perm(rest_err), None],
+    )
+    factory = FakeFTPFactory([ftp_fail, ftp_probe, ftp_retry])
+    _patch_ftp(monkeypatch, factory)
+
+    printer = make_printer()
+    assert printer.upload_file(path, "/model/job.gcode", on_resume=resume_offsets.append, sleep=sleep) is True
+    assert printer.last_size_verified is True
+    assert resume_offsets == [1024, 0]
+    assert ftp_retry.deleted == ["/model/job.gcode"]
+    assert len(ftp_retry.stor_calls) == 2
+    assert ftp_retry.stor_calls[0] == {"remote_path": "/model/job.gcode", "rest": 1024, "offset": 1024}
+    assert ftp_retry.stor_calls[1] == {"remote_path": "/model/job.gcode", "rest": None, "offset": 0}
+    assert calls
+
+
+def test_rest_fallback_suppresses_delete_error_and_does_not_loop_when_rest_none_fails(monkeypatch, local_file, sleeps):
+    from bambu_cli.errors import UploadError
+
+    _, sleep = sleeps
+    path = local_file(2048)
+    resume_offsets = []
+
+    class DeleteErrorFTP(FakeFTP):
+        def delete(self, path):
+            self.deleted.append(path)
+            raise OSError("delete socket glitch")
+
+    ftp_fail = FakeFTP(size_script=[1024], storbinary_script=[OSError("connection reset")])
+    ftp_retry = DeleteErrorFTP(
+        size_script=[2048],
+        storbinary_script=[ftplib.error_perm("502 REST not implemented"), None],
+    )
+    _patch_ftp(monkeypatch, FakeFTPFactory([ftp_fail, ftp_fail, ftp_retry]))
+
+    printer = make_printer()
+    assert printer.upload_file(path, "/model/job.gcode", on_resume=resume_offsets.append, sleep=sleep) is True
+    assert resume_offsets == [1024, 0]
+    assert ftp_retry.deleted == ["/model/job.gcode"]
+    assert ftp_retry.stor_calls[1] == {"remote_path": "/model/job.gcode", "rest": None, "offset": 0}
+
+    # When rest=None itself fails with 502 error_perm, must raise UploadError without looping.
+    ftp_perm_on_zero = FakeFTP(
+        storbinary_script=[ftplib.error_perm("502 Command not implemented")] * 3,
+    )
+    _patch_ftp(monkeypatch, FakeFTPFactory([ftp_perm_on_zero]))
+    with pytest.raises(UploadError, match="502 Command not implemented"):
+        printer.upload_file(path, "/model/job.gcode", sleep=sleep)
+    assert len(ftp_perm_on_zero.stor_calls) == 1
+
+    # Also if the fallback upload (rest=None) after a 502 REST failure fails with 502, must not loop.
+    ftp_fail2 = FakeFTP(size_script=[1024], storbinary_script=[OSError("connection reset")])
+    ftp_perm_fallback = FakeFTP(
+        storbinary_script=[
+            ftplib.error_perm("502 REST not implemented"),
+            ftplib.error_perm("502 STOR not implemented"),
+            None,
+        ],
+    )
+    _patch_ftp(monkeypatch, FakeFTPFactory([ftp_fail2, ftp_fail2, ftp_perm_fallback]))
+    with pytest.raises(UploadError, match="502 STOR not implemented"):
+        printer.upload_file(path, "/model/job.gcode", sleep=sleep)
+    assert len(ftp_perm_fallback.stor_calls) == 2
+
+
+def test_non_rest_perm_error_during_resume_raises_immediately_without_fallback(monkeypatch, local_file, sleeps):
+    from bambu_cli.errors import AuthError, UploadError
+
+    _, sleep = sleeps
+    path = local_file(2048)
+
+    for err_msg, exc_cls in (
+        ("550 Permission denied", UploadError),
+        ("550 Access restricted", UploadError),
+        ("530 Login incorrect", AuthError),
+    ):
+        resume_offsets = []
+        ftp_fail = FakeFTP(size_script=[1024], storbinary_script=[OSError("connection reset")])
+        ftp_retry = FakeFTP(storbinary_script=[ftplib.error_perm(err_msg), None])
+        _patch_ftp(monkeypatch, FakeFTPFactory([ftp_fail, ftp_fail, ftp_retry]))
+
+        printer = make_printer()
+        with pytest.raises(exc_cls):
+            printer.upload_file(path, "/model/job.gcode", on_resume=resume_offsets.append, sleep=sleep)
+        assert resume_offsets == [1024]
+        assert ftp_retry.deleted == []
+        assert len(ftp_retry.stor_calls) == 1
+
+
+def test_oversized_remote_on_attempt_1_calls_on_resume_0_on_retry(monkeypatch, local_file, sleeps):
+    calls, sleep = sleeps
+    filesize = 1024
+    path = local_file(filesize)
+    resume_offsets = []
+
+    ftp = FakeFTP(size_script=[filesize + 1, filesize])
+    _patch_ftp(monkeypatch, FakeFTPFactory([ftp]))
+
+    printer = make_printer()
+    assert printer.upload_file(path, "/model/job.gcode", on_resume=resume_offsets.append, sleep=sleep) is True
+    assert printer.last_size_verified is True
+    assert resume_offsets == [0]
+    assert len(ftp.stor_calls) == 2
+    assert ftp.stor_calls[1]["rest"] is None
+    assert ftp.stor_calls[1]["offset"] == 0
+    assert "/model/job.gcode" in ftp.deleted
+    assert calls

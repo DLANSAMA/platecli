@@ -1,10 +1,10 @@
 """The platecli colour themes (view layer only).
 
 ``platecli`` is the default: a dark theme in the project's teal, from the
-social card. ``platecli-light`` is its light twin, for anyone who switches theme
-from the command palette (ctrl+p) or starts with ``TEXTUAL_THEME=platecli-light``
-(Textual's own variable; see ``resolve_theme``). Every colour the TUI draws comes from these
-theme variables, except an AMS swatch, which is the filament's own colour.
+social card. ``platecli-light`` is its light twin, selected by starting with
+``TEXTUAL_THEME=platecli-light`` (Textual's own variable; see ``resolve_theme``).
+Every colour the TUI draws comes from these theme variables, except an AMS
+swatch, which is the filament's own colour.
 """
 
 from __future__ import annotations

@@ -58,7 +58,7 @@ def _status_event(p, event):
     return StatusEvent(
         event=event,
         command="status",
-        gcode_state=p.get("gcode_state", "UNKNOWN"),
+        gcode_state=str(p.get("gcode_state") or "UNKNOWN"),
         mc_percent=_coerce_int(p.get("mc_percent", 0)),
         alerts=contract_alerts,
     ).to_payload(
@@ -109,13 +109,28 @@ def monitor_status(args, printer):
     # Set once the broker accepted us (or a report arrived, which proves it).
     connected = threading.Event()
     refused_rc: list = [None]
+    setup_error: list[str | None] = [None]
 
     def on_connect(client, userdata, flags, rc, properties=None):
         if rc == 0:
+            was_connected = connected.is_set()
             connected.set()
-            client.subscribe(f"device/{printer.serial}/report")
-            push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
-            client.publish(f"device/{printer.serial}/request", push)
+            try:
+                client.subscribe(f"device/{printer.serial}/report")
+                push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
+                info = client.publish(f"device/{printer.serial}/request", push)
+            except Exception as exc:
+                logger.warning(display_safe(f"MQTT monitor subscribe/publish failed: {exc}"))
+                if not was_connected:
+                    setup_error[0] = f"Could not start MQTT status monitor: {exc}"
+                    received_terminal.set()
+                return
+            pub_rc = getattr(info, "rc", 0)
+            if isinstance(pub_rc, int) and not isinstance(pub_rc, bool) and pub_rc != 0:
+                logger.warning(f"MQTT monitor publish returned rc={pub_rc}")
+                if not was_connected:
+                    setup_error[0] = f"Could not start MQTT status monitor (publish rc={pub_rc})."
+                    received_terminal.set()
         else:
             logger.error(display_safe(format_mqtt_connect_error(rc)))
             refused_rc[0] = rc
@@ -149,6 +164,7 @@ def monitor_status(args, printer):
                             userdata["progress"] = None
                         if "progress" not in userdata:
                             try:  # pragma: no cover -- rich TTY progress UI
+                                from rich.console import Console
                                 from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
 
                                 progress = Progress(
@@ -159,6 +175,7 @@ def monitor_status(args, printer):
                                     TextColumn("{task.description}"),
                                     "•",
                                     TimeElapsedColumn(),
+                                    console=Console(stderr=True),
                                     transient=True,
                                 )
                                 progress.start()
@@ -222,16 +239,22 @@ def monitor_status(args, printer):
     except KeyboardInterrupt:
         logger.info("\n🛑 Monitor loop stopped by user.")
     finally:
+        _teardown_mqtt_client(client)
         if userdata.get("progress"):
             try:
                 userdata["progress"].stop()
             except Exception:
                 pass
-        _teardown_mqtt_client(client)
     if refused_rc[0] is not None:
         # Exit 0 with no events here used to be indistinguishable from success.
         raise PrinterConnectionError(
             display_safe(format_mqtt_connect_error(refused_rc[0])),
+            exit_code=EXIT_NETWORK_ERROR,
+            failed_step="mqtt",
+        )
+    if setup_error[0] is not None:
+        raise PrinterConnectionError(
+            display_safe(setup_error[0]),
             exit_code=EXIT_NETWORK_ERROR,
             failed_step="mqtt",
         )

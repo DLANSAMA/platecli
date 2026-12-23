@@ -61,12 +61,15 @@ def _zip_model_candidates(archive) -> list[tuple[int, zipfile.ZipInfo, str, str]
     """Collect safe, non-empty, non-symlink model/print members from *archive*."""
     candidates: list[tuple[int, zipfile.ZipInfo, str, str]] = []
     for index, info in enumerate(archive.infolist()):
-        if info.is_dir() or info.file_size <= 0:
+        if info.is_dir() or info.filename.endswith(("/", "\\")) or info.file_size <= 0:
             continue
         mode = (info.external_attr >> 16) & 0o170000
         if mode == 0o120000:  # Symlink entries are not model files.
             continue
-        filename = _sanitize_download_filename(_portable_basename(info.filename))
+        raw_basename = _portable_basename(info.filename)
+        if not raw_basename.strip(" ."):
+            continue
+        filename = _sanitize_download_filename(raw_basename)
         ext = _file_extension(filename)
         if ext in DOWNLOADABLE_EXTENSIONS:
             candidates.append((index, info, filename, ext))
@@ -145,7 +148,9 @@ def _extract_zip_model(zip_path, outdir, args, *, noncolliding_path=None, file_s
             info, member_filename = _select_zip_model_member(archive, file_selector=selector)
             if info is None:
                 raise ValueError("ZIP archive did not contain a supported model or printer-ready file.")
-            max_bytes = int(_namespace_get(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)) * 1024 * 1024
+            raw_max_mb = _namespace_get(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB)
+            max_mb = DEFAULT_MAX_DOWNLOAD_MB if raw_max_mb is None else int(raw_max_mb)
+            max_bytes = max_mb * 1024 * 1024
             if info.file_size > max_bytes:
                 raise ValueError(_archive_member_too_large_message(member_filename, info.file_size, max_bytes))
             if _namespace_get(args, "name"):
@@ -156,20 +161,12 @@ def _extract_zip_model(zip_path, outdir, args, *, noncolliding_path=None, file_s
                 )
             else:
                 filename = member_filename
-            outpath = os.path.join(outdir, filename)
-            outpath = _noncolliding(outpath)
-            filename = _portable_basename(outpath)
-            partial_path, replace_on_success = _download_partial_path(outpath)
-
-            def _cleanup_reservation():
-                # ``_noncolliding`` reserved ``outpath`` by creating a 0-byte file;
-                # remove that placeholder (in addition to the .part) on any failure
-                # so a partial extraction never leaves a 0-byte model file behind.
-                _remove_partial_file(partial_path)
-                if replace_on_success:
-                    _remove_partial_file(outpath)
-
+            outpath = _noncolliding(os.path.join(outdir, filename))
+            partial_path = None
+            replace_on_success = False
             try:
+                filename = _portable_basename(outpath)
+                partial_path, replace_on_success = _download_partial_path(outpath)
                 with archive.open(info, "r") as src, open(partial_path, "wb") as dst:
                     extracted = 0
                     while True:
@@ -186,9 +183,11 @@ def _extract_zip_model(zip_path, outdir, args, *, noncolliding_path=None, file_s
                 if replace_on_success:
                     os.replace(partial_path, outpath)
             except BaseException:
-                # BaseException, not Exception: a Ctrl-C mid-extraction must not
-                # leave a .part file or a 0-byte placeholder behind either.
-                _cleanup_reservation()
+                # BaseException, not Exception: a Ctrl-C or failure during setup or
+                # extraction must not leave a .part file or a 0-byte placeholder behind.
+                _remove_partial_file(partial_path)
+                if replace_on_success or partial_path is None:
+                    _remove_partial_file(outpath)
                 raise
             logger.info(f"📦 Extracted from ZIP: {member_filename} → {_path_for_message(outpath)} ({size // 1024}KB)")
             return outpath, filename, member_filename, size

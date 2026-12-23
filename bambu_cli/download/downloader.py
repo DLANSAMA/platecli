@@ -24,7 +24,12 @@ from bambu_cli.constants import (
     HTML_LINK_SCAN_LIMIT,
 )
 from bambu_cli.contracts import CatalogFile, FileList
-from bambu_cli.download.extract import _extract_zip_model, _is_archive_download, list_zip_files
+from bambu_cli.download.extract import (
+    _extract_zip_model,
+    _is_archive_download,
+    _is_zip_content_type,
+    list_zip_files,
+)
 from bambu_cli.download.html_links import _is_html_content_type, _resolve_html_model_link
 from bambu_cli.download.naming import (
     _download_filename_with_extension,
@@ -36,7 +41,9 @@ from bambu_cli.download.naming import (
 from bambu_cli.download.validation import (
     _iri_to_uri,
     _is_http_url,
+    _known_unsupported_content_type,
     _known_unsupported_download_extension,
+    _names_a_model_file,
     _normalize_url_input,
     _reject_oversized_download,
     _reject_unsupported_content_type,
@@ -45,10 +52,10 @@ from bambu_cli.download.validation import (
     _validate_http_url_or_exit,
     _validate_max_download_mb_or_exit,
 )
-from bambu_cli.errors import BambuError, abort
+from bambu_cli.errors import BambuError
 from bambu_cli.fsutil import _download_partial_path, _noncolliding_path, _portable_basename, _remove_partial_file
 from bambu_cli.jsonio import redact_url_credentials as _redact_url_credentials
-from bambu_cli.logging_utils import logger, safe_log_error
+from bambu_cli.logging_utils import logger
 from bambu_cli.netsafety import BlockedAddressError, build_safe_opener, polite_open, user_agent_for_url
 from bambu_cli.operation import OperationCancelled, OperationControl
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -162,9 +169,7 @@ def _stream_url_to_temp_for_catalog(
     _validate_http_url_or_exit(url)
 
     req = urllib.request.Request(_iri_to_uri(url), headers={"Accept": "*/*", "User-Agent": user_agent_for_url(url)})
-    tmp = tempfile.NamedTemporaryFile(prefix=".bambu-catalog-", suffix=".tmp", delete=False)  # noqa: SIM115
-    tmp_path = tmp.name
-    tmp.close()
+    tmp_path: str | None = None
     try:
         with polite_open(safe_opener, req, timeout=DOWNLOAD_TIMEOUT) as resp:
             final_url = _response_url(resp) or url
@@ -172,6 +177,30 @@ def _stream_url_to_temp_for_catalog(
                 _validate_http_url_or_exit(final_url)
             content_type = _response_header(resp, "Content-Type")
             cd_name = _filename_from_content_disposition(_response_header(resp, "Content-Disposition"))
+            media_type = (content_type or "").split(";", 1)[0].strip().lower()
+            if _is_html_content_type(content_type):
+                raise ValueError(
+                    f"Unsupported source file type: download URL returned HTML content type '{media_type}', "
+                    "not a model file or ZIP archive."
+                )
+            unsupported_type = _known_unsupported_content_type(content_type)
+            if unsupported_type and not (
+                unsupported_type == "text/plain"
+                and (
+                    _names_a_model_file(final_url)
+                    or (cd_name and _file_extension(cd_name) in DOWNLOADABLE_EXTENSIONS)
+                    or _is_archive_download(final_url, cd_name, None)
+                )
+            ):
+                raise ValueError(
+                    f"Unsupported source file type: download URL returned content type '{unsupported_type}', "
+                    "not a model file or ZIP archive."
+                )
+            if media_type.startswith(("video/", "audio/")):
+                raise ValueError(
+                    f"Unsupported source file type: download URL returned content type '{media_type}', "
+                    "not a model file or ZIP archive."
+                )
             content_length = _response_header(resp, "Content-Length")
             try:
                 total_size = int(content_length) if content_length else None
@@ -179,6 +208,9 @@ def _stream_url_to_temp_for_catalog(
                 total_size = None
             if total_size is not None and total_size > max_bytes:
                 raise ValueError(f"Download exceeds the {max_download_mb} MB safety limit ({total_size} bytes).")
+            tmp = tempfile.NamedTemporaryFile(prefix=".bambu-catalog-", suffix=".tmp", delete=False)  # noqa: SIM115
+            tmp_path = tmp.name
+            tmp.close()
             downloaded = 0
             with open(tmp_path, "wb") as dst:
                 while True:
@@ -189,6 +221,12 @@ def _stream_url_to_temp_for_catalog(
                     if downloaded > max_bytes:
                         raise ValueError(f"Download exceeded the {max_download_mb} MB safety limit.")
                     dst.write(chunk)
+            if total_size is not None and total_size > 0 and downloaded < total_size:
+                raise BambuError(
+                    f"Download ended early: received {downloaded} of {total_size} bytes.",
+                    exit_code=EXIT_NETWORK_ERROR,
+                    failed_step="download",
+                )
             if downloaded <= 0:
                 raise ValueError("Downloaded file is empty; cannot list files.")
             filename = _sanitize_download_filename(
@@ -344,24 +382,74 @@ def _cmd_download(
                 normalized_source=normalized_source_report,
                 **extra_list,
             )
-            raise
-        except (ValueError, OSError, urllib.error.URLError, BlockedAddressError) as exc:
-            err_code = (
-                EXIT_NETWORK_ERROR if isinstance(exc, (urllib.error.URLError, BlockedAddressError)) else EXIT_FILE_ERROR
-            )
-            err_step = "download" if err_code == EXIT_NETWORK_ERROR else "extract"
-            message = str(exc)
+        except urllib.error.HTTPError as exc:
+            message = f"Download failed: HTTP Error {exc.code} ({display_safe(exc.reason)})"
+            if exc.code == 404:
+                logger.info("   The requested file or model does not exist. Check that the URL is correct.")
+            elif exc.code == 403:
+                logger.info("   Access is forbidden. Printables or the host may be blocking automated requests.")
+            try:
+                exc.close()
+            except Exception:
+                pass
             emit_json_error(
                 args,
                 "download",
-                err_code,
+                EXIT_NETWORK_ERROR,
                 message,
-                failed_step=err_step,
+                failed_step="download",
+                source=source_report,
+                normalized_source=normalized_source_report,
+                download_url=_redact_url_credentials(url),
+                http_status=exc.code,
+            )
+        except (urllib.error.URLError, http.client.HTTPException) as exc:
+            # urllib wraps a connect-time error in a second URLError, so the guard's
+            # refusal arrives either bare or as ``.reason``.
+            blocked = exc if isinstance(exc, BlockedAddressError) else getattr(exc, "reason", None)
+            if isinstance(blocked, BlockedAddressError):
+                from bambu_cli.context import current_settings
+
+                message = (
+                    f"Refusing to download from {blocked.host}: it resolves only to private or local addresses "
+                    f"({', '.join(blocked.addresses)})."
+                )
+                if not current_settings().allow_private_ips:
+                    message += " Pass --allow-private-ips to allow a LAN download."
+                emit_json_error(
+                    args,
+                    "download",
+                    EXIT_COMMAND_ERROR,
+                    message,
+                    failed_step="validate",
+                    source=source_report,
+                    normalized_source=normalized_source_report,
+                    download_url=_redact_url_credentials(url),
+                    blocked_addresses=blocked.addresses,
+                )
+            message = f"Network error during download: {exc}"
+            logger.info("   Please check your internet connection or verify the domain name resolves correctly.")
+            emit_json_error(
+                args,
+                "download",
+                EXIT_NETWORK_ERROR,
+                message,
+                failed_step="download",
+                source=source_report,
+                normalized_source=normalized_source_report,
+                download_url=_redact_url_credentials(url),
+            )
+        except (ValueError, OSError) as exc:
+            message = _exception_for_message(exc)
+            emit_json_error(
+                args,
+                "download",
+                EXIT_FILE_ERROR,
+                message,
+                failed_step="extract",
                 source=source_report,
                 normalized_source=normalized_source_report,
             )
-            safe_log_error(message)
-            abort("", exit_code=err_code)
         emit_file_catalog(args, "download", catalog)
         return None
 
@@ -383,8 +471,6 @@ def _cmd_download(
             normalized_source=normalized_source_report,
             output=outdir,
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_COMMAND_ERROR)
     try:
         _ensure_output_dir(outdir)
     except BambuError as exc:
@@ -398,7 +484,6 @@ def _cmd_download(
             normalized_source=normalized_source_report,
             output=outdir,
         )
-        raise
     headers = {
         "Accept": "*/*",
     }
@@ -443,17 +528,21 @@ def _cmd_download(
                 **extra,
             )
         url = resolved_url
+        _validate_download_url_or_exit(
+            args, source_url, normalized_source, url, "validate", "Invalid resolved download URL"
+        )
         _reject_unsupported_download_extension(args, source_url, normalized_source, url, stl_name)
         _reject_unsupported_download_extension(args, source_url, normalized_source, url, urlparse(url).path)
-
-    # Security: Validate URL scheme to prevent SSRF (e.g. file://)
-    _validate_download_url_or_exit(
-        args, source_url, normalized_source, url, "validate", "Invalid resolved download URL"
-    )
+    else:
+        # Security: Validate URL scheme to prevent SSRF (e.g. file://)
+        _validate_download_url_or_exit(
+            args, source_url, normalized_source, url, "validate", "Invalid resolved download URL"
+        )
 
     partial_path = None
     replace_on_success = False
     outpath = None
+    header_filename: str | None = None
     safe_opener = _openers()
     # `_noncolliding` reserves the final output name by CREATING a 0-byte file
     # (ftps._noncolliding_path uses O_CREAT|O_EXCL). Every reservation is tracked
@@ -507,7 +596,8 @@ def _cmd_download(
             req = urllib.request.Request(_iri_to_uri(url), headers={**headers, "User-Agent": user_agent_for_url(url)})
             with polite_open(safe_opener, req, timeout=DOWNLOAD_TIMEOUT) as resp:
                 final_url = _response_url(resp)
-                if final_url and final_url != url:
+                redirected = bool(final_url and final_url != url)
+                if redirected and final_url:
                     try:
                         _validate_download_url_or_exit(
                             args,
@@ -540,7 +630,20 @@ def _cmd_download(
                         outpath = _reserve(outpath)
                         filename = _portable_basename(outpath)
                 content_type = _response_header(resp, "Content-Type")
-                archive_download = archive_download or _is_archive_download(url, stl_name, content_type)
+                if redirected and _names_a_model_file(url) and not _is_zip_content_type(content_type):
+                    archive_download = False
+                    if stl_name and _file_extension(stl_name) in ARCHIVE_DOWNLOAD_EXTENSIONS:
+                        stl_name = None
+                    if partial_path and filename.startswith(".bambu-download-"):
+                        _remove_partial_file(partial_path)
+                        partial_path = None
+                        filename = _download_target_filename(args, url, stl_name)
+                        outpath = os.path.join(outdir, filename)
+                        outpath = _reserve(outpath)
+                        filename = _portable_basename(outpath)
+                        replace_on_success = False
+                else:
+                    archive_download = archive_download or _is_archive_download(url, stl_name, content_type)
                 if archive_download and not filename.startswith(".bambu-download-"):
                     if partial_path and partial_path != outpath:
                         _remove_partial_file(partial_path)
@@ -672,40 +775,40 @@ def _cmd_download(
                     control.check_cancelled("Download cancelled.")
                     control.report("Downloading", 0 if total_size else None, filename)
 
+                # partial_path is always set before the transfer body (archive or
+                # _download_partial_path); cast keeps mypy happy without a runtime branch.
+                download_path = cast(str, partial_path)
                 progress = None
                 task_id = None
                 try:
                     if control is None and not getattr(args, "json", False) and getattr(args, "progress", True):
-                        from rich.progress import (
-                            BarColumn,
-                            DownloadColumn,
-                            Progress,
-                            TextColumn,
-                            TimeRemainingColumn,
-                            TransferSpeedColumn,
-                        )
+                        try:
+                            from rich.progress import (
+                                BarColumn,
+                                DownloadColumn,
+                                Progress,
+                                TextColumn,
+                                TimeRemainingColumn,
+                                TransferSpeedColumn,
+                            )
 
-                        progress = Progress(
-                            TextColumn("[bold blue]{task.description}", justify="right"),
-                            BarColumn(bar_width=None),
-                            "[progress.percentage]{task.percentage:>3.1f}%",
-                            "•",
-                            DownloadColumn(),
-                            "•",
-                            TransferSpeedColumn(),
-                            "•",
-                            TimeRemainingColumn(),
-                            transient=True,
-                        )
-                        progress.start()
-                        task_id = progress.add_task("Downloading", total=total_size)
-                except ImportError:
-                    pass
+                            progress = Progress(
+                                TextColumn("[bold blue]{task.description}", justify="right"),
+                                BarColumn(bar_width=None),
+                                "[progress.percentage]{task.percentage:>3.1f}%",
+                                "•",
+                                DownloadColumn(),
+                                "•",
+                                TransferSpeedColumn(),
+                                "•",
+                                TimeRemainingColumn(),
+                                transient=True,
+                            )
+                            progress.start()
+                            task_id = progress.add_task("Downloading", total=total_size)
+                        except ImportError:
+                            pass
 
-                # partial_path is always set before the transfer body (archive or
-                # _download_partial_path); cast keeps mypy happy without a runtime branch.
-                download_path = cast(str, partial_path)
-                try:
                     with open(download_path, "wb") as f:
                         while True:
                             if control is not None and control.is_cancelled:
@@ -772,8 +875,6 @@ def _cmd_download(
                         received_bytes=downloaded,
                         expected_bytes=total_size,
                     )
-                    safe_log_error(message)
-                    abort("", exit_code=EXIT_NETWORK_ERROR)
 
             finished_path = cast(str, partial_path)
             size = os.path.getsize(finished_path)
@@ -793,8 +894,6 @@ def _cmd_download(
                     path=outpath,
                     bytes=size,
                 )
-                safe_log_error(message)
-                abort("", exit_code=EXIT_FILE_ERROR)
             if replace_on_success:
                 os.replace(finished_path, outpath)
                 partial_path = None
@@ -811,7 +910,7 @@ def _cmd_download(
                     )
                 except OSError as exc:
                     _remove_partial_file(archive_path)
-                    message = f"Failed to extract archive: {exc}"
+                    message = f"Failed to extract archive: {_exception_for_message(exc)}"
                     emit_json_error(
                         args,
                         "download",
@@ -823,8 +922,6 @@ def _cmd_download(
                         download_url=_redact_url_credentials(url),
                         path=archive_path,
                     )
-                    safe_log_error(message)
-                    abort("", exit_code=EXIT_FILE_ERROR)
                 except ValueError as exc:
                     _remove_partial_file(archive_path)
                     partial_path = None
@@ -840,8 +937,6 @@ def _cmd_download(
                         download_url=_redact_url_credentials(url),
                         path=archive_path,
                     )
-                    safe_log_error(message)
-                    abort("", exit_code=EXIT_FILE_ERROR)
                 models_in_archive = 0
                 try:
                     models_in_archive = len(list_zip_files(archive_path).entries)
@@ -856,9 +951,15 @@ def _cmd_download(
                     # length capped. Skipping it left os.replace to fail with
                     # ENAMETOOLONG on a long URL path -- swallowed below, which
                     # silently stranded the archive under its hidden temp name.
-                    canonical_name = _sanitize_download_filename(
-                        _portable_basename(unquote(urlparse(url).path)) or "archive.zip"
-                    )
+                    url_basename = _portable_basename(unquote(urlparse(url).path))
+                    if not url_basename.lower().endswith(".zip"):
+                        header_stem = os.path.splitext(header_filename)[0] if header_filename else ""
+                        raw_name = (
+                            _sanitize_download_filename(header_stem) if header_stem else (url_basename or "archive.zip")
+                        )
+                    else:
+                        raw_name = url_basename
+                    canonical_name = _sanitize_download_filename(raw_name)
                     if not canonical_name.lower().endswith(".zip"):
                         canonical_name = _download_filename_with_extension(
                             canonical_name, "archive.zip", fallback_name="archive.zip"
@@ -1005,11 +1106,11 @@ def _cmd_download(
             download_url=_redact_url_credentials(url),
             path=outpath,
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_FILE_ERROR)
     except BambuError:
         # Internal abort() paths (oversized, early-end, extract failure, etc.)
-        # raise BambuError; drop any 0-byte reserved placeholder they left behind.
+        # and cooperative cancellation (OperationCancelled) raise BambuError;
+        # drop any partial transfer and 0-byte reserved placeholder left behind.
+        _remove_partial_file(partial_path)
         _cleanup_reserved()
         raise
     except KeyboardInterrupt:
@@ -1031,11 +1132,9 @@ def _cmd_download(
             download_url=_redact_url_credentials(url),
             path=outpath,
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_NETWORK_ERROR)
     except BaseException:
-        # Ctrl-C (KeyboardInterrupt) skips every handler above. Still remove the
-        # partial transfer and the 0-byte placeholders, then let it propagate.
+        # Catch non-Exception BaseExceptions (e.g. SystemExit; KeyboardInterrupt is
+        # already handled above), remove partial transfers and placeholders, then re-raise.
         _remove_partial_file(partial_path)
         _cleanup_reserved()
         raise

@@ -97,8 +97,11 @@ class _ModelLinkParser(HTMLParser):
         value = value.strip()
         if not value or value.startswith(("#", "javascript:", "mailto:", "data:")):
             return
-        absolute = urljoin(self.base_url, value)
-        parsed = urlparse(absolute)
+        try:
+            absolute = urljoin(self.base_url, value)
+            parsed = urlparse(absolute)
+        except ValueError:
+            return
         if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
             return
         name = _portable_basename(unquote(parsed.path))

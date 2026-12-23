@@ -1602,3 +1602,37 @@ def test_multi_printer_switch_to_dual_nozzle_applies_upload_only_flow(tmp_path):
     assert job.calls[0].confirm is False
     assert context_mod.current_settings().printer_model == "H2D"
 
+
+def test_wizard_material_step_neutralizes_escape_sequences_in_tray_type_and_color(tmp_path):
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    osc52 = "\x1b]52;c;ZWNobw==\x07"
+    csi = "\x1b[2J"
+    trays = [
+        AmsTrayOption(
+            slot=0,
+            label="A1",
+            material_type=f"PLA{osc52}",
+            preset="PLA",
+            color=f"FF0000{csi}",
+            remain=80,
+            active=True,
+        )
+    ]
+    steps = GoSteps(
+        download=Recorder(return_value=stl),
+        slice=Recorder(return_value=sliced),
+        job=Recorder(return_value=None),
+        ams_material=lambda _args: trays,
+    )
+    prompts = ScriptedPrompts([stl, True, "A1", "standard", False, "cancel"])
+    cmd_go(_args(), GoDeps(prompts=prompts, steps=steps))
+
+    tray_lines = [line for line in prompts.printed if "A1 —" in line]
+    assert len(tray_lines) == 1
+    assert "PLA" in tray_lines[0] and "#FF0000" in tray_lines[0]
+    assert all("\x1b" not in line and "\x07" not in line for line in prompts.printed)
+

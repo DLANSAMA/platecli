@@ -170,7 +170,10 @@ class DashboardScreen(Screen):
     def _fetch_worker(self, epoch: int) -> None:
         snapshot = self._status_provider.fetch(self._args)
         # Apply on the main thread; widget mutations must not run off-thread.
-        self.app.call_from_thread(self._apply_snapshot, snapshot, epoch)
+        try:
+            self.app.call_from_thread(self._apply_snapshot, snapshot, epoch)
+        except RuntimeError:
+            pass
 
     def _apply_snapshot(self, snapshot: StatusSnapshot, epoch: int | None = None) -> None:
         if epoch is not None and epoch != self._profile_epoch:

@@ -195,3 +195,9 @@ def test_non_numeric_mc_percent_coerced_in_human_progress_mode():
     assert "Progress=100%" in logged
     assert "Progress=bad%" not in logged
     assert "Progress=None%" not in logged
+
+
+def test_status_event_explicit_none_gcode_state_defaults_to_unknown():
+    event = mqtt_monitor._status_event({"gcode_state": None, "mc_percent": 10}, "update")
+    assert event["gcode_state"] == "UNKNOWN"
+    assert event["mc_percent"] == 10

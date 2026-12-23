@@ -2,6 +2,7 @@
 
 from bambu_cli.argutils import build_next_command, format_plate_command
 from bambu_cli.argutils import namespace_get as _namespace_get
+from bambu_cli.config import get_command_timeout, get_network_timeout
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR
 from bambu_cli.context import RuntimeContext
 from bambu_cli.download.naming import (
@@ -113,34 +114,49 @@ def cmd_print(args, ctx=None):
         abort("", exit_code=EXIT_COMMAND_ERROR)
 
     plate = getattr(args, "plate", None)
-    plate = plate if isinstance(plate, int) and plate >= 1 else 1
+    plate = plate if isinstance(plate, int) and not isinstance(plate, bool) and plate >= 1 else 1
     printer = ctx.printer()
-    model = get_model(ctx.settings.printer_model)
-    payload = generate_print_payload(
-        basename,
-        use_ams=getattr(args, "use_ams", False),
-        ams_mapping=ams_mapping,
-        timelapse=getattr(args, "timelapse", False),
-        bed_leveling=not getattr(args, "skip_bed_leveling", False),
-        flow_cali=not getattr(args, "skip_flow_cali", False),
-        plate=plate,
-        model=model,
-        # The detected storage layout corrects the model-derived url: the A1
-        # generation keeps files in the FTP root, not under /model/.
-        url=printer.print_url(basename, model=model),
-    )
     from bambu_cli.protocols.mqtt import execute_print_command
 
-    if not dry_run and basename.lower().endswith(".gcode"):
-        # project_file names Metadata/plate_<n>.gcode inside a 3MF, which a plain
-        # .gcode does not have; the separate gcode_file command is documented by
-        # the community but reported not to start custom files. Neither path has
-        # been verified on a printer, so say so rather than imply it works.
-        logger.warning(
-            f"⚠️  Starting a plain .gcode file over LAN is not verified on Bambu firmware. If {basename} "
-            "does not start, print a sliced .3mf instead or start the file from the printer's screen."
+    if dry_run:
+        execute_print_command(
+            printer,
+            None,
+            basename,
+            dry_run=True,
+            network_timeout=get_network_timeout(args),
         )
-    execute_print_command(printer, payload, basename, dry_run=dry_run)
+    else:
+        model = get_model(ctx.settings.printer_model)
+        payload = generate_print_payload(
+            basename,
+            use_ams=getattr(args, "use_ams", False),
+            ams_mapping=ams_mapping,
+            timelapse=getattr(args, "timelapse", False),
+            bed_leveling=not getattr(args, "skip_bed_leveling", False),
+            flow_cali=not getattr(args, "skip_flow_cali", False),
+            plate=plate,
+            model=model,
+            # The detected storage layout corrects the model-derived url: the A1
+            # generation keeps files in the FTP root, not under /model/.
+            url=printer.print_url(basename, model=model, timeout=get_network_timeout(args)),
+        )
+        if basename.lower().endswith(".gcode"):
+            # project_file names Metadata/plate_<n>.gcode inside a 3MF, which a plain
+            # .gcode does not have; the separate gcode_file command is documented by
+            # the community but reported not to start custom files. Neither path has
+            # been verified on a printer, so say so rather than imply it works.
+            logger.warning(
+                f"⚠️  Starting a plain .gcode file over LAN is not verified on Bambu firmware. If {basename} "
+                "does not start, print a sliced .3mf instead or start the file from the printer's screen."
+            )
+        execute_print_command(
+            printer,
+            payload,
+            basename,
+            dry_run=False,
+            command_timeout=get_command_timeout(args),
+        )
     if bool(_namespace_get(args, "json", False)):
         from bambu_cli.contracts import Print
 

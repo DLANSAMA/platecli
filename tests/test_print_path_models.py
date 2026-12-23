@@ -169,7 +169,7 @@ def test_cmd_print_uses_the_configured_model(monkeypatch, key, url_prefix):
     sent = {}
     monkeypatch.setattr(
         "bambu_cli.protocols.mqtt.execute_print_command",
-        lambda printer, payload, basename, dry_run=False: sent.update(payload=json.loads(payload)),
+        lambda printer, payload, basename, dry_run=False, **_kw: sent.update(payload=json.loads(payload)),
     )
     print_cmd.cmd_print(_print_ns(), ctx=_print_ctx(key))
     assert sent["payload"]["print"]["url"] == f"{url_prefix}a.3mf"
@@ -428,7 +428,7 @@ def test_developer_mode_off_error_reaches_the_job_summary(monkeypatch, tmp_path,
 
 
 def test_developer_mode_off_error_reaches_the_print_envelope(monkeypatch, tmp_path, capsys):
-    def refuse(printer, payload, basename, dry_run=False):
+    def refuse(printer, payload, basename, dry_run=False, **_kw):
         mqtt_print.abort_developer_mode_off(basename)
 
     monkeypatch.setattr("bambu_cli.protocols.mqtt.execute_print_command", refuse)

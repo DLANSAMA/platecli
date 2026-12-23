@@ -14,7 +14,7 @@ from bambu_cli.config import (
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR, EXIT_SUCCESS
 from bambu_cli.errors import abort
 from bambu_cli.jsonio import redact_url_credentials
-from bambu_cli.logging_utils import logger, safe_log_error
+from bambu_cli.logging_utils import logger
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
@@ -119,8 +119,6 @@ def _read_config_or_abort(args, action):
             action=action,
             config_path=_display_path(config_path),
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_CONFIG_ERROR)
     try:
         # utf-8-sig via the canonical reader: a Windows-editor BOM must not make
         # `config` subcommands reject the exact file every other command loads fine.
@@ -136,8 +134,26 @@ def _read_config_or_abort(args, action):
             action=action,
             config_path=_display_path(config_path),
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_CONFIG_ERROR)
+
+
+def _profile_model(entry):
+    for key in ("model", "printer_model"):
+        value = entry.get(key)
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if cleaned:
+                return cleaned
+    return None
+
+
+def _profile_nozzle(entry):
+    for key in ("nozzle", "nozzle_size"):
+        value = entry.get(key)
+        if value is not None:
+            cleaned = str(value).strip()
+            if cleaned:
+                return cleaned
+    return "0.4"
 
 
 def _profile_storage_kind(entry):
@@ -251,23 +267,20 @@ def _cmd_config_list(args):
                 action="list",
                 config_path=_display_path(config_path),
             )
-            safe_log_error(message)
-            abort("", exit_code=EXIT_CONFIG_ERROR)
+        valid_printers = {name: entry for name, entry in printers.items() if isinstance(entry, dict)}
         raw_default = config.get("default_printer")
-        if isinstance(raw_default, str) and raw_default.strip() in printers:
+        if isinstance(raw_default, str) and raw_default.strip() in valid_printers:
             default_printer = raw_default.strip()
-        elif len(printers) == 1:
-            default_printer = next(iter(printers))
-        for name, entry in printers.items():
-            if not isinstance(entry, dict):
-                continue
+        elif len(valid_printers) == 1:
+            default_printer = next(iter(valid_printers))
+        for name, entry in valid_printers.items():
             summaries.append(
                 PrinterProfileSummary(
                     name=name,
                     default=(name == default_printer),
                     printer_ip=entry.get("printer_ip") if isinstance(entry.get("printer_ip"), str) else None,
-                    model=str(entry.get("model", entry.get("printer_model", ""))) or None,
-                    nozzle=str(entry.get("nozzle", entry.get("nozzle_size", "0.4"))),
+                    model=_profile_model(entry),
+                    nozzle=_profile_nozzle(entry),
                     access_code_storage=_profile_storage_kind(entry),
                 )
             )
@@ -278,8 +291,8 @@ def _cmd_config_list(args):
                 name="default",
                 default=True,
                 printer_ip=config.get("printer_ip") if isinstance(config.get("printer_ip"), str) else None,
-                model=str(config.get("model", config.get("printer_model", ""))) or None,
-                nozzle=str(config.get("nozzle", config.get("nozzle_size", "0.4"))),
+                model=_profile_model(config),
+                nozzle=_profile_nozzle(config),
                 access_code_storage=_profile_storage_kind(config),
             )
         )
@@ -330,8 +343,6 @@ def _require_profile_name(args, action):
             failed_step="parse",
             action=action,
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_COMMAND_ERROR)
     return name.strip()
 
 
@@ -357,8 +368,6 @@ def _require_multi_printer_profile(args, action, target, config_path, config):
             action=action,
             config_path=_display_path(config_path),
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_CONFIG_ERROR)
 
     printers = config.get("printers")
     if not isinstance(printers, dict) or target not in printers:
@@ -374,8 +383,6 @@ def _require_multi_printer_profile(args, action, target, config_path, config):
             action=action,
             config_path=_display_path(config_path),
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_CONFIG_ERROR)
     return printers
 
 
@@ -401,8 +408,6 @@ def _cmd_config_use(args):
             action="use",
             config_path=_display_path(config_path),
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_FILE_ERROR)
 
     if _namespace_get(args, "json", False):
         emit_json(
@@ -448,16 +453,20 @@ def _cmd_config_remove(args):
     new_printers = {k: v for k, v in printers.items() if k != target}
     updated["printers"] = new_printers
     remaining = list(new_printers.keys())
-    new_default = updated.get("default_printer")
+    raw_default = updated.get("default_printer")
+    cur_default = raw_default.strip() or None if isinstance(raw_default, str) else None
+    new_default: str | None = cur_default
     default_cleared = False
-    if new_default == target or (isinstance(new_default, str) and new_default not in new_printers):
-        if len(remaining) == 1:
-            new_default = remaining[0]
-            updated["default_printer"] = new_default
-        else:
-            new_default = None
-            updated.pop("default_printer", None)
-            default_cleared = len(remaining) >= 2
+    if len(remaining) == 1:
+        new_default = remaining[0]
+        updated["default_printer"] = new_default
+    elif len(remaining) == 0 or cur_default == target or (cur_default is not None and cur_default not in new_printers):
+        default_cleared = len(remaining) >= 2 and cur_default is not None
+        new_default = None
+        updated.pop("default_printer", None)
+    elif cur_default is None:
+        new_default = None
+        updated.pop("default_printer", None)
 
     try:
         _write_config_preserving_secret_hygiene(config_path, config, updated)
@@ -472,8 +481,6 @@ def _cmd_config_remove(args):
             action="remove",
             config_path=_display_path(config_path),
         )
-        safe_log_error(message)
-        abort("", exit_code=EXIT_FILE_ERROR)
 
     if _namespace_get(args, "json", False):
         emit_json(

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import os
 import ssl
 import urllib.error
 import urllib.request
@@ -62,7 +61,7 @@ def test_cmd_snapshot_defaults_to_localhost_streamer_opener(tmp_path):
 
     outpath = tmp_path / "snap.jpg"
     fake_resp = MagicMock()
-    fake_resp.read.return_value = b"\xff\xd8\xffjpeg"
+    fake_resp.read.return_value = b"\xff\xd8\xffjpeg\xff\xd9"
     fake_opener = MagicMock()
     fake_opener.open.return_value.__enter__.return_value = fake_resp
 
@@ -87,7 +86,7 @@ def test_cmd_snapshot_defaults_to_localhost_streamer_opener(tmp_path):
     build_mock.assert_called_once_with()
     fake_opener.open.assert_called_once()
     fake_resp.read.assert_called_once_with(snap_mod._MAX_SNAPSHOT_BYTES + 1)
-    assert outpath.read_bytes() == b"\xff\xd8\xffjpeg"
+    assert outpath.read_bytes() == b"\xff\xd8\xffjpeg\xff\xd9"
 
 
 def test_cmd_snapshot_aborts_when_streamer_exceeds_size_limit(tmp_path):

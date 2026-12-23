@@ -37,6 +37,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal
+from textual.css.query import NoMatches
 from textual.screen import Screen
 from textual.widgets import (
     Button,
@@ -263,7 +264,10 @@ class SettingsScreen(Screen[SliceOverrides | None]):
         for widget_id, _message in errors:
             if not widget_id:
                 continue
-            widget = self.query_one(f"#{widget_id}")
+            try:
+                widget = self.query_one(f"#{widget_id}")
+            except NoMatches:
+                continue
             if isinstance(widget, Input):
                 self._invalid_input_values[widget_id] = widget.value
 

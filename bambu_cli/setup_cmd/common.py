@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import tempfile
+from typing import NoReturn
 
 from bambu_cli import config as _config_mod
 from bambu_cli.config import CONFIG_PATH
@@ -220,7 +221,6 @@ def _prompt_text(prompt, args=None):  # pragma: no cover -- interactive prompt
             "Interactive prompt required, but json mode is active",
             failed_step="validate",
         )
-        abort("", exit_code=EXIT_CONFIG_ERROR)
     try:
         print(prompt, end="", file=sys.stderr, flush=True)
         return input().strip()
@@ -238,7 +238,6 @@ def _prompt_secret(prompt, args=None):  # pragma: no cover -- interactive secret
             "Interactive prompt required, but json mode is active",
             failed_step="validate",
         )
-        abort("", exit_code=EXIT_CONFIG_ERROR)
     try:
         return getpass.getpass(prompt)
     except EOFError:
@@ -407,7 +406,7 @@ def _merge_with_existing(config, path=None):
     path = path or _config_path()
     try:
         # utf-8-sig, matching config.load_config: Windows editors prepend a BOM.
-        with open(path, encoding="utf-8-sig") as f:
+        with open(_expand_path(path), encoding="utf-8-sig") as f:
             existing = json.load(f)
     except FileNotFoundError:
         return dict(config)
@@ -462,7 +461,7 @@ def _merge_profile_with_existing(config, printer_name, path=None):
     path = path or _config_path()
     existing = None
     try:
-        with open(path, encoding="utf-8-sig") as f:
+        with open(_expand_path(path), encoding="utf-8-sig") as f:
             loaded = json.load(f)
         if isinstance(loaded, dict):
             existing = loaded
@@ -611,11 +610,11 @@ def _setup_path_details(**paths):
     return {key: _display_path(value) for key, value in paths.items()}
 
 
-def _setup_json_error(args, message, **extra):
+def _setup_json_error(args, message, **extra) -> NoReturn:
     emit_json_error(args, "setup", EXIT_CONFIG_ERROR, message, failed_step="validate", **extra)
 
 
-def _setup_file_error(args, message, **extra):
+def _setup_file_error(args, message, **extra) -> NoReturn:
     emit_json_error(args, "setup", EXIT_FILE_ERROR, message, failed_step="write", **extra)
 
 
@@ -628,7 +627,6 @@ def _validate_setup_access_code_file(args, access_code_file):
         message = f"Invalid access-code file path: {_display_path(expanded)}"
         logger.error(message)
         _setup_json_error(args, message, **_setup_path_details(access_code_file=expanded))
-        abort("", exit_code=EXIT_CONFIG_ERROR)
     if os.path.abspath(expanded) == os.path.abspath(_expand_path(_config_path())):
         message = "access_code_file must be separate from config.json."
         logger.error(message)
@@ -637,12 +635,10 @@ def _validate_setup_access_code_file(args, access_code_file):
             message,
             **_setup_path_details(access_code_file=expanded, config_path=_config_path()),
         )
-        abort("", exit_code=EXIT_CONFIG_ERROR)
     if os.path.isdir(expanded):
         message = f"Access code file path is a directory, not a file: {_display_path(expanded)}"
         logger.error(message)
         _setup_json_error(args, message, **_setup_path_details(access_code_file=expanded))
-        abort("", exit_code=EXIT_CONFIG_ERROR)
     return expanded
 
 

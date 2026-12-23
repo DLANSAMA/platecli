@@ -490,8 +490,10 @@ class _PrintBrokerClient(FakeBrokerClient):
             data = json.loads(payload)
         except (TypeError, ValueError):
             data = {}
-        is_print = isinstance(data, dict) and isinstance(data.get("print"), dict) and (
-            data["print"].get("command") == "project_file"
+        is_print = (
+            isinstance(data, dict)
+            and isinstance(data.get("print"), dict)
+            and (data["print"].get("command") == "project_file")
         )
         if not is_print:
             return super().publish(topic, payload, qos=qos)
@@ -546,6 +548,7 @@ def test_send_print_command_reuses_held_session_with_qos_1():
 
 def test_send_print_command_timeout_after_publish_aborts_unconfirmed_and_resets_client():
     import pytest
+
     from bambu_cli.constants import EXIT_TIMEOUT
     from bambu_cli.errors import BambuError
     from bambu_cli.protocols import mqtt_print
@@ -578,23 +581,42 @@ def test_send_print_command_timeout_after_publish_aborts_unconfirmed_and_resets_
 
 
 def test_send_print_command_socket_error_after_publish_aborts_unconfirmed_and_resets_client():
+    from unittest.mock import patch
+
     import pytest
+
     from bambu_cli.constants import EXIT_NETWORK_ERROR
     from bambu_cli.errors import BambuError
     from bambu_cli.protocols import mqtt_print
+    from bambu_cli.protocols.mqtt_session import _PrintAckCollector
 
     clients: list[_PrintBrokerClient] = []
 
     def factory(_printer):
-        client = _PrintBrokerClient(publish_exc=OSError("broken pipe"))
+        client = _PrintBrokerClient(print_replies=[])
         clients.append(client)
         return client
+
+    class _ErrorAfterPublishWake:
+        def set(self):
+            return None
+
+        def is_set(self):
+            return False
+
+        def wait(self, _timeout=None):
+            raise OSError("broken pipe")
 
     printer = _printer()
     session = _held(printer, factory)
     try:
         assert session.ensure_connected(1)
-        with pytest.raises(BambuError) as caught:
+        real_col = _PrintAckCollector()
+        real_col.wake = _ErrorAfterPublishWake()  # type: ignore[assignment]
+        with (
+            patch("bambu_cli.protocols.mqtt_session._PrintAckCollector", return_value=real_col),
+            pytest.raises(BambuError) as caught,
+        ):
             mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.2)
         assert caught.value.exit_code == EXIT_NETWORK_ERROR
         assert caught.value.extra["printed"] is None
@@ -609,6 +631,7 @@ def test_send_print_command_socket_error_after_publish_aborts_unconfirmed_and_re
 
 def test_send_print_command_developer_mode_off_waits_grace_then_aborts(monkeypatch):
     import pytest
+
     from bambu_cli.constants import EXIT_PRINTER_ERROR
     from bambu_cli.errors import BambuError
     from bambu_cli.protocols import mqtt_print
@@ -652,6 +675,7 @@ def test_send_print_command_developer_mode_off_then_ack_within_grace_succeeds(mo
 
 def test_send_print_command_verify_failed_rejection_aborts_developer_mode_off():
     import pytest
+
     from bambu_cli.constants import EXIT_PRINTER_ERROR
     from bambu_cli.errors import BambuError
     from bambu_cli.protocols import mqtt_print
@@ -910,4 +934,905 @@ def test_close_cancels_inflight_send_print_command_preserving_unconfirmed():
     res = result_holder[0]
     assert res.accepted is False
     assert res.published is True
+    assert res.interrupted is True
     assert client.disconnects == 1
+
+
+def test_close_interrupting_print_raises_command_unconfirmed_without_dev_mode_hint():
+    import threading
+
+    from bambu_cli.constants import EXIT_TIMEOUT
+    from bambu_cli.errors import CommandUnconfirmed
+    from bambu_cli.protocols import mqtt_print
+
+    published = threading.Event()
+
+    class SilentPrintClient(_PrintBrokerClient):
+        def publish(self, topic, payload, qos=0):
+            res = super().publish(topic, payload, qos=qos)
+            if qos == 1:
+                published.set()
+            return res
+
+    printer = _printer()
+    session = _held(printer, lambda _p: SilentPrintClient(print_replies=[]))
+    errors: list[BaseException] = []
+
+    def run_print():
+        try:
+            mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=5.0)
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t = threading.Thread(target=run_print)
+    t.start()
+    assert published.wait(timeout=1.0)
+    session.close()
+    t.join(timeout=1.0)
+    assert not t.is_alive()
+    assert len(errors) == 1
+    exc = errors[0]
+    assert isinstance(exc, CommandUnconfirmed)
+    assert exc.exit_code == EXIT_TIMEOUT
+    assert exc.extra["sent"] is True
+    assert exc.extra["acknowledged"] is False
+    assert "closed while waiting" in str(exc)
+    assert "Developer Mode" not in str(exc)
+
+
+def test_synchronous_on_publish_inside_publish_does_not_miss_pending_or_non_command_mid():
+    import threading
+    from types import SimpleNamespace
+
+    pub_threads: list[threading.Thread] = []
+
+    class ConcurrentOnPublishClient(FakeBrokerClient):
+        def __init__(self):
+            super().__init__()
+            self._next_mid = 10
+
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            mid = self._next_mid
+            self._next_mid += 1
+            data = json.loads(payload)
+            if isinstance(data, dict) and "pushing" in data:
+                self._deliver({"print": dict(_FULL)})
+            # Fire on_publish from another thread while publish() is still inside _state_lock;
+            # the lock must serialize _on_publish until _pending_mid / _non_command_mids is recorded.
+            if self.on_publish:
+                t = threading.Thread(target=self.on_publish, args=(self, None, mid))
+                t.start()
+                pub_threads.append(t)
+                threading.Event().wait(0.01)
+            return SimpleNamespace(rc=0, mid=mid)
+
+    client = ConcurrentOnPublishClient()
+    printer = _printer()
+    session = _held(printer, lambda _p: client)
+    try:
+        # 1st command sets _pending_mid = 10
+        assert session.send_command('{"print":{"command":"pause"}}', timeout=1.0, retries=0) is True
+        # 2nd command gets mid = 11; background _on_publish(11) must wait for _pending_mid=11
+        assert session.send_command('{"print":{"command":"resume"}}', timeout=1.0, retries=0) is True
+        assert session._pending_mid is None
+        # _publish_pushall while _command_issued is True: background _on_publish(12) must see 12 in _non_command_mids
+        session._command_issued = True
+        session._publish_event.clear()
+        session._publish_ok = False
+        session._publish_pushall()
+        for t in pub_threads:
+            t.join(timeout=1.0)
+        assert session._publish_ok is False
+        assert session._non_command_mids == set()
+    finally:
+        for t in pub_threads:
+            t.join(timeout=1.0)
+        printer.release_mqtt()
+
+
+def test_send_print_command_timeout_boundary_honors_developer_off_and_print_error():
+    import threading
+    from unittest.mock import patch
+
+    from bambu_cli.protocols.mqtt_session import _PrintAckCollector
+
+    for reply, expected_attr, expected_val in (
+        ({"print": {"fun": f"{0x20000000:08x}"}}, "developer_off", True),
+        ({"print": {"command": "project_file", "print_error": 1234}}, "print_error", 1234),
+        ({"print": {"command": "project_file", "result": "fail", "reason": "bad"}}, "reject_reason", "bad"),
+    ):
+        client = _PrintBrokerClient(print_replies=[reply])
+        printer = _printer()
+        session = _held(printer, lambda _p, c=client: c)
+        try:
+            assert session.ensure_connected(1.0)
+            orig_event_cls = threading.Event
+
+            class _FalseWaitWake:
+                def __init__(self, event_cls=orig_event_cls):
+                    self._inner = event_cls()
+
+                def set(self):
+                    self._inner.set()
+
+                def is_set(self):
+                    return self._inner.is_set()
+
+                def wait(self, _timeout=None):
+                    return False
+
+            with patch("bambu_cli.protocols.mqtt_session._PrintAckCollector") as mock_col_cls:
+                real_col = _PrintAckCollector()
+                real_col.wake = _FalseWaitWake()  # type: ignore[assignment]
+                mock_col_cls.return_value = real_col
+                res = session.send_print_command(_PRINT_PAYLOAD, timeout=0.1)
+
+            assert res.accepted is True
+            assert res.published is True
+            assert getattr(res, expected_attr) == expected_val
+        finally:
+            printer.release_mqtt()
+
+
+def test_send_command_unconfirmed_resets_client():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from bambu_cli.errors import CommandUnconfirmed
+
+    class SilentCommandClient(FakeBrokerClient):
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            return SimpleNamespace(rc=0, mid=77)
+
+    clients: list[SilentCommandClient] = []
+
+    def factory(_printer):
+        c = SilentCommandClient()
+        clients.append(c)
+        return c
+
+    printer = _printer()
+    session = _held(printer, factory)
+    try:
+        with pytest.raises(CommandUnconfirmed):
+            session.send_command('{"print":{"command":"pause"}}', timeout=0.01, retries=0)
+        assert session._client is None
+        assert session._live is False
+        assert len(clients) == 1
+        assert clients[0].disconnects == 1
+    finally:
+        printer.release_mqtt()
+
+
+def test_send_print_command_nonzero_rc_reports_published_false():
+    import pytest
+
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.errors import BambuError, CommandUnconfirmed
+    from bambu_cli.protocols import mqtt_print
+
+    clients: list[_PrintBrokerClient] = []
+
+    def factory(_printer):
+        client = _PrintBrokerClient(publish_rc=4)
+        clients.append(client)
+        return client
+
+    printer = _printer()
+    session = _held(printer, factory)
+    try:
+        res = session.send_print_command(_PRINT_PAYLOAD, timeout=0.1)
+        assert res.accepted is False
+        assert res.published is False
+        assert res.error is not None
+        assert "rc=4" in str(res.error)
+        assert session._client is None
+        assert clients[0].disconnects == 1
+
+        # Through execute_print_command, rc != 0 must report printed=False (not CommandUnconfirmed).
+        with pytest.raises(BambuError) as caught:
+            mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.1)
+        assert not isinstance(caught.value, CommandUnconfirmed)
+        assert caught.value.exit_code == EXIT_NETWORK_ERROR
+        assert caught.value.extra["printed"] is False
+    finally:
+        printer.release_mqtt()
+
+
+def test_send_print_command_publish_exception_reports_published_false():
+    import pytest
+
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.errors import BambuError, CommandUnconfirmed
+    from bambu_cli.protocols import mqtt_print
+
+    clients: list[_PrintBrokerClient] = []
+
+    def factory(_printer):
+        client = _PrintBrokerClient(publish_exc=OSError("broken pipe"))
+        clients.append(client)
+        return client
+
+    printer = _printer()
+    session = _held(printer, factory)
+    try:
+        res = session.send_print_command(_PRINT_PAYLOAD, timeout=0.1)
+        assert res.accepted is False
+        assert res.published is False
+        assert isinstance(res.error, OSError)
+        assert "broken pipe" in str(res.error)
+        assert session._client is None
+        assert clients[0].disconnects == 1
+
+        # Through execute_print_command, publish() raising must report printed=False (not CommandUnconfirmed).
+        with pytest.raises(BambuError) as caught:
+            mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.1)
+        assert not isinstance(caught.value, CommandUnconfirmed)
+        assert caught.value.exit_code == EXIT_NETWORK_ERROR
+        assert caught.value.extra["printed"] is False
+        assert "sent" not in caught.value.extra
+    finally:
+        printer.release_mqtt()
+
+
+def test_issue_pending_rc_nonzero_and_exception_retry_cleanly():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from bambu_cli.errors import CommandUnconfirmed
+
+    # 1) rc != 0 on attempt 0 (even if a broken client fires on_publish synchronously) retries and succeeds on attempt 1.
+    clients: list[FakeBrokerClient] = []
+    sleeps: list[float] = []
+
+    class _RcFailThenOkClient(FakeBrokerClient):
+        def __init__(self, fail_rc: bool, sync_ack_anyway: bool = False):
+            super().__init__()
+            self._fail_rc = fail_rc
+            self._sync_ack_anyway = sync_ack_anyway
+
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            if self._fail_rc:
+                if self._sync_ack_anyway and self.on_publish:
+                    self.on_publish(self, None, 1)
+                return SimpleNamespace(rc=4, mid=1)
+            if self.on_publish:
+                self.on_publish(self, None, 2)
+            return SimpleNamespace(rc=0, mid=2)
+
+    attempt_idx = {"n": 0}
+
+    def factory_rc(_printer):
+        idx = attempt_idx["n"]
+        attempt_idx["n"] += 1
+        c = _RcFailThenOkClient(fail_rc=(idx == 0), sync_ack_anyway=True)
+        clients.append(c)
+        return c
+
+    printer = _printer()
+    session = _held(printer, factory_rc, sleep=sleeps.append)
+    try:
+        assert session.send_command('{"print":{"command":"pause"}}', timeout=0.5, retries=1) is True
+        assert len(clients) == 2
+        assert len(clients[0].publishes) == 1  # must not double-publish in same attempt
+        assert len(clients[1].publishes) == 1
+        assert clients[0].disconnects == 1
+        assert sleeps == [1]
+    finally:
+        printer.release_mqtt()
+
+    # 2) rc != 0 on all attempts returns False (never CommandUnconfirmed).
+    always_rc_clients: list[FakeBrokerClient] = []
+    sleeps_all_rc: list[float] = []
+    printer2 = _printer()
+    session2 = _held(
+        printer2,
+        lambda _p: always_rc_clients.append(_RcFailThenOkClient(fail_rc=True)) or always_rc_clients[-1],
+        sleep=sleeps_all_rc.append,
+    )
+    try:
+        assert session2.send_command('{"print":{"command":"pause"}}', timeout=0.5, retries=1) is False
+        assert len(always_rc_clients) == 2
+        assert sleeps_all_rc == [1]
+        assert session2._command_issued is False
+    finally:
+        printer2.release_mqtt()
+
+    # 3) Exception raised by publish() inside on_connect does not crash network thread, retries, and succeeds.
+    exc_clients: list[FakeBrokerClient] = []
+    sleeps_exc: list[float] = []
+
+    class _ExcThenOkClient(FakeBrokerClient):
+        def __init__(self, should_raise: bool):
+            super().__init__()
+            self._should_raise = should_raise
+
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            if self._should_raise:
+                raise OSError("broken pipe")
+            if self.on_publish:
+                self.on_publish(self, None, 3)
+            return SimpleNamespace(rc=0, mid=3)
+
+    exc_idx = {"n": 0}
+
+    def factory_exc(_printer):
+        idx = exc_idx["n"]
+        exc_idx["n"] += 1
+        c = _ExcThenOkClient(should_raise=(idx == 0))
+        exc_clients.append(c)
+        return c
+
+    printer3 = _printer()
+    session3 = _held(printer3, factory_exc, sleep=sleeps_exc.append)
+    try:
+        assert session3.send_command('{"print":{"command":"pause"}}', timeout=0.5, retries=1) is True
+        assert len(exc_clients) == 2
+        assert len(exc_clients[0].publishes) == 1
+        assert exc_clients[0].disconnects == 1
+        assert sleeps_exc == [1]
+    finally:
+        printer3.release_mqtt()
+
+    # 4) Already-connected client whose publish() raises on every attempt returns False without CommandUnconfirmed.
+    printer4 = _printer()
+    session4 = _held(printer4, lambda _p: _ExcThenOkClient(should_raise=True), sleep=lambda _s: None)
+    try:
+        assert session4.ensure_connected(0.5) is True
+        res = session4.send_command('{"print":{"command":"pause"}}', timeout=0.5, retries=1)
+        assert res is False
+    finally:
+        printer4.release_mqtt()
+
+    # 5) close() during publish-failure retry sleep cancels immediately and returns False.
+    printer5 = _printer()
+    session5 = _held(
+        printer5,
+        lambda _p: _RcFailThenOkClient(fail_rc=True),
+        sleep=lambda _s: session5.close(),
+    )
+    try:
+        assert session5.send_command('{"print":{"command":"pause"}}', timeout=0.5, retries=2) is False
+    finally:
+        printer5.release_mqtt()
+
+    # 6) OSError raised AFTER _command_issued=True (during wait) still raises CommandUnconfirmed.
+    from unittest.mock import patch
+
+    class _SilentClient(FakeBrokerClient):
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            return SimpleNamespace(rc=0, mid=11)
+
+    printer6 = _printer()
+    session6 = _held(printer6, lambda _p: _SilentClient())
+    try:
+        assert session6.ensure_connected(0.5) is True
+
+        class _ErrorWaitEvent:
+            def is_set(self):
+                return False
+
+            def set(self):
+                return None
+
+            def wait(self, _timeout=None):
+                raise OSError("socket dead")
+
+        with (
+            patch("bambu_cli.protocols.mqtt_session.threading.Event", return_value=_ErrorWaitEvent()),
+            pytest.raises(CommandUnconfirmed),
+        ):
+            session6.send_command('{"print":{"command":"pause"}}', timeout=0.5, retries=1)
+    finally:
+        printer6.release_mqtt()
+
+
+def test_get_version_guards_version_modules_under_state_lock():
+    import threading
+    from types import SimpleNamespace
+
+    printer = _printer()
+    client = FakeBrokerClient(version_reply=None)
+    session = _held(printer, lambda _p: client)
+    try:
+        assert session.ensure_connected(0.5) is True
+        # Hold _state_lock while _on_message runs on a worker thread: _version_modules
+        # must not be mutated until _state_lock is released.
+        entered = threading.Event()
+
+        def deliver_in_thread():
+            entered.set()
+            msg = SimpleNamespace(
+                payload=json.dumps({"info": {"command": "get_version", "module": [{"name": "ota"}]}}).encode()
+            )
+            session._on_message(client, None, msg)
+
+        with session._state_lock:
+            t = threading.Thread(target=deliver_in_thread)
+            t.start()
+            assert entered.wait(timeout=1.0)
+            threading.Event().wait(0.02)
+            assert session._version_modules is None
+            assert session._version_event.is_set() is False
+        t.join(timeout=1.0)
+        assert session._version_modules == [{"name": "ota"}]
+        assert session._version_event.is_set() is True
+
+        # Now verify full get_version path returns modules cleanly under lock.
+        class _VersionClient(FakeBrokerClient):
+            def __init__(self):
+                super().__init__(
+                    version_reply={"info": {"command": "get_version", "module": [{"name": "mc", "sw_ver": "2.0"}]}}
+                )
+
+        session2 = _held(_printer(), lambda _p: _VersionClient())
+        try:
+            assert session2.get_version(timeout=0.5, retries=0) == [{"name": "mc", "sw_ver": "2.0"}]
+        finally:
+            session2.close()
+    finally:
+        printer.release_mqtt()
+
+
+def test_ensure_connected_close_race_tears_down_paho_client_without_resource_warning():
+    import gc
+    import importlib
+    import sys
+
+    # 1) Fake client close race inside user_data_set -> teardown called before returning False.
+    created_fakes: list[FakeBrokerClient] = []
+
+    class _RaceCloseFake(FakeBrokerClient):
+        def __init__(self, sess_ref):
+            super().__init__()
+            self._sess_ref = sess_ref
+
+        def user_data_set(self, data):
+            self._sess_ref[0].close()
+
+    ref: list[MqttSession] = []
+    printer = _printer()
+    session = _held(printer, lambda _p: created_fakes.append(_RaceCloseFake(ref)) or created_fakes[-1])
+    ref.append(session)
+    try:
+        assert session.ensure_connected(0.2) is False
+        assert len(created_fakes) == 1
+        assert created_fakes[0].disconnects == 1
+    finally:
+        printer.release_mqtt()
+
+    # 2) Real paho client close race -> socketpair cleaned up via _teardown_mqtt_client, no ResourceWarning.
+    is_paho = lambda name: name == "paho" or name.startswith("paho.")  # noqa: E731
+    stub = {name: sys.modules.pop(name) for name in list(sys.modules) if is_paho(name)}
+    try:
+        real_paho = importlib.import_module("paho.mqtt.client")
+    finally:
+        for name in [name for name in sys.modules if is_paho(name)]:
+            del sys.modules[name]
+        sys.modules.update(stub)
+
+    paho_ref: list[MqttSession] = []
+
+    def real_factory(_printer):
+        client = real_paho.Client(real_paho.CallbackAPIVersion.VERSION2, client_id="race-test")
+        orig_uds = client.user_data_set
+
+        def _uds_and_close(data):
+            orig_uds(data)
+            paho_ref[0].close()
+
+        client.user_data_set = _uds_and_close  # type: ignore[method-assign]
+        return client
+
+    s_real = MqttSession(_printer(), client_factory=real_factory)
+    paho_ref.append(s_real)
+    try:
+        assert s_real.ensure_connected(0.2) is False
+        gc.collect()
+    finally:
+        s_real.close()
+        gc.collect()
+
+
+def test_print_ack_collector_result_types_and_deferred_wake():
+    import pytest
+
+    from bambu_cli.constants import EXIT_PRINTER_ERROR
+    from bambu_cli.errors import BambuError
+    from bambu_cli.protocols import mqtt_print
+    from bambu_cli.protocols.mqtt_session import _PrintAckCollector
+
+    # 1) result=False is an explicit rejection; unknown non-string non-bool values (-1, 0, {})
+    #    route to unconfirmed (neither ack_ok nor reject_reason, and NOT printed=False).
+    col_false = _PrintAckCollector()
+    col_false.handle_print_report({"command": "project_file", "result": False}, {})
+    assert col_false.ack_ok is False
+    assert col_false.reject_reason == "False"
+    assert col_false.command_accepted.is_set() is True
+    assert col_false.wake.is_set() is True
+
+    # Reason field still takes precedence on explicit rejection.
+    col_reason = _PrintAckCollector()
+    col_reason.handle_print_report({"command": "project_file", "result": False, "reason": "busy"}, {})
+    assert col_reason.ack_ok is False
+    assert col_reason.reject_reason == "busy"
+
+    # Unknown non-string non-bool values set neither ack_ok nor reject_reason,
+    # and record unrecognized_result as repr(result).
+    for unknown_result in (-1, 0, {}):
+        col_unk = _PrintAckCollector()
+        col_unk.handle_print_report({"command": "project_file", "result": unknown_result}, {})
+        assert col_unk.ack_ok is False
+        assert col_unk.reject_reason is None
+        assert col_unk.unrecognized_result == repr(unknown_result)
+        assert col_unk.command_accepted.is_set() is True
+        assert col_unk.wake.is_set() is True
+
+    # End-to-end: result=False rejects with EXIT_PRINTER_ERROR and printed=False.
+    printer_false = _printer()
+    _held(
+        printer_false,
+        lambda _p: _PrintBrokerClient(print_replies=[{"print": {"command": "project_file", "result": False}}]),
+    )
+    try:
+        with pytest.raises(BambuError) as caught:
+            mqtt_print.execute_print_command(printer_false, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.5)
+        assert caught.value.exit_code == EXIT_PRINTER_ERROR
+        assert caught.value.extra["printed"] is False
+    finally:
+        printer_false.release_mqtt()
+
+    # End-to-end: unknown non-string results (-1, 0, {}) abort fail-safely via _abort_unconfirmed
+    # (printed=None, sent=True, acknowledged=False, EXIT_PRINTER_ERROR) with "unrecognized result"
+    # rather than falsely reporting a timeout ("within ...s" / EXIT_TIMEOUT).
+    from bambu_cli.errors import CommandUnconfirmed, PrinterError
+
+    for unknown_result in (-1, 0, {}):
+        printer_unk = _printer()
+        session_unk = _held(
+            printer_unk,
+            lambda _p, ur=unknown_result: _PrintBrokerClient(
+                print_replies=[{"print": {"command": "project_file", "result": ur}}]
+            ),
+        )
+        try:
+            res_unk = session_unk.send_print_command(_PRINT_PAYLOAD, timeout=0.5)
+            assert res_unk.accepted is True
+            assert res_unk.published is True
+            assert res_unk.ack_ok is False
+            assert res_unk.reject_reason is None
+            assert res_unk.unrecognized_result == repr(unknown_result)
+
+            with pytest.raises(PrinterError) as caught_unk:
+                mqtt_print.execute_print_command(printer_unk, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.5)
+            assert not isinstance(caught_unk.value, CommandUnconfirmed)
+            assert caught_unk.value.exit_code == EXIT_PRINTER_ERROR
+            assert caught_unk.value.extra["printed"] is None
+            assert caught_unk.value.extra["sent"] is True
+            assert caught_unk.value.extra["acknowledged"] is False
+            assert f"unrecognized result {unknown_result!r}" in str(caught_unk.value)
+            assert "within" not in str(caught_unk.value)
+        finally:
+            printer_unk.release_mqtt()
+
+    # 2) Valid non-rejecting result values: None, True, "", "success".
+    for ok_result in (None, True, "", "   ", "success", "SUCCESS"):
+        col_ok = _PrintAckCollector()
+        col_ok.handle_print_report({"command": "project_file", "result": ok_result}, {})
+        assert col_ok.ack_ok is True
+        assert col_ok.reject_reason is None
+
+    # 3) developer_off + ack_ok in the SAME message: wake.set() must fire AFTER ack_ok and command_accepted.
+    col_same = _PrintAckCollector()
+    observed_at_wake: list[tuple[bool, bool]] = []
+    orig_wake_set = col_same.wake.set
+
+    def checked_wake_set():
+        observed_at_wake.append((col_same.ack_ok, col_same.command_accepted.is_set()))
+        orig_wake_set()
+
+    col_same.wake.set = checked_wake_set  # type: ignore[method-assign]
+    col_same.handle_print_report(
+        {"fun": f"{0x20000000:08x}", "command": "project_file", "result": "success"},
+        {},
+    )
+    assert observed_at_wake == [(True, True)]
+
+    # 4) developer_off + print_error in the SAME message: wake.set() fires AFTER print_error and command_accepted.
+    col_err = _PrintAckCollector()
+    observed_err_wake: list[tuple[object, bool]] = []
+    orig_err_wake = col_err.wake.set
+
+    def checked_err_wake():
+        observed_err_wake.append((col_err.print_error, col_err.command_accepted.is_set()))
+        orig_err_wake()
+
+    col_err.wake.set = checked_err_wake  # type: ignore[method-assign]
+    col_err.handle_print_report({"fun": f"{0x20000000:08x}", "print_error": 1234}, {})
+    assert observed_err_wake == [(1234, True)]
+
+
+def test_session_close_race_and_disconnect_edge_branches():
+    import contextlib
+    import threading
+    from unittest.mock import patch
+
+    # 1) get_status closed while waiting to acquire _op_lock (hits post-op_scope close check).
+    printer1 = _printer()
+    s1 = _held(printer1, lambda _p: FakeBrokerClient())
+    res1: list[object] = []
+    with s1._op_lock:
+        t1 = threading.Thread(target=lambda: res1.append(s1.get_status(timeout=0.5, retries=0)))
+        t1.start()
+        threading.Event().wait(0.02)
+        s1.close()
+    t1.join(timeout=1.0)
+    assert res1 == [None]
+
+    # 2) get_status closed inside _snapshot_or_arm (post-_snapshot_or_arm close check).
+    printer2 = _printer()
+    s2 = _held(printer2, lambda _p: FakeBrokerClient())
+    orig_arm = s2._snapshot_or_arm
+
+    def arm_and_close(require_complete):
+        out = orig_arm(require_complete)
+        s2.close()
+        return out
+
+    s2._snapshot_or_arm = arm_and_close  # type: ignore[method-assign]
+    try:
+        assert s2.get_status(timeout=0.5, retries=0) is None
+    finally:
+        s2.close()
+
+    # 3) get_status event.wait returns False while _close_event is set.
+    printer3 = _printer()
+    s3 = _held(printer3, lambda _p: FakeBrokerClient(status_replies=[None]))
+
+    class _CloseOnWaitFalseEvent:
+        def set(self):
+            return None
+
+        def wait(self, _timeout=None):
+            s3.close()
+            return False
+
+    try:
+        with patch.object(s3, "_snapshot_or_arm", return_value=(None, _CloseOnWaitFalseEvent())):
+            assert s3.get_status(timeout=0.5, retries=0) is None
+    finally:
+        s3.close()
+
+    # 4) get_status closed right as final _op_scope exits -> returns None instead of PrinterStatusIncomplete.
+    printer4 = _printer()
+    s4 = _held(printer4, lambda _p: FakeBrokerClient(status_replies=[{"print": {"wifi_signal": "-40dBm"}}]))
+    orig_op_scope = s4._op_scope
+
+    @contextlib.contextmanager
+    def close_on_exit_op_scope():
+        with orig_op_scope():
+            try:
+                yield
+            finally:
+                s4.close()
+
+    s4._op_scope = close_on_exit_op_scope  # type: ignore[method-assign]
+    try:
+        assert s4.get_status(timeout=0.01, retries=0, require_complete=True) is None
+    finally:
+        s4.close()
+
+    # 5) send_command close races right at loop entry and inside _state_lock.
+    class _LockHook:
+        def __init__(self, real_lock, on_enter=None, on_exit=None):
+            self._lock = real_lock
+            self._on_enter = on_enter
+            self._on_exit = on_exit
+            self._enters = 0
+            self._exits = 0
+
+        def __enter__(self):
+            self._enters += 1
+            self._lock.acquire()
+            if self._on_enter is not None:
+                self._on_enter(self._enters)
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self._exits += 1
+            try:
+                if self._on_exit is not None:
+                    self._on_exit(self._exits)
+            finally:
+                self._lock.release()
+
+    # 5a) close after 1st _state_lock exit in send_command -> hits loop-top _close_event check.
+    s5a = _held(_printer(), lambda _p: FakeBrokerClient())
+    real_lock_5a = s5a._state_lock
+    s5a._state_lock = _LockHook(  # type: ignore[assignment]
+        real_lock_5a,
+        on_exit=lambda n: s5a._close_event.set() if n == 1 else None,
+    )
+    try:
+        assert s5a.send_command('{"print":{"command":"pause"}}', timeout=0.1, retries=0) is False
+    finally:
+        s5a._state_lock = real_lock_5a
+        s5a.close()
+
+    # 5b) close on 2nd _state_lock enter in send_command -> hits inner _state_lock _closed check.
+    s5b = _held(_printer(), lambda _p: FakeBrokerClient())
+    real_lock_5b = s5b._state_lock
+    s5b._state_lock = _LockHook(  # type: ignore[assignment]
+        real_lock_5b,
+        on_enter=lambda n: s5b._close_event.set() if n == 2 else None,
+    )
+    try:
+        assert s5b.send_command('{"print":{"command":"pause"}}', timeout=0.1, retries=0) is False
+    finally:
+        s5b._state_lock = real_lock_5b
+        s5b.close()
+
+    # 6) send_command OSError during connect when _close_event is set.
+    s6 = _held(_printer(), lambda _p: FakeBrokerClient())
+
+    def connect_close_and_raise(_c):
+        s6.close()
+        raise OSError("closed during connect")
+
+    s6._connect = connect_close_and_raise  # type: ignore[method-assign]
+    try:
+        assert s6.send_command('{"print":{"command":"pause"}}', timeout=0.1, retries=1) is False
+    finally:
+        s6.close()
+
+    # 7) send_command publish_event.wait returns False with _close_event set and not _command_issued.
+    s7 = _held(_printer(), lambda _p: FakeBrokerClient())
+    s7.ensure_connected = lambda _t: True  # type: ignore[method-assign]
+    s7._client = FakeBrokerClient()
+    s7._live = True
+    s7._issue_pending = lambda: None  # type: ignore[method-assign]
+    orig_event_cls = threading.Event
+
+    class _CloseOnWaitFalse:
+        def __init__(self):
+            self._inner = orig_event_cls()
+
+        def set(self):
+            self._inner.set()
+
+        def is_set(self):
+            return self._inner.is_set()
+
+        def wait(self, _timeout=None):
+            s7._close_event.set()
+            return False
+
+    try:
+        with patch("bambu_cli.protocols.mqtt_session.threading.Event", _CloseOnWaitFalse):
+            assert s7.send_command('{"print":{"command":"pause"}}', timeout=0.1, retries=1) is False
+    finally:
+        s7.close()
+
+    # 8) get_version close inside _state_lock check (on 1st _state_lock enter).
+    s8 = _held(_printer(), lambda _p: FakeBrokerClient())
+    real_lock_8 = s8._state_lock
+    s8._state_lock = _LockHook(  # type: ignore[assignment]
+        real_lock_8,
+        on_enter=lambda n: s8._close_event.set() if n == 1 else None,
+    )
+    try:
+        assert s8.get_version(timeout=0.1, retries=0) is None
+    finally:
+        s8._state_lock = real_lock_8
+        s8.close()
+
+    # 9) get_version version_event.wait returns False with _close_event set.
+    s9 = _held(_printer(), lambda _p: FakeBrokerClient())
+    s9.ensure_connected = lambda _t: True  # type: ignore[method-assign]
+    s9._client = FakeBrokerClient()
+    s9._live = True
+
+    class _VersionCloseOnWaitFalse:
+        def __init__(self):
+            self._inner = orig_event_cls()
+
+        def set(self):
+            self._inner.set()
+
+        def is_set(self):
+            return self._inner.is_set()
+
+        def wait(self, _timeout=None):
+            s9._close_event.set()
+            return False
+
+    try:
+        with patch("bambu_cli.protocols.mqtt_session.threading.Event", _VersionCloseOnWaitFalse):
+            assert s9.get_version(timeout=0.1, retries=1) is None
+    finally:
+        s9.close()
+
+    # 10) send_print_command when client drops immediately after ensure_connected returns True.
+    drop_clients: list[_PrintBrokerClient] = []
+    s10 = _held(
+        _printer(),
+        lambda _p: drop_clients.append(_PrintBrokerClient()) or drop_clients[-1],
+    )
+    orig_ensure = s10.ensure_connected
+
+    def ensure_then_drop(timeout):
+        ok = orig_ensure(timeout)
+        drop_clients[-1].force_drop()
+        return ok
+
+    s10.ensure_connected = ensure_then_drop  # type: ignore[method-assign]
+    try:
+        res10 = s10.send_print_command(_PRINT_PAYLOAD, timeout=0.2)
+        assert res10.accepted is False
+        assert res10.published is False
+        assert s10._client is None
+        assert drop_clients[0].disconnects == 1
+    finally:
+        s10.close()
+
+
+def test_issue_pending_and_on_publish_no_lock_inversion_deadlock():
+    """Two-thread lock-order inversion regression: _issue_pending + _on_publish never deadlock."""
+    import threading
+    from types import SimpleNamespace
+
+    publish_entered = threading.Event()
+    on_publish_holding_mutex = threading.Event()
+
+    class _MutexOrderedPahoClient(FakeBrokerClient):
+        def __init__(self):
+            super().__init__()
+            self._out_message_mutex = threading.Lock()
+
+        def publish(self, topic, payload, qos=0):
+            self.publishes.append((topic, payload, qos))
+            publish_entered.set()
+            assert on_publish_holding_mutex.wait(timeout=2.0), "callback thread did not acquire _out_message_mutex"
+            with self._out_message_mutex:
+                return SimpleNamespace(rc=0, mid=99)
+
+    client = _MutexOrderedPahoClient()
+    printer = _printer()
+    session = _held(printer, lambda _p: client)
+    try:
+        assert session.ensure_connected(1.0) is True
+        cmd_results: list[bool] = []
+        cmd_errors: list[BaseException] = []
+
+        def run_send():
+            try:
+                cmd_results.append(session.send_command('{"print":{"command":"pause"}}', timeout=2.0, retries=0))
+            except BaseException as exc:  # pragma: no cover - defensive
+                cmd_errors.append(exc)
+
+        def run_on_publish():
+            assert publish_entered.wait(timeout=2.0), "publish() was never entered"
+            with client._out_message_mutex:
+                on_publish_holding_mutex.set()
+                session._on_publish(client, None, 99)
+
+        t_send = threading.Thread(target=run_send, daemon=True)
+        t_pub = threading.Thread(target=run_on_publish, daemon=True)
+        t_send.start()
+        t_pub.start()
+        t_send.join(timeout=2.0)
+        t_pub.join(timeout=2.0)
+
+        assert not t_send.is_alive(), "send_command deadlocked with _on_publish"
+        assert not t_pub.is_alive(), "_on_publish deadlocked with _issue_pending"
+        assert cmd_errors == []
+        assert cmd_results == [True]
+    finally:
+        printer.release_mqtt()

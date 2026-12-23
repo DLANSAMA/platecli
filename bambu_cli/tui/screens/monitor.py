@@ -34,7 +34,7 @@ from textual.screen import Screen
 from textual.widgets import Footer, Static
 
 from bambu_cli.tui.form_focus import ReadOnlyScroll
-from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY, QUIT_KEY, REFRESH_KEY
+from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY, QUIT_KEY, REFRESH_KEY, key_label
 from bambu_cli.tui.services import (
     HEATERS,
     MonitorWatchState,
@@ -112,6 +112,9 @@ class MonitorScreen(Screen):
         # Stop watching; never stop the print.
         self._left_screen = True
         self._stop_polling()
+        closer = getattr(self._service, "close", None)
+        if callable(closer):
+            closer()
 
     # --- polling ------------------------------------------------------------
 
@@ -163,11 +166,26 @@ class MonitorScreen(Screen):
                     if stop.is_set():
                         return
                     self._wake_requested = False
-                snapshot = self._service.poll(self._args)
+                try:
+                    snapshot = self._service.poll(self._args)
+                except Exception as exc:  # noqa: BLE001 -- never leave MonitorScreen frozen on "refreshing…"
+                    if stop.is_set():
+                        return
+                    message = str(exc).strip() or f"Monitor poll failed ({type(exc).__name__})."
+                    snapshot = StatusSnapshot(ok=False, error=message)
+                    phase = self._watch.observe(snapshot)
+                    try:
+                        self.app.call_from_thread(self._apply, snapshot, phase)
+                    except RuntimeError:
+                        return
+                    return
                 if stop.is_set():
                     return
                 phase = self._watch.observe(snapshot)
-                self.app.call_from_thread(self._apply, snapshot, phase)
+                try:
+                    self.app.call_from_thread(self._apply, snapshot, phase)
+                except RuntimeError:
+                    return
                 with self._cond:
                     if stop.is_set():
                         return
@@ -198,7 +216,9 @@ class MonitorScreen(Screen):
         self.query_one("#topbar", TopBar).show_status(view.badge, wifi_text(snapshot))
         hero = self.query_one("#job-progress", JobHero)
         hero.show(view)
-        hero.border_subtitle = Text(f"updated {now:%H:%M:%S}" if snapshot.ok else "press ctrl+r to retry")
+        hero.border_subtitle = Text(
+            f"updated {now:%H:%M:%S}" if snapshot.ok else f"press {key_label(REFRESH_KEY)} to retry"
+        )
         for key, _title, current_key, target_key, scale in HEATERS:
             card = self.query_one(f"#monitor-temp-{key}", TempCard)
             card.show(temp_view(snapshot, current_key, target_key), self._history.series(key), scale)

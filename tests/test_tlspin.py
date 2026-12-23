@@ -13,7 +13,13 @@ import ssl
 
 import pytest
 
-from bambu_cli.tlspin import normalize_fingerprint, verify_cert_fingerprint
+from bambu_cli.errors import TLSError
+from bambu_cli.tlspin import (
+    classify_tls_error,
+    fingerprint_config_problem,
+    normalize_fingerprint,
+    verify_cert_fingerprint,
+)
 
 pytestmark = pytest.mark.security
 
@@ -157,3 +163,47 @@ def test_config_and_context_delegate_to_tlspin():
     assert _normalize_fingerprint(raw) == normalize_fingerprint(raw)
     with config_ctx({"cert_fingerprint": raw}):
         assert _expected_fingerprint() == normalize_fingerprint(raw)
+
+
+def test_classify_tls_error_passes_through_existing_tlserror():
+    existing = TLSError("already classified", transport="mqtt", reason="pin_mismatch")
+    assert classify_tls_error(existing, transport="ftps") is existing
+
+
+@pytest.mark.parametrize(
+    ("message", "expected_reason"),
+    [
+        ("Certificate fingerprint mismatch: expected aa, got bb", "pin_mismatch"),
+        ("Malformed certificate fingerprint pin (expected 64 hex chars)", "malformed_pin"),
+        ("No certificate fingerprint pinned to verify against", "missing_pin"),
+        ("No peer certificate to verify fingerprint against", "missing_peer_cert"),
+    ],
+)
+def test_classify_tls_error_legacy_sslerror_string_fallbacks(message, expected_reason):
+    err = classify_tls_error(ssl.SSLError(message), transport="mqtt", during_connect=False)
+    assert isinstance(err, TLSError)
+    assert err.detail["reason"] == expected_reason
+    assert err.detail["transport"] == "mqtt"
+    assert err.next_command == ["doctor"]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected_substr"),
+    [
+        (None, None),
+        (_FP, None),
+        (":".join(_FP[i : i + 2] for i in range(0, len(_FP), 2)).upper(), None),
+        (123, "must be a string"),
+        ("", "blank"),
+        (":  :", "blank"),
+        ("ab" * 31, "not a 64-hex-character SHA-256"),
+        ("zz" * 32, "not a 64-hex-character SHA-256"),
+    ],
+)
+def test_fingerprint_config_problem_cases(value, expected_substr):
+    problem = fingerprint_config_problem(value)
+    if expected_substr is None:
+        assert problem is None
+    else:
+        assert problem is not None
+        assert expected_substr in problem

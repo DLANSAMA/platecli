@@ -1618,3 +1618,295 @@ def test_spatial_cells_threshold_invalidation_and_empty_error():
     del sphere.zs[10:]
     assert sphere._project_extents(d) == _brute_extents(sphere, d)
     assert sphere._spatial_cells is None
+
+
+# ---------------------------------------------------------------- render edge cases
+
+
+def test_rasterize_tri_clipping_subpixel_and_zbuffer():
+    import math
+
+    from bambu_cli.mesh.render import _rasterize_tri
+
+    w, h = 12, 10
+    img = Image.blank(w, h, (0, 0, 0))
+    zbuf = [-math.inf] * (w * h)
+    px = img.pixels
+
+    # Triangle with vertex 2 having smallest x and largest y, already y-sorted (y0 < y1 < y2),
+    # exercising x2 < min_tx, y2 > max_ty, and no y2 < y1 swap.
+    _rasterize_tri(4.0, 2.0, 8.0, 4.0, 2.0, 7.0, 5.0, 5.0, 5.0, 10, 20, 30, w, h, zbuf, px)
+    assert img.get(4, 4) == (10, 20, 30)
+
+    # Occluded triangle behind the first (depth 1.0 < 5.0) must not overwrite.
+    _rasterize_tri(4.0, 2.0, 8.0, 4.0, 2.0, 7.0, 1.0, 1.0, 1.0, 99, 99, 99, w, h, zbuf, px)
+    assert img.get(4, 4) == (10, 20, 30)
+
+    # Completely off-screen triangles (left, right, top, bottom).
+    for tri in (
+        (-10.0, 1.0, -2.0, 5.0, -5.0, 8.0),
+        (13.0, 1.0, 20.0, 5.0, 15.0, 8.0),
+        (1.0, -10.0, 5.0, -2.0, 8.0, -5.0),
+        (1.0, 11.0, 5.0, 15.0, 8.0, 20.0),
+    ):
+        _rasterize_tri(*tri, 10.0, 10.0, 10.0, 200, 1, 1, w, h, zbuf, px)
+
+    # Large diamond spanning outside all four viewport edges clips both top and bottom halves.
+    _rasterize_tri(6.0, -4.0, 16.0, 5.0, 6.0, 14.0, 2.0, 2.0, 2.0, 11, 22, 33, w, h, zbuf, px)
+    _rasterize_tri(6.0, -4.0, -4.0, 5.0, 6.0, 14.0, 2.0, 2.0, 2.0, 11, 22, 33, w, h, zbuf, px)
+    assert img.get(0, 5) == (11, 22, 33)
+    assert img.get(w - 1, 5) == (11, 22, 33)
+
+    # Triangles overlapping bbox just outside pixel-center sampling (y_start > y_end).
+    _rasterize_tri(2.0, -2.0, 8.0, -2.0, 5.0, 0.2, 10.0, 10.0, 10.0, 250, 0, 0, w, h, zbuf, px)
+    _rasterize_tri(2.0, h - 0.2, 8.0, h + 2.0, 5.0, h + 2.0, 10.0, 10.0, 10.0, 250, 0, 0, w, h, zbuf, px)
+    assert img.get(5, 0) != (250, 0, 0)
+    assert img.get(5, h - 1) != (250, 0, 0)
+
+    # Triangle with y2 > y1 where bot_start > y_end (bottom sliver contains no pixel center).
+    _rasterize_tri(2.0, 1.0, 8.0, 5.0, 5.0, 5.2, 8.0, 8.0, 8.0, 44, 55, 66, w, h, zbuf, px)
+    assert img.get(5, 3) == (44, 55, 66)
+
+    # Sub-pixel horizontal line: in-bounds (draw + occlude) and out-of-bounds row_y == h.
+    _rasterize_tri(1.0, 8.1, 6.0, 8.1, 3.0, 8.5, 20.0, 20.0, 20.0, 77, 88, 99, w, h, zbuf, px)
+    assert img.get(3, 8) == (77, 88, 99)
+    _rasterize_tri(1.0, 8.1, 6.0, 8.1, 3.0, 8.5, 1.0, 1.0, 1.0, 1, 2, 3, w, h, zbuf, px)
+    assert img.get(3, 8) == (77, 88, 99)
+    _rasterize_tri(1.0, h - 0.1, 6.0, h - 0.1, 3.0, h + 0.5, 30.0, 30.0, 30.0, 123, 0, 0, w, h, zbuf, px)
+
+    # Sub-pixel vertical line: in-bounds (draw + occlude) and out-of-bounds col_x == w.
+    _rasterize_tri(9.1, 1.0, 9.5, 1.0, 9.1, 6.0, 20.0, 20.0, 20.0, 31, 41, 51, w, h, zbuf, px)
+    assert img.get(9, 3) == (31, 41, 51)
+    _rasterize_tri(9.1, 1.0, 9.5, 1.0, 9.1, 6.0, 1.0, 1.0, 1.0, 9, 9, 9, w, h, zbuf, px)
+    assert img.get(9, 3) == (31, 41, 51)
+    _rasterize_tri(w - 0.1, 1.0, w + 0.5, 1.0, w - 0.1, 6.0, 30.0, 30.0, 30.0, 123, 0, 0, w, h, zbuf, px)
+
+    # Sub-pixel dot / collinear diagonal: in-bounds (draw + occlude) and out-of-bounds centroid.
+    _rasterize_tri(10.1, 7.1, 10.6, 7.1, 10.1, 7.6, 20.0, 20.0, 20.0, 61, 71, 81, w, h, zbuf, px)
+    assert img.get(10, 7) == (61, 71, 81)
+    _rasterize_tri(10.1, 7.1, 10.6, 7.1, 10.1, 7.6, 1.0, 1.0, 1.0, 9, 9, 9, w, h, zbuf, px)
+    assert img.get(10, 7) == (61, 71, 81)
+    _rasterize_tri(w - 0.1, 7.1, w + 0.4, 7.1, w + 0.4, 7.6, 30.0, 30.0, 30.0, 123, 0, 0, w, h, zbuf, px)
+
+
+def test_render_degenerate_triangles_and_zero_tiny_extents():
+    from tests.mesh_shapes import make_mesh
+
+    # Open mesh containing horizontal, vertical, diagonal, and point-degenerate triangles
+    # alongside a valid triangle so facets() succeeds and degenerate primitives are rasterized.
+    m = make_mesh(
+        [
+            (0.0, 0.0, 0.0),
+            (20.0, 0.0, 0.0),
+            (0.0, 20.0, 0.0),  # valid base tri
+            (0.0, 5.0, 2.0),
+            (10.0, 5.0, 2.0),
+            (20.0, 5.0, 2.0),  # horizontal collinear
+            (5.0, 0.0, 2.0),
+            (5.0, 10.0, 2.0),
+            (5.0, 20.0, 2.0),  # vertical collinear
+            (1.0, 1.0, 2.0),
+            (10.0, 10.0, 2.0),
+            (19.0, 19.0, 2.0),  # diagonal collinear
+            (3.0, 3.0, 2.0),  # collapsed point
+        ],
+        [(0, 1, 2), (3, 4, 5), (6, 7, 8), (9, 10, 11), (12, 12, 12)],
+    )
+    got = render(m, IDENTITY, 80, 60, view="top", grid=True)
+    want = _reference_render(m, IDENTITY, 80, 60, view="top", grid=True)
+    assert got.pixels == want.pixels
+    assert _count(got, MODEL) > 0
+
+    # Closed mesh with an appended zero-area triangle culls cleanly (vz == 0 <= 0).
+    closed_with_degen = box(12.0, 12.0, 12.0)
+    closed_with_degen.tris.extend((0, 0, 0))
+    assert (
+        render(closed_with_degen, IDENTITY, 60, 45, view="iso").pixels
+        == render(box(12.0, 12.0, 12.0), IDENTITY, 60, 45, view="iso").pixels
+    )
+
+    # Zero-size, 1px-size, non-positive-usable-area margin, and tiny 1e-6 mesh all return safely.
+    assert render(box(), IDENTITY, 0, 0).pixels == bytearray()
+    assert render(box(), IDENTITY, 0, 5).pixels == bytearray()
+    assert render(box(), IDENTITY, 5, 1).pixels == bytearray(bytes(BACKGROUND) * 5)
+    assert render(box(), IDENTITY, 40, 30, margin=0.5).pixels == Image.blank(40, 30, BACKGROUND).pixels
+    assert render(box(), IDENTITY, 40, 30, margin=0.8).pixels == Image.blank(40, 30, BACKGROUND).pixels
+    tiny = render(box(1e-6, 1e-6, 1e-6), IDENTITY, 30, 20, view="iso")
+    assert tiny.width == 30 and tiny.height == 20
+
+
+@pytest.mark.parametrize(
+    ("view", "pose"),
+    [
+        ("front", rotation_about("y", 90)),
+        ("front", rotation_about("z", 180)),
+        ("side", rotation_about("z", -90)),
+        ("top", rotation_about("x", 90)),
+    ],
+)
+def test_render_view_pose_fast_paths_match_reference(view, pose):
+    m = box(11.3, 19.7, 29.1)
+    got = render(m, pose, 67, 53, view=view, grid=True)
+    want = _reference_render(m, pose, 67, 53, view=view, grid=True)
+    assert got.pixels == want.pixels
+    assert _count(got, MODEL) > 0
+
+
+def test_render_overhang_contact_and_slope_boundaries():
+    import math
+
+    from bambu_cli.mesh.orient import CONTACT_EPS_MM
+    from tests.mesh_shapes import make_mesh
+
+    def balanced_overhang_sheet(z_face: float) -> Mesh:
+        # Open mesh (vol6 == 0, so facets().closed is False) with:
+        # - a tiny anchor at z=0 (sets zmin=0, contributes 0 signed volume from origin)
+        # - a downward-facing triangle (nz=-1) at z=z_face: side=20, v6 = -400 * z_face
+        # - an upward-facing triangle (nz=+1) at z=2*z_face: side=sqrt(200), v6 = +200 * 2*z_face = +400 * z_face
+        s2 = math.sqrt(200.0)
+        verts = [
+            (0.0, 0.0, 0.0),
+            (0.01, 0.0, 0.0),
+            (0.0, 0.01, 0.0),
+            (0.0, 0.0, z_face),
+            (20.0, 0.0, z_face),
+            (0.0, 20.0, z_face),
+            (25.0, 0.0, 2.0 * z_face),
+            (25.0 + s2, 0.0, 2.0 * z_face),
+            (25.0, s2, 2.0 * z_face),
+        ]
+        return make_mesh(verts, [(0, 1, 2), (3, 5, 4), (6, 7, 8)])
+
+    # Flat downward face within CONTACT_EPS_MM of bed is NOT an overhang; above it IS an overhang.
+    on_bed = render(balanced_overhang_sheet(CONTACT_EPS_MM * 0.5), IDENTITY, 80, 60, view="top", grid=False)
+    raised = render(balanced_overhang_sheet(CONTACT_EPS_MM * 2.0), IDENTITY, 80, 60, view="top", grid=False)
+    assert _count(on_bed, OVERHANG) == 0 and _count(on_bed, MODEL) > 0
+    assert _count(raised, OVERHANG) > 0
+
+    def sloped_front_wedge(angle_past_vertical_deg: float) -> Mesh:
+        # Closed wedge whose front sloped face tilts forward (ny < 0, nz < 0), visible from "front".
+        y_top = 20.0 * math.tan(math.radians(angle_past_vertical_deg))
+        verts = [
+            (0.0, 0.0, 0.0),
+            (20.0, 0.0, 0.0),
+            (20.0, y_top + 10.0, 0.0),
+            (0.0, y_top + 10.0, 0.0),
+            (0.0, -y_top, 20.0),
+            (20.0, -y_top, 20.0),
+            (20.0, y_top + 10.0, 20.0),
+            (0.0, y_top + 10.0, 20.0),
+        ]
+        quads = [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (3, 7, 6, 2), (0, 4, 7, 3), (1, 2, 6, 5)]
+        tris = [t for a, b, c, d in quads for t in ((a, b, c), (a, c, d))]
+        return make_mesh(verts, tris)
+
+    # 45 degrees past vertical is OVERHANG_COS: 55 deg is tinted OVERHANG; 35 deg is MODEL.
+    steep_overhang = sloped_front_wedge(55.0)
+    shallow_slope = sloped_front_wedge(35.0)
+    assert _count(render(steep_overhang, IDENTITY, 80, 60, view="front", grid=False), OVERHANG) > 0
+    assert _count(render(shallow_slope, IDENTITY, 80, 60, view="front", grid=False), OVERHANG) == 0
+
+
+def test_render_viewport_clipping_and_subpixel_edges():
+    from tests.mesh_shapes import make_mesh
+
+    # Mesh bounds [-100, 100] x [-100, 100] -> half = 200 * 0.62 + 1 = 125.
+    # With view="top", width=100, height=100, margin=-0.75: scale = 1.0, screen = (50 + x, 50 - y).
+    # Viewport covers world x in [-50, 50), y in (-50, 50].
+    verts = [
+        # Bounds anchors at (-100, -100) and (100, 100) plus off-screen triangles on all 4 sides
+        (-100.0, -100.0, 0.0),
+        (-80.0, -100.0, 0.0),
+        (-90.0, -80.0, 0.0),  # off-screen bottom-left
+        (80.0, 80.0, 0.0),
+        (100.0, 80.0, 0.0),
+        (100.0, 100.0, 0.0),  # off-screen top-right
+        (-90.0, 0.0, 0.0),
+        (-70.0, 0.0, 0.0),
+        (-80.0, 10.0, 0.0),  # off-screen left
+        (70.0, 0.0, 0.0),
+        (90.0, 0.0, 0.0),
+        (80.0, 10.0, 0.0),  # off-screen right
+        # Diamond spanning outside all four edges (irrational offsets avoid pixel-center ties)
+        (0.37, 80.0, 1.0),
+        (-80.0, 0.23, 1.0),
+        (80.0, -0.19, 1.0),
+        (-0.41, -80.0, 1.0),
+        # Triangles overlapping viewport bbox just outside pixel centers (y_start > y_end)
+        (-10.0, 52.0, 2.0),
+        (10.0, 52.0, 2.0),
+        (0.0, 49.8, 2.0),
+        (-10.0, -52.0, 2.0),
+        (10.0, -52.0, 2.0),
+        (0.0, -49.8, 2.0),
+        # Sub-pixel triangles straddling viewport edges so center falls at y=100 / x=100
+        (-5.0, -49.9, 3.0),
+        (5.0, -49.9, 3.0),
+        (0.0, -50.5, 3.0),  # row_y = 100
+        (49.9, -5.0, 3.0),
+        (50.5, 0.0, 3.0),
+        (49.9, 5.0, 3.0),  # col_x = 100
+        (49.9, 0.1, 3.0),
+        (50.4, 0.1, 3.0),
+        (50.4, 0.4, 3.0),  # dot centroid px_ = 100
+    ]
+    tris = [
+        (0, 1, 2),
+        (3, 4, 5),
+        (6, 7, 8),
+        (9, 10, 11),
+        (12, 13, 14),
+        (13, 15, 14),
+        (16, 18, 17),
+        (19, 20, 21),
+        (22, 24, 23),
+        (25, 26, 27),
+        (28, 29, 30),
+    ]
+    m = make_mesh(verts, tris)
+    got = render(m, IDENTITY, 100, 100, view="top", margin=-0.75, grid=True)
+    want = _reference_render(m, IDENTITY, 100, 100, view="top", margin=-0.75, grid=True)
+    assert got.pixels == want.pixels
+
+
+def test_bed_grid_step_boundaries():
+    # half = max_span * 0.62 + 1.0 transitions from 10 mm to 50 mm at half >= 150
+    # and caps line count for huge spans.
+    for span in (238.0, 242.0, 5000.0):
+        m = box(span, 10.0, 10.0)
+        got = render(m, IDENTITY, 90, 70, view="iso", grid=True)
+        if span < 1000.0:
+            want = _reference_render(m, IDENTITY, 90, 70, view="iso", grid=True)
+            assert got.pixels == want.pixels
+        else:
+            assert got.png()[:8] == b"\x89PNG\r\n\x1a\n"
+            assert _count(got, MODEL) > 0
+
+
+def test_png_and_ansi_output_invariants():
+    from bambu_cli.mesh.render import ansi_half_blocks
+
+    for w, h in ((1, 1), (15, 9), (32, 24)):
+        img = render(box(), IDENTITY, w, h, view="iso", grid=False)
+        chunks = list(_chunks(img.png()))
+        assert [k for k, _ in chunks] == [b"IHDR", b"IDAT", b"IEND"]
+        ihdr_w, ihdr_h, depth, ctype, comp, filt, inter = struct.unpack(">IIBBBBB", chunks[0][1])
+        assert (ihdr_w, ihdr_h, depth, ctype, comp, filt, inter) == (w, h, 8, 2, 0, 0, 0)
+        raw = zlib.decompress(chunks[1][1])
+        stride = 3 * w
+        assert len(raw) == h * (1 + stride)
+        for row in range(h):
+            off = row * (1 + stride)
+            assert raw[off] == 0
+            assert raw[off + 1 : off + 1 + stride] == bytes(img.pixels[row * stride : (row + 1) * stride])
+
+        lines = ansi_half_blocks(img)
+        assert len(lines) == (h + 1) // 2
+        for line in lines:
+            assert line.endswith("\x1b[0m")
+            assert line.count("\u2580") == w
+
+    assert ansi_half_blocks(Image.blank(0, 4)) == ["\x1b[0m", "\x1b[0m"]
+    assert ansi_half_blocks(Image.blank(4, 0)) == []
+    one_row = ansi_half_blocks(Image.blank(5, 1, (10, 20, 30)))
+    assert one_row == ["\x1b[38;2;10;20;30;48;2;10;20;30m\u2580\u2580\u2580\u2580\u2580\x1b[0m"]

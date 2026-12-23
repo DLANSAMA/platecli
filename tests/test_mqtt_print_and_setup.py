@@ -939,3 +939,168 @@ def test_execute_print_structured_bambu_error_for_connect_reject_timeout_and_exc
     assert exc.extra == {"file": "x.3mf", "printed": False}
     assert exc.logged is True
 
+
+def test_execute_print_timeout_boundary_honors_developer_off_and_print_error():
+    from bambu_cli.constants import EXIT_PRINTER_ERROR
+    from bambu_cli.protocols import mqtt_print
+
+    for payload, expected_cause in (
+        ({"print": {"fun": f"{0x20000000:08x}"}}, mqtt_print.DEVELOPER_MODE_OFF_CAUSE),
+        ({"print": {"command": "project_file", "print_error": 1234}}, None),
+    ):
+        printer = _test_printer(simulation_mode=False)
+        client = MagicMock()
+
+        def connect(*_a, _c=client, **_k):
+            _c.on_connect(_c, None, None, 0)
+
+        def loop_start(_c=client, _p=payload):
+            msg = MagicMock()
+            msg.payload = json.dumps(_p).encode()
+            _c.on_message(_c, None, msg)
+
+        client.connect.side_effect = connect
+        client.loop_start.side_effect = loop_start
+
+        real_event = __import__("threading").Event
+        created_events = []
+
+        class _WakeFalseEvent:
+            def __init__(self):
+                self._inner = real_event()
+                created_events.append(self)
+
+            def set(self):
+                self._inner.set()
+
+            def is_set(self):
+                return self._inner.is_set()
+
+            def wait(self, _timeout=None):
+                # Force wake.wait(...) to return False even when message arrived at the boundary.
+                return False
+
+        with (
+            patch.object(mqtt_mod, "create_mqtt_client", return_value=client),
+            patch.object(mqtt_mod, "_mqtt_connect"),
+            patch("bambu_cli.protocols.mqtt_print.threading.Event", _WakeFalseEvent),
+            pytest.raises(BambuError) as exc_info,
+        ):
+            mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=1)
+
+        assert exc_info.value.exit_code == EXIT_PRINTER_ERROR
+        if expected_cause is not None:
+            assert exc_info.value.detail == {"cause": expected_cause}
+        else:
+            assert exc_info.value.extra.get("printer_error_code") == 1234
+
+
+def test_probe_cert_fingerprint_resolves_hostname_with_timeout():
+    from bambu_cli.protocols import mqtt_tls
+
+    raw_sock = MagicMock()
+    tls_sock = MagicMock()
+    tls_sock.getpeercert.return_value = b"\x30\x82fake"
+    ctx = MagicMock()
+    ctx.wrap_socket.return_value.__enter__.return_value = tls_sock
+
+    with (
+        patch.object(mqtt_tls, "_resolve_ip", return_value="10.20.30.40") as mock_resolve,
+        patch.object(mqtt_tls.ssl, "SSLContext", return_value=ctx),
+        patch.object(mqtt_tls.socket, "create_connection") as mock_conn,
+    ):
+        mock_conn.return_value.__enter__.return_value = raw_sock
+        fp = mqtt_tls.probe_cert_fingerprint("printer.local", 990, timeout=3.5)
+
+    mock_resolve.assert_called_once_with("printer.local", timeout=3.5)
+    mock_conn.assert_called_once_with(("10.20.30.40", 990), 3.5)
+    assert len(fp) == 64
+
+
+def test_execute_print_on_connect_publish_nonzero_rc_aborts_immediately_without_sent():
+    import time
+    from types import SimpleNamespace
+
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.errors import CommandUnconfirmed
+
+    printer = _test_printer(simulation_mode=False)
+    client = MagicMock()
+    client.publish.return_value = SimpleNamespace(rc=4, mid=1)
+    client.loop_start.side_effect = lambda: client.on_connect(client, None, None, 0)
+
+    t0 = time.monotonic()
+    with (
+        patch.object(mqtt_mod, "create_mqtt_client", return_value=client),
+        patch.object(mqtt_mod, "_mqtt_connect"),
+        pytest.raises(BambuError) as exc_info,
+    ):
+        mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=30)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 1.0
+    exc = exc_info.value
+    assert not isinstance(exc, CommandUnconfirmed)
+    assert exc.exit_code == EXIT_NETWORK_ERROR
+    assert exc.extra["printed"] is False
+    assert "sent" not in exc.extra
+    assert "rc=4" in str(exc)
+
+
+def test_execute_print_on_connect_publish_exception_aborts_immediately_without_sent():
+    import time
+
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.errors import CommandUnconfirmed
+
+    printer = _test_printer(simulation_mode=False)
+    client = MagicMock()
+    client.publish.side_effect = OSError("broken pipe")
+    client.loop_start.side_effect = lambda: client.on_connect(client, None, None, 0)
+
+    t0 = time.monotonic()
+    with (
+        patch.object(mqtt_mod, "create_mqtt_client", return_value=client),
+        patch.object(mqtt_mod, "_mqtt_connect"),
+        pytest.raises(BambuError) as exc_info,
+    ):
+        mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=30)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 1.0
+    exc = exc_info.value
+    assert not isinstance(exc, CommandUnconfirmed)
+    assert exc.exit_code == EXIT_NETWORK_ERROR
+    assert exc.extra["printed"] is False
+    assert "sent" not in exc.extra
+    assert "broken pipe" in str(exc)
+
+
+def test_execute_print_on_connect_subscribe_exception_aborts_immediately_without_publish():
+    import time
+
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.errors import CommandUnconfirmed
+
+    printer = _test_printer(simulation_mode=False)
+    client = MagicMock()
+    client.subscribe.side_effect = OSError("subscribe failed")
+    client.loop_start.side_effect = lambda: client.on_connect(client, None, None, 0)
+
+    t0 = time.monotonic()
+    with (
+        patch.object(mqtt_mod, "create_mqtt_client", return_value=client),
+        patch.object(mqtt_mod, "_mqtt_connect"),
+        pytest.raises(BambuError) as exc_info,
+    ):
+        mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=30)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 1.0
+    client.publish.assert_not_called()
+    exc = exc_info.value
+    assert not isinstance(exc, CommandUnconfirmed)
+    assert exc.exit_code == EXIT_NETWORK_ERROR
+    assert exc.extra["printed"] is False
+    assert "sent" not in exc.extra
+    assert "subscribe failed" in str(exc)

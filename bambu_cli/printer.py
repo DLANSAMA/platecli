@@ -1,6 +1,7 @@
 import contextlib
 import logging
 import os
+import re
 import secrets
 import ssl
 import threading
@@ -42,6 +43,22 @@ def _ftp_size_errors() -> tuple[type[BaseException], ...]:
     import ftplib
 
     return ftplib.all_errors + (ssl.SSLError, TypeError, ValueError)
+
+
+def _cleanup_partial_download(partial_fd: int | None, partial_path: str) -> None:
+    if partial_fd is not None:
+        with contextlib.suppress(OSError):
+            os.close(partial_fd)
+    with contextlib.suppress(OSError):
+        os.remove(partial_path)
+
+
+def _is_rest_perm_error(exc: BaseException) -> bool:
+    """True when an FTPS 5xx permanent error looks like a rejection of REST."""
+    msg = str(exc).strip()
+    if msg.startswith("530"):
+        return False
+    return msg[:3] in {"500", "501", "502", "504"} or re.search(r"\brest\b", msg, re.IGNORECASE) is not None
 
 
 def _ftps_perm_error(exc: BaseException, *, operation: str, cls: type[BambuError]) -> BambuError:
@@ -123,9 +140,9 @@ class BambuPrinter:
         if self._storage_layout is not None:
             return self._storage_layout
 
-        def probe(session):
-            import ftplib
+        import ftplib
 
+        def probe(session):
             try:
                 session.nlst(FTP_MODEL_DIR)
             except ftplib.error_perm as e:
@@ -144,7 +161,15 @@ class BambuPrinter:
             return probe(ftp)
         try:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as session:
-                return probe(session)
+                try:
+                    return probe(session)
+                except ftplib.error_perm as e:
+                    logger.debug(f"Storage layout probe failed ({e}); assuming {FTP_MODEL_DIR} for this call.")
+                    return FTP_MODEL_DIR
+        except ftplib.error_perm as e:
+            exc = _ftps_perm_error(e, operation="Storage layout probe", cls=NetworkError)
+            logger.error(str(exc))
+            raise exc from e
         except _ftp_ssl_errors() as e:
             tls_err = classify_tls_error(e, transport="ftps", during_connect=True)
             if tls_err is not None:
@@ -258,11 +283,9 @@ class BambuPrinter:
         return base + secrets.SystemRandom().uniform(0, base * 0.25)
 
     def _delete_remote_quiet(self, ftp, remote_path: str) -> None:
-        import ftplib
-
         try:
             ftp.delete(remote_path)
-        except ftplib.all_errors:
+        except _ftp_ssl_os_errors():
             pass
 
     def upload_file(
@@ -290,6 +313,7 @@ class BambuPrinter:
         max_retries = 3
         uploaded_bytes = 0
         attempted_transfer = False
+        rest_supported = True
 
         for attempt in range(max_retries + 1):
             try:
@@ -299,17 +323,38 @@ class BambuPrinter:
                     with open(local_path, "rb") as f:
                         if uploaded_bytes > 0:
                             logger.info(f"🔄 Resuming from {uploaded_bytes // 1024}KB...")
-                            if on_resume:
-                                on_resume(uploaded_bytes)
                             f.seek(uploaded_bytes)
+                        if attempt > 0 and on_resume:
+                            on_resume(uploaded_bytes)
                         attempted_transfer = True
-                        ftp.storbinary(
-                            f"STOR {remote_path}",
-                            f,
-                            blocksize=1048576,
-                            rest=uploaded_bytes if uploaded_bytes > 0 else None,
-                            callback=progress_callback,
-                        )
+                        try:
+                            ftp.storbinary(
+                                f"STOR {remote_path}",
+                                f,
+                                blocksize=1048576,
+                                rest=uploaded_bytes if uploaded_bytes > 0 else None,
+                                callback=progress_callback,
+                            )
+                        except ftplib.error_perm as e:
+                            if uploaded_bytes > 0 and _is_rest_perm_error(e):
+                                logger.warning(
+                                    f"⚠️ Printer rejected FTPS resume ({e}); restarting upload from byte 0..."
+                                )
+                                rest_supported = False
+                                self._delete_remote_quiet(ftp, remote_path)
+                                uploaded_bytes = 0
+                                if on_resume:
+                                    on_resume(0)
+                                f.seek(0)
+                                ftp.storbinary(
+                                    f"STOR {remote_path}",
+                                    f,
+                                    blocksize=1048576,
+                                    rest=None,
+                                    callback=progress_callback,
+                                )
+                            else:
+                                raise
 
                     # Transfer completed without raising; verify before trusting it.
                     remote_size = self._probe_remote_size(ftp, remote_path)
@@ -318,9 +363,11 @@ class BambuPrinter:
                         # Don't turn flaky SIZE support into a new failure mode.
                         logger.warning(f"⚠️ Could not verify remote size for {remote_path}; assuming upload succeeded.")
                         self.last_size_verified = False
+                        self.last_upload_error = None
                         return True
                     if remote_size == filesize:
                         self.last_size_verified = True
+                        self.last_upload_error = None
                         return True
 
                     # Sizes disagree even though STOR didn't raise; treat as a failed
@@ -328,10 +375,10 @@ class BambuPrinter:
                     logger.warning(
                         f"⚠️ Upload attempt {attempt + 1} failed: size mismatch (remote {remote_size}, expected {filesize})"
                     )
-                    if remote_size < filesize:
+                    if remote_size < filesize and rest_supported:
                         uploaded_bytes = remote_size
                     else:
-                        # Impossible state (remote larger than local); restart from zero.
+                        # Impossible state (remote larger than local) or REST unsupported; restart from zero.
                         self._delete_remote_quiet(ftp, remote_path)
                         uploaded_bytes = 0
                     if attempt < max_retries:
@@ -362,7 +409,8 @@ class BambuPrinter:
                     logger.warning(f"⚠️ Upload attempt {attempt + 1} failed: {e}")
                     # Probe remote size to decide whether to resume, restart, or shortcut.
                     try:
-                        with self.get_ftp_client(timeout=5) as ftp_check:
+                        probe_timeout = min(timeout or self.ftps_timeout, self.ftps_timeout)
+                        with self.get_ftp_client(timeout=probe_timeout) as ftp_check:
                             remote_size = self._probe_remote_size(ftp_check, remote_path)
                             if remote_size is not None:
                                 if remote_size == filesize:
@@ -371,6 +419,7 @@ class BambuPrinter:
                                             f"✅ Uploaded {remote_path} ({filesize // 1024}KB, verified remotely)"
                                         )
                                         self.last_size_verified = True
+                                        self.last_upload_error = None
                                         return True
                                     # Same-size remote file but we haven't actually
                                     # transferred anything yet this run (e.g. the
@@ -383,7 +432,11 @@ class BambuPrinter:
                                     self._delete_remote_quiet(ftp_check, remote_path)
                                     uploaded_bytes = 0
                                 else:
-                                    uploaded_bytes = remote_size
+                                    if rest_supported:
+                                        uploaded_bytes = remote_size
+                                    else:
+                                        self._delete_remote_quiet(ftp_check, remote_path)
+                                        uploaded_bytes = 0
                     except _ftp_ssl_errors() as probe_exc:
                         probe_tls = classify_tls_error(probe_exc, transport="ftps", during_connect=True)
                         if probe_tls is not None:
@@ -391,9 +444,8 @@ class BambuPrinter:
                     delay = self._backoff_delay(attempt)
                     logger.info(f"   Retrying in {delay:.1f}s...")
                     sleep(delay)
-                else:
-                    logger.error(f"Upload failed: {e}")
-                    return False
+                    continue
+                logger.error(f"Upload failed: {e}")
         return False
 
     def download_file(
@@ -418,10 +470,20 @@ class BambuPrinter:
         partial_fd, partial_path = tempfile.mkstemp(
             prefix=f".{os.path.basename(local_path) or 'download'}.", suffix=".part", dir=directory
         )
+        started_transfer = False
         try:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp, os.fdopen(partial_fd, "wb") as f:
                 partial_fd = None  # ownership transferred to the file object
-                ftp.retrbinary(f"RETR {remote_path}", f.write, blocksize=1048576)
+                started_transfer = True
+                if progress_callback is not None:
+
+                    def _write_chunk(chunk: bytes) -> None:
+                        f.write(chunk)
+                        progress_callback(len(chunk))
+
+                    ftp.retrbinary(f"RETR {remote_path}", _write_chunk, blocksize=1048576)
+                else:
+                    ftp.retrbinary(f"RETR {remote_path}", f.write, blocksize=1048576)
                 # Flush before sizing so getsize reflects all written bytes.
                 f.flush()
                 remote_size = self._probe_remote_size(ftp, remote_path)
@@ -442,20 +504,18 @@ class BambuPrinter:
                 self.last_size_verified = True
             return True
         except BambuError:
-            if partial_fd is not None:  # pragma: no cover -- fd not yet transferred
-                with contextlib.suppress(OSError):
-                    os.close(partial_fd)
-            with contextlib.suppress(OSError):
-                os.remove(partial_path)
+            _cleanup_partial_download(partial_fd, partial_path)
             raise
         except _ftp_ssl_os_errors() as e:
+            _cleanup_partial_download(partial_fd, partial_path)
+            tls_err = classify_tls_error(e, transport="ftps", during_connect=not started_transfer)
+            if tls_err is not None:
+                raise tls_err from e
             logger.error(f"Download failed: {e}")
-            if partial_fd is not None:  # pragma: no cover -- fd not yet transferred
-                with contextlib.suppress(OSError):
-                    os.close(partial_fd)
-            with contextlib.suppress(OSError):
-                os.remove(partial_path)
             return False
+        except BaseException:
+            _cleanup_partial_download(partial_fd, partial_path)
+            raise
 
     def delete_file(self, remote_path: str, timeout: float | None = None) -> bool:
         """Delete a file from the printer via FTPS."""

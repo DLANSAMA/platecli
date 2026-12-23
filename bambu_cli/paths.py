@@ -25,16 +25,26 @@ def expand_path(path):
 
 
 _HOME_DIR = os.path.expanduser("~")
+_INITIAL_HOME_DIR = _HOME_DIR
 _NORM_HOME_DIR = None
+_NORM_HOME_DIR_SOURCE = None
+
+
+def _current_home_dir():
+    if _HOME_DIR != _INITIAL_HOME_DIR:
+        return _HOME_DIR
+    return os.path.expanduser("~")
 
 
 def _get_norm_home_dir():
-    global _NORM_HOME_DIR
-    if _NORM_HOME_DIR is None:
+    global _NORM_HOME_DIR, _NORM_HOME_DIR_SOURCE
+    home_dir = _current_home_dir()
+    if _NORM_HOME_DIR is None or home_dir != _NORM_HOME_DIR_SOURCE:
         try:
-            _NORM_HOME_DIR = os.path.normcase(os.path.abspath(_HOME_DIR))
+            _NORM_HOME_DIR = os.path.normcase(os.path.abspath(home_dir))
         except (TypeError, ValueError, OSError):
-            _NORM_HOME_DIR = _HOME_DIR
+            _NORM_HOME_DIR = home_dir
+        _NORM_HOME_DIR_SOURCE = home_dir
     return _NORM_HOME_DIR
 
 
@@ -49,6 +59,7 @@ def display_path(path):
     if not os.path.isabs(expanded):
         return text
 
+    home_dir = _current_home_dir()
     norm_home = _get_norm_home_dir()
     try:
         norm_expanded = os.path.normcase(os.path.abspath(expanded))
@@ -59,7 +70,10 @@ def display_path(path):
         return "~"
     prefix = norm_home + os.sep
     if norm_expanded.startswith(prefix):
-        return "~" + os.sep + os.path.relpath(expanded, _HOME_DIR)
+        try:
+            return "~" + os.sep + os.path.relpath(expanded, home_dir)
+        except ValueError:
+            return text
     return text
 
 

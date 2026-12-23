@@ -85,6 +85,12 @@ def _post_graphql(payload, opener, headers):
     try:
         with polite_open(opener, req, timeout=DEFAULT_NETWORK_TIMEOUT) as resp:
             raw = resp.read(_MAX_RESPONSE_BYTES)
+    except urllib.error.HTTPError as exc:
+        try:
+            exc.close()
+        except Exception:
+            pass
+        raise PrintablesUnavailable(f"Network error querying the Printables API: {exc}") from exc
     except urllib.error.URLError as exc:
         raise PrintablesUnavailable(f"Network error querying the Printables API: {exc}") from exc
     except Exception as exc:
@@ -181,7 +187,10 @@ def get_file_catalog(model_id, source_url, headers, opener) -> FileCatalog:
     )
     _raise_for_graphql_errors(result, model_id)
 
-    model = (result.get("data") or {}).get("print")
+    data = result.get("data")
+    if data is not None and not isinstance(data, dict):
+        raise PrintablesContractChanged("Printables API returned an unexpected data payload.")
+    model = (data or {}).get("print")
     if not isinstance(model, dict):
         raise PrintablesModelUnavailable(f"Model #{model_id} not found on Printables.")
 
@@ -294,13 +303,18 @@ def get_download_link(file_id, model_id, file_type, file_name, headers, opener):
     )
     _raise_for_graphql_errors(result, model_id)
 
-    # `or {}` at every hop. The previous code used `result.get("data", {})`,
-    # which returns None (not {}) for the `{"errors": [...], "data": null}`
-    # envelope and then raised AttributeError — surfacing to the user as
-    # "Failed to get download link: 'NoneType' object has no attribute 'get'".
-    link_payload = (result.get("data") or {}).get("getDownloadLink") or {}
-    if not isinstance(link_payload, dict):
-        raise PrintablesContractChanged("Printables returned an unexpected getDownloadLink payload.")
+    # Guard against `{"errors": [...], "data": null}` as well as non-dict
+    # `data` or explicit `{"data": {"getDownloadLink": null}}` envelopes.
+    data = result.get("data")
+    if data is not None and not isinstance(data, dict):
+        raise PrintablesContractChanged("Printables API returned an unexpected data payload.")
+    data_dict = data or {}
+    if "getDownloadLink" in data_dict:
+        link_payload = data_dict["getDownloadLink"]
+        if not isinstance(link_payload, dict):
+            raise PrintablesContractChanged("Printables returned an unexpected getDownloadLink payload.")
+    else:
+        link_payload = {}
 
     if link_payload.get("ok"):
         output = link_payload.get("output") or {}

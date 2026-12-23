@@ -24,6 +24,7 @@ from bambu_cli.catalog import FileCatalog
 from bambu_cli.logging_utils import logger
 from bambu_cli.printables import client
 from bambu_cli.printables.errors import PrintablesContractChanged, PrintablesError
+from bambu_cli.textsafe import display_safe
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,7 @@ class PrintablesAdapter:
         except BaseException as exc:  # noqa: BLE001 -- the containment boundary is the point
             return self._catalog_failure(
                 PrintablesContractChanged.reason,
-                f"Unexpected failure talking to Printables ({type(exc).__name__}: {exc}).",
+                f"Unexpected failure talking to Printables ({type(exc).__name__}: {display_safe(exc)}).",
                 PrintablesContractChanged.remedy,
             )
 
@@ -144,7 +145,7 @@ class PrintablesAdapter:
             # rather than letting a bare KeyError escape into the download path.
             return self._failure(
                 PrintablesContractChanged.reason,
-                f"Unexpected failure talking to Printables ({type(exc).__name__}: {exc}).",
+                f"Unexpected failure talking to Printables ({type(exc).__name__}: {display_safe(exc)}).",
                 PrintablesContractChanged.remedy,
             )
 

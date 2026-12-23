@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -17,23 +18,30 @@ GMSH_MESH_SCALE = "0.5"
 
 def _convert_step_to_stl(
     filepath: str,
+    *,
+    which: Callable[[str], str | None] | None = None,
+    run: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    mkdtemp: Callable[..., str] | None = None,
 ) -> tuple[str | None, bool]:  # pragma: no cover -- gmsh external process; platform matrix
     """Convert STEP to STL using gmsh."""
+    _which = shutil.which if which is None else which
+    _run = subprocess.run if run is None else run
+    _mkdtemp = tempfile.mkdtemp if mkdtemp is None else mkdtemp
 
     filepath = os.path.abspath(filepath)
     stem = _safe_temp_prefix(os.path.splitext(os.path.basename(filepath))[0], fallback="converted")
 
     # Create a secure, owner-restricted temporary directory
-    tmpdir = tempfile.mkdtemp(prefix="bambu_step_")
+    tmpdir = _mkdtemp(prefix="bambu_step_")
     stl_path = os.path.join(tmpdir, f"{stem}.stl")
 
     logger.info("🔄 Converting STEP → STL (OrcaSlicer CLI requires STL)...")
     success = False
     try:
         cmd_args = ["gmsh", filepath, "-3", "-format", "stl", "-o", stl_path, "-clscale", GMSH_MESH_SCALE]
-        if sys.platform != "win32" and shutil.which("nice"):
+        if sys.platform != "win32" and _which("nice"):
             cmd_args = ["nice", "-n", "10"] + cmd_args
-        conv = subprocess.run(cmd_args, capture_output=True, text=True, timeout=60)
+        conv = _run(cmd_args, capture_output=True, text=True, timeout=60)
         if conv.returncode != 0 or not os.path.exists(stl_path):
             if conv.stdout or conv.stderr:
                 logger.error(f"STEP conversion failed (RC={conv.returncode}).")

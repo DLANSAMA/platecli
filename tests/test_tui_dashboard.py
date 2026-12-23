@@ -453,3 +453,54 @@ def test_status_service_fetch_fails_fast_on_connection_refused(monkeypatch):
     assert attempts == 1
     assert elapsed < 0.05
 
+
+async def test_ams_strip_rapid_shape_changes_no_duplicate_id_or_mount_race():
+    """Rapidly switching AmsStrip between 0, 4, and 8 trays in a live pilot never races or duplicates widgets."""
+    from bambu_cli.tui.services import AmsUnitView, AmsView, TrayView
+    from bambu_cli.tui.widgets.ams_strip import AmsStrip, AmsUnitBox, TrayCard
+
+    def _unit(unit_idx: int, prefix: str) -> AmsUnitView:
+        return AmsUnitView(
+            title=f"AMS {prefix}",
+            detail="humidity 4 · 25 °C",
+            trays=tuple(
+                TrayView(
+                    label=f"{prefix}{slot + 1}",
+                    material="PLA",
+                    swatch="#F2F2F2",
+                    ink="#000000",
+                    remain=80,
+                    active=(unit_idx == 0 and slot == 0),
+                    empty=False,
+                )
+                for slot in range(4)
+            ),
+        )
+
+    view_0 = None
+    view_4 = AmsView(units=(_unit(0, "A"),), external=None)
+    view_8 = AmsView(units=(_unit(0, "A"), _unit(1, "B")), external=None)
+
+    provider = FakeStatusProvider([_IDLE_SNAPSHOT])
+    app = PlateApp(_args(), TuiDeps(status_provider=provider))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        strip = app.screen.query_one("#ams-panel", AmsStrip)
+        for view in (view_0, view_4, view_8, view_0, view_8, view_4, view_0, view_8):
+            strip.show(view, reachable=True)
+        await pilot.pause()
+        await pilot.pause()
+
+        assert len(strip.query(AmsUnitBox)) == 2
+        assert len(strip.query(TrayCard)) == 8
+
+        # Switch rapidly back to 0 trays, then 4 trays.
+        strip.show(view_0, reachable=False)
+        strip.show(view_4, reachable=True)
+        strip.show(view_0, reachable=False)
+        await pilot.pause()
+        await pilot.pause()
+
+        assert len(strip.query(AmsUnitBox)) == 0
+        assert len(strip.query(TrayCard)) == 0
+        assert "offline" in _all_text(app).lower()

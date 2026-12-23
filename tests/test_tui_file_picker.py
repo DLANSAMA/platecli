@@ -148,3 +148,32 @@ async def test_tui_opens_file_picker_for_multi_file_printables_url(tmp_path):
 
         assert len(downloader.calls) == 1
         assert downloader.calls[0].file == "lid.stl"
+
+
+@pytest.mark.asyncio
+async def test_file_picker_uses_form_scroll_and_opens_help_with_f1_and_ctrl_g(tmp_path):
+    from bambu_cli.tui.form_focus import FormScroll
+    from bambu_cli.tui.screens.help import HelpScreen
+
+    _install_ready_settings(tmp_path)
+    zpath = _multi_zip(tmp_path)
+    app = PlateApp(_args(), _deps(steps=GoSteps(slice=Recorder())))
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, zpath)
+
+        assert isinstance(app.screen, FilePickerModal)
+        body = app.screen.query_one("#file-picker-body")
+        assert isinstance(body, FormScroll)
+        assert body.can_focus is False
+        assert body not in app.screen.focus_chain
+
+        for key in ("f1", "ctrl+g"):
+            await pilot.press(key)
+            await _settle(pilot)
+            assert isinstance(app.screen, HelpScreen)
+            await pilot.press("escape")
+            await _settle(pilot)
+            assert isinstance(app.screen, FilePickerModal)

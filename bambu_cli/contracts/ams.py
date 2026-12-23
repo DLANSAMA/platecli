@@ -10,6 +10,8 @@ from bambu_cli.contracts.base import Contract
 
 @dataclass(frozen=True)
 class AmsTray:
+    keep_none: ClassVar[frozenset[str]] = frozenset({"type", "color", "remain"})
+
     slot: int | None = None
     type: str | None = None
     color: str | None = None
@@ -20,6 +22,8 @@ class AmsTray:
 
 @dataclass(frozen=True)
 class AmsUnit:
+    keep_none: ClassVar[frozenset[str]] = frozenset({"humidity", "temp"})
+
     id: int | None = None
     humidity: int | None = None
     temp: float | None = None
@@ -28,7 +32,7 @@ class AmsUnit:
 
 @dataclass(frozen=True)
 class AmsState:
-    keep_none: ClassVar[frozenset[str]] = frozenset({"external_tray"})
+    keep_none: ClassVar[frozenset[str]] = frozenset({"active_tray", "external_tray"})
 
     active_tray: int | None = None
     units: list[AmsUnit] | None = None

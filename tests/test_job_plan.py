@@ -16,7 +16,6 @@ from bambu_cli.job.plan import PLAN_VERSION, plan_fingerprint
 from tests.json_contract_base import sliced_3mf_bytes
 
 
-
 def _args(argv):
     return build_parser().parse_args(argv)
 
@@ -166,3 +165,138 @@ def test_job_hashes_when_expect_plan_set_without_json(ready, monkeypatch):
     _run_job(RuntimeContext(), args, JobSteps())
     assert len(calls) == 1
 
+
+def test_prepare_job_output_dir_dry_run_existing_writable_and_unwritable(tmp_path, monkeypatch):
+    from bambu_cli.constants import EXIT_FILE_ERROR
+    from bambu_cli.job import support
+
+    writable = tmp_path / "writable"
+    writable.mkdir()
+    summary = {}
+    args = _args(["job", "part.3mf", "--dry-run", "--output", str(writable)])
+    assert support._prepare_job_output_dir(args, summary) == str(writable)
+    assert "would_create_output_dir" not in summary
+
+    readonly = tmp_path / "readonly"
+    readonly.mkdir()
+    monkeypatch.setattr(support, "_dir_is_writable", lambda path: False)
+    ro_args = _args(["job", "part.3mf", "--dry-run", "--output", str(readonly)])
+    with pytest.raises(BambuError) as caught:
+        support._prepare_job_output_dir(ro_args, {})
+    assert caught.value.exit_code == EXIT_FILE_ERROR
+
+
+def test_prepare_job_output_dir_dry_run_real_readonly_dir_when_non_root(tmp_path):
+    import os
+
+    from bambu_cli.constants import EXIT_FILE_ERROR
+    from bambu_cli.job import support
+
+    if os.name != "posix" or os.geteuid() == 0:
+        pytest.skip("requires non-root POSIX permissions")
+    readonly = tmp_path / "ro_real"
+    readonly.mkdir()
+    readonly.chmod(0o555)
+    try:
+        args = _args(["job", "part.3mf", "--dry-run", "--output", str(readonly)])
+        with pytest.raises(BambuError) as caught:
+            support._prepare_job_output_dir(args, {})
+        assert caught.value.exit_code == EXIT_FILE_ERROR
+    finally:
+        readonly.chmod(0o755)
+
+
+def test_prepare_job_output_dir_dry_run_existing_file_dangling_symlink_and_nul(tmp_path):
+    from bambu_cli.constants import EXIT_FILE_ERROR
+    from bambu_cli.job import support
+
+    existing_file = tmp_path / "not_a_dir"
+    existing_file.write_text("x", encoding="utf-8")
+    with pytest.raises(BambuError) as file_caught:
+        support._prepare_job_output_dir(_args(["job", "part.3mf", "--dry-run", "--output", str(existing_file)]), {})
+    assert file_caught.value.exit_code == EXIT_FILE_ERROR
+
+    dangling = tmp_path / "dangling"
+    dangling.symlink_to(tmp_path / "missing_target")
+    with pytest.raises(BambuError) as link_caught:
+        support._prepare_job_output_dir(_args(["job", "part.3mf", "--dry-run", "--output", str(dangling)]), {})
+    assert link_caught.value.exit_code == EXIT_FILE_ERROR
+
+    for dry_flag in (["--dry-run"], []):
+        nul_args = _args(["job", "part.3mf", *dry_flag, "--output", str(tmp_path / "bad\x00dir")])
+        with pytest.raises(BambuError) as nul_caught:
+            support._prepare_job_output_dir(nul_args, {})
+        assert nul_caught.value.exit_code == EXIT_FILE_ERROR
+
+
+def test_prepare_job_output_dir_parent_walk_to_root_and_non_dry_run_error(tmp_path, monkeypatch, capsys):
+    import os
+
+    from bambu_cli.constants import EXIT_FILE_ERROR
+    from bambu_cli.job import support
+
+    # Walk parent up to filesystem root without finding any existing path (line 218).
+    monkeypatch.setattr(os.path, "exists", lambda _p: False)
+    with pytest.raises(BambuError) as root_caught:
+        support._prepare_job_output_dir(_args(["job", "part.3mf", "--dry-run", "--output", "/a/b/c"]), {})
+    assert root_caught.value.exit_code == EXIT_FILE_ERROR
+    monkeypatch.undo()
+
+    # Non-dry-run _ensure_output_dir failure emits JSON error and re-raises (lines 232-240).
+    existing_file = tmp_path / "file_target"
+    existing_file.write_text("x", encoding="utf-8")
+    args = _args(["job", "part.3mf", "--json", "--output", str(existing_file)])
+    with pytest.raises(BambuError) as real_caught:
+        support._prepare_job_output_dir(args, {"command": "job", "source": "part.3mf"})
+    assert real_caught.value.exit_code == EXIT_FILE_ERROR
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["failed_step"] == "validate"
+    assert payload["exit_code"] == EXIT_FILE_ERROR
+
+    # Guarded ValueError from os.path.exists/abspath (e.g., older Python or OS path errors).
+    val_args = _args(["job", "part.3mf", "--dry-run", "--output", str(tmp_path / "x")])
+    monkeypatch.setattr(os.path, "exists", lambda _p: (_ for _ in ()).throw(ValueError("bad path")))
+    with pytest.raises(BambuError) as val_caught:
+        support._prepare_job_output_dir(val_args, {})
+    assert val_caught.value.exit_code == EXIT_FILE_ERROR
+
+
+def test_dir_is_writable_suppresses_close_and_unlink_oserror(tmp_path, monkeypatch):
+    import os
+
+    from bambu_cli.job import support
+
+    real_close = os.close
+    unlinked = []
+
+    def fail_close(fd):
+        real_close(fd)
+        raise OSError("close failed")
+
+    def fail_unlink(path):
+        unlinked.append(path)
+        raise OSError("unlink failed")
+
+    monkeypatch.setattr(os, "close", fail_close)
+    monkeypatch.setattr(os, "unlink", fail_unlink)
+    assert support._dir_is_writable(str(tmp_path)) is True
+    assert len(unlinked) == 1
+    # Clean up the temp file since unlink was mocked to fail.
+    monkeypatch.undo()
+    os.unlink(unlinked[0])
+
+
+def test_support_emit_job_failure_recovery_hint_and_choose_plate(ready, caplog):
+    from bambu_cli.job import support
+
+    args = _args(["job", str(ready)])
+    with caplog.at_level("WARNING"):
+        support._emit_job_failure(
+            args,
+            {"recovery_hint": "Try fixing the file.", "next_command": ["--json"]},
+            "validate",
+            EXIT_COMMAND_ERROR,
+            "bad file",
+        )
+    assert "Try fixing the file." in caplog.text
+    assert support._choose_plate(args, {}, str(ready)) == 1

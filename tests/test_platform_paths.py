@@ -10,17 +10,17 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from bambu_cli.commands import snapshot as snapshot_mod  # noqa: E402
 from bambu_cli import commands as commands_mod  # noqa: E402
 from bambu_cli import config as config_mod  # noqa: E402
-from bambu_cli import slicer as slicer_mod  # noqa: E402
+from bambu_cli.commands import snapshot as snapshot_mod  # noqa: E402
 from bambu_cli.download import downloader as downloader_mod  # noqa: E402
 from bambu_cli.errors import BambuError  # noqa: E402
 from bambu_cli.protocols import ftps as ftps_mod  # noqa: E402
-from bambu_cli.protocols import mqtt as mqtt_mod  # noqa: E402
 from bambu_cli.setup_cmd import common as common_mod  # noqa: E402
 from bambu_cli.setup_cmd import preflight as preflight_mod  # noqa: E402
+from bambu_cli.slicer import step_convert as step_convert_mod  # noqa: E402
 from tests.bambu_test_base import _test_printer  # noqa: E402
+
 
 @pytest.mark.parametrize("platform", ["win32", "darwin", "linux"])
 def test_default_config_path_platforms(platform, monkeypatch, tmp_path):
@@ -35,19 +35,21 @@ def test_default_config_path_platforms(platform, monkeypatch, tmp_path):
     path = config_mod._default_config_path()
     assert "bambu" in path.replace("\\", "/")
 
+
 def test_convert_step_gmsh_missing(monkeypatch):
-    monkeypatch.setattr(slicer_mod.step_convert.shutil, "which", lambda *_a, **_k: None)
+    monkeypatch.setattr(step_convert_mod.shutil, "which", lambda *_a, **_k: None)
 
     def _no_gmsh(*_a, **_k):
         raise FileNotFoundError("gmsh")
 
     # Simulate a machine without the gmsh binary regardless of the host env
     # (a real gmsh on PATH previously made this test environment-dependent).
-    monkeypatch.setattr(slicer_mod.step_convert.subprocess, "run", _no_gmsh)
-    with patch.object(slicer_mod.step_convert.sys, "platform", "linux"):
-        path, created = slicer_mod._convert_step_to_stl("/tmp/x.step")
+    monkeypatch.setattr(step_convert_mod.subprocess, "run", _no_gmsh)
+    with patch.object(step_convert_mod.sys, "platform", "linux"):
+        path, created = step_convert_mod._convert_step_to_stl("/tmp/x.step")
     assert path is None
     assert created is False
+
 
 def test_camera_simulation_snapshot(tmp_path, capsys):
     out = tmp_path / "snap.jpg"
@@ -61,6 +63,7 @@ def test_camera_simulation_snapshot(tmp_path, capsys):
     assert payload.get("command") == "snapshot"
     assert payload.get("size_bytes", 0) > 0
 
+
 def test_preflight_permission_check(tmp_path):
     f = tmp_path / "secret"
     f.write_text("x", encoding="utf-8")
@@ -71,8 +74,8 @@ def test_preflight_permission_check(tmp_path):
         os.chmod(f, 0o644)
         res = preflight_mod._file_permission_check(str(f), "secret-file")
         assert res["status"] == "warning", (
-            "Expected 'warning' for world-readable file (0o644); got %r. "
-            "Deleting the 'if mode & 0o077:' branch in preflight.py would break this." % res["status"]
+            f"Expected 'warning' for world-readable file (0o644); got {res['status']!r}. "
+            "Deleting the 'if mode & 0o077:' branch in preflight.py would break this."
         )
         assert "chmod 600" in res["message"]
 
@@ -80,6 +83,7 @@ def test_preflight_permission_check(tmp_path):
         os.chmod(f, 0o600)
         res_ok = preflight_mod._file_permission_check(str(f), "secret-file")
         assert res_ok["status"] == "ok"
+
 
 def test_common_setup_json_error(capsys):
     args = Namespace(json=True)
@@ -91,11 +95,13 @@ def test_common_setup_json_error(capsys):
     assert data["error"] == "boom"
     assert data["foo"] == 1
 
+
 def test_ftps_connection_error_path_cleanup():
     ftp = ftps_mod.ImplicitFTPS()
     ftp.printer = _test_printer(cert_fingerprint="aa" * 32, insecure_tls=False)
     with patch.object(ftps_mod.socket, "create_connection", side_effect=OSError("fail")), pytest.raises(OSError):
         ftp.connect("1.1.1.1", 990, 1)
+
 
 def test_mqtt_require_missing_dependency():
     from bambu_cli.protocols import mqtt_tls
@@ -107,6 +113,7 @@ def test_mqtt_require_missing_dependency():
             mqtt_tls._require_mqtt()
     finally:
         mqtt_tls.mqtt = prev
+
 
 def test_cmd_gcode_success():
     args = Namespace(code="G28", json=False, confirm=True)
@@ -124,6 +131,7 @@ def test_cmd_gcode_success():
     payload = printer.send_command.call_args[0][0]
     assert "G28" in payload
     assert "gcode_line" in payload
+
 
 def test_downloader_exposes_cmd_download():
     assert callable(getattr(downloader_mod, "cmd_download", None) or getattr(downloader_mod, "_cmd_download", None))

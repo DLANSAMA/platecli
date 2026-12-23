@@ -299,6 +299,11 @@ def main():
         _ctx.printer_name = cli_printer
     elif simulation:
         _ctx.printer_name = None
+    if simulation:
+        # load_config was skipped above, which also skipped the slicer paths.
+        from bambu_cli.config import simulation_slicer_paths
+
+        _ctx.settings = replace(_ctx.settings, **simulation_slicer_paths())
     # CLI-only safety override: never read from config.json (avoid a sticky SSRF hole).
     if _namespace_get(args, "allow_private_ips", False):
         _ctx.settings = replace(_ctx.settings, allow_private_ips=True)

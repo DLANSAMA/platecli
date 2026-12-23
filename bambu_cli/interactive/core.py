@@ -755,6 +755,15 @@ def slicer_preflight_problem(settings: Any) -> str | None:
         return problem
 
     configured_profiles = getattr(settings, "profiles_dir", "") or ""
+    if not isinstance(configured_profiles, str) or not configured_profiles.strip():
+        from bambu_cli.config import orca_install_hint
+
+        hint, detected = _profiles_dir_diagnostic("")
+        if hint:
+            return hint
+        if not detected:
+            return f"OrcaSlicer profile directory is not configured. {orca_install_hint()}"
+        return "OrcaSlicer profile directory is not configured. Run 'plate setup' to configure a profiles directory."
     try:
         # A packed install (OrcaSlicer 2.5.x) is checked through its unpacked copy.
         profiles_dir = resolve_profiles_dir(configured_profiles)
@@ -1233,7 +1242,7 @@ def ams_change_problem(
 
         abort_developer_mode_off(before_send=True)
     expected_material = _expected_ams_material(state)
-    was = f"{expected_material} in {ams_slot_label(slot)}"
+    was = f"{display_safe(expected_material)} in {ams_slot_label(slot)}"
     if probe.trays is not None:
         tray = next((item for item in probe.trays if item.slot == slot), None)
         if tray is None:
@@ -1244,7 +1253,7 @@ def ams_change_problem(
         if tray.material_type.strip().upper() == expected_material.strip().upper():
             return None
         return (
-            f"The AMS changed since this file was prepared: it had {was}, now {tray.material_type} in "
+            f"The AMS changed since this file was prepared: it had {was}, now {display_safe(tray.material_type)} in "
             f"{ams_slot_label(slot)}. The print was not started; prepare the file again for the loaded filament."
         )
     now_slot = probe.slot if material is not None else None
@@ -1256,7 +1265,7 @@ def ams_change_problem(
             "Check the AMS and try again, or upload only."
         )
     return (
-        f"The AMS changed since this file was prepared: it had {was}, now {material} in "
+        f"The AMS changed since this file was prepared: it had {was}, now {display_safe(material)} in "
         f"{ams_slot_label(now_slot)}. The print was not started; prepare the file again for the loaded filament."
     )
 
@@ -1266,7 +1275,7 @@ def feed_line(state: WizardState) -> str:
     slot = ams_feed_slot(state)
     if slot is None:
         return "External spool"
-    return f"{ams_slot_label(slot)} ({_expected_ams_material(state)})"
+    return f"{ams_slot_label(slot)} ({display_safe(_expected_ams_material(state))})"
 
 
 _feed_line = feed_line

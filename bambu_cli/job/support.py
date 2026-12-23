@@ -175,7 +175,10 @@ def _dir_is_writable(directory):
         # directory is not usably writable for the real run.
         return False
     try:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
     finally:
         try:
             os.unlink(tmp_path)
@@ -200,24 +203,34 @@ def _prepare_job_output_dir(args, summary):
         _job_fail(
             args, summary, "validate", EXIT_COMMAND_ERROR, f"Invalid output directory: {_path_for_message(workdir)}"
         )
+    if "\x00" in workdir:
+        _job_fail(
+            args,
+            summary,
+            "validate",
+            EXIT_FILE_ERROR,
+            f"Could not prepare output directory: {_path_for_message(workdir)}",
+        )
     if getattr(args, "dry_run", False):
-        if os.path.exists(workdir):
-            if not os.path.isdir(workdir):
-                _job_fail(
-                    args,
-                    summary,
-                    "validate",
-                    EXIT_FILE_ERROR,
-                    f"Output path is not a directory: {_path_for_message(workdir)}",
-                )
-        else:
-            parent = os.path.abspath(workdir)
-            while parent and not os.path.exists(parent):
-                next_parent = os.path.dirname(parent)
-                if next_parent == parent:
-                    break
-                parent = next_parent
-            if not parent or not os.path.isdir(parent) or not _dir_is_writable(parent):
+        try:
+            if os.path.exists(workdir):
+                if not os.path.isdir(workdir):
+                    _job_fail(
+                        args,
+                        summary,
+                        "validate",
+                        EXIT_FILE_ERROR,
+                        f"Output path is not a directory: {_path_for_message(workdir)}",
+                    )
+                if not _dir_is_writable(workdir):
+                    _job_fail(
+                        args,
+                        summary,
+                        "validate",
+                        EXIT_FILE_ERROR,
+                        f"Could not prepare output directory: {_path_for_message(workdir)}",
+                    )
+            elif os.path.islink(workdir):
                 _job_fail(
                     args,
                     summary,
@@ -225,7 +238,30 @@ def _prepare_job_output_dir(args, summary):
                     EXIT_FILE_ERROR,
                     f"Could not prepare output directory: {_path_for_message(workdir)}",
                 )
-            summary["would_create_output_dir"] = True
+            else:
+                parent = os.path.abspath(workdir)
+                while parent and not os.path.exists(parent):
+                    next_parent = os.path.dirname(parent)
+                    if next_parent == parent:
+                        break
+                    parent = next_parent
+                if not parent or not os.path.isdir(parent) or not _dir_is_writable(parent):
+                    _job_fail(
+                        args,
+                        summary,
+                        "validate",
+                        EXIT_FILE_ERROR,
+                        f"Could not prepare output directory: {_path_for_message(workdir)}",
+                    )
+                summary["would_create_output_dir"] = True
+        except ValueError:
+            _job_fail(
+                args,
+                summary,
+                "validate",
+                EXIT_FILE_ERROR,
+                f"Could not prepare output directory: {_path_for_message(workdir)}",
+            )
         return workdir
     try:
         _ensure_output_dir(workdir)

@@ -116,6 +116,7 @@ def _slice_args_for_job(filepath, args, output_dir):
         copies=getattr(args, "copies", 1),
         output=output_dir,
         threads=getattr(args, "threads", None),
+        slicer_timeout=_namespace_get(args, "slicer_timeout", None),
         layer_height=getattr(args, "layer_height", None),
         first_layer_height=getattr(args, "first_layer_height", None),
         brim=getattr(args, "brim", None),

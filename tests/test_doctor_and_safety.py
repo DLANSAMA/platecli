@@ -104,13 +104,22 @@ class TestBambuDoctor(unittest.TestCase):
             any_caps_open, "Expected a randomly generated printer_capabilities_*.json to be opened for writing"
         )
 
+    @patch("bambu_cli.config.detect_profiles_dir", return_value=None)
+    @patch("bambu_cli.config.detect_orca_slicer", return_value=None)
     @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="a" * 64)
     @patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[{"name": "ota", "sw_ver": "01.05.00.00"}])
     @patch("bambu_cli.protocols.mqtt.get_status")
     @patch("bambu_cli.printer.BambuPrinter.get_ftp_client")
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_cmd_doctor_missing_slicer_warns_and_exits_zero(
-        self, mock_logger, mock_get_ftp, mock_get_status, mock_get_ver, mock_probe
+        self,
+        mock_logger,
+        mock_get_ftp,
+        mock_get_status,
+        mock_get_ver,
+        mock_probe,
+        _mock_detect_orca,
+        _mock_detect_profiles,
     ):
         import argparse
         import tempfile
@@ -289,11 +298,9 @@ class TestBambuSimulation(unittest.TestCase):
             )
             self.assertTrue(any("State: IDLE" in call[0][0] for call in mock_logger.info.call_args_list))
 
-    @patch("bambu_cli.logging_utils.logger")
     @patch("bambu_cli.logging_utils._BACKEND")
-    def test_simulation_mode_upload(self, mock_commands_logger, mock_ftps_logger):
+    def test_simulation_mode_upload(self, mock_logger):
         from bambu_cli.commands import cmd_upload
-        import bambu_cli.bambu as bambu
 
         args = MagicMock()
         args.file = "test.3mf"
@@ -313,12 +320,10 @@ class TestBambuSimulation(unittest.TestCase):
                 os.unlink(local_path)
 
             self.assertTrue(
-                any(
-                    "Connecting to simulated FTPS server" in call[0][0] for call in mock_ftps_logger.info.call_args_list
-                )
+                any("Connecting to simulated FTPS server" in call[0][0] for call in mock_logger.info.call_args_list)
             )
             self.assertTrue(
-                any("Uploaded test.3mf to printer" in call[0][0] for call in mock_commands_logger.info.call_args_list)
+                any("Uploaded test.3mf to printer" in call[0][0] for call in mock_logger.info.call_args_list)
             )
 
 
@@ -668,9 +673,7 @@ class TestDoctorEdgeCases(unittest.TestCase):
     @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="ee" * 32)
     @patch("bambu_cli.printer.BambuPrinter.status", return_value={"hw_ver": "P1P", "sw_ver": "01.05.00.00"})
     @patch("bambu_cli.printer.BambuPrinter.get_ftp_client")
-    def test_cmd_doctor_output_write_oserror(
-        self, mock_get_ftp, mock_status, mock_probe, mock_get_ver
-    ):
+    def test_cmd_doctor_output_write_oserror(self, mock_get_ftp, mock_status, mock_probe, mock_get_ver):
         import argparse
         from bambu_cli.commands import cmd_doctor
 
@@ -697,9 +700,7 @@ class TestDoctorEdgeCases(unittest.TestCase):
     @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="ff" * 32)
     @patch("bambu_cli.printer.BambuPrinter.status", return_value={"hw_ver": "P1P", "sw_ver": "01.05.00.00"})
     @patch("bambu_cli.printer.BambuPrinter.get_ftp_client")
-    def test_cmd_doctor_json_mode_reported_ip(
-        self, mock_get_ftp, mock_status, mock_probe, mock_get_ver
-    ):
+    def test_cmd_doctor_json_mode_reported_ip(self, mock_get_ftp, mock_status, mock_probe, mock_get_ver):
         import argparse
         import tempfile
         from bambu_cli.commands import cmd_doctor
@@ -756,6 +757,257 @@ class TestDoctorEdgeCases(unittest.TestCase):
 
         logged = self._logged(mock_logger)
         self.assertTrue(any("The printer uses a self-signed certificate" in line for line in logged))
+
+    def test_cmd_doctor_passes_network_timeout_to_probe_cert_fingerprint(self):
+        import argparse
+        import tempfile
+        from bambu_cli.commands import cmd_doctor
+
+        mock_ftp = MagicMock()
+        mock_ftp.__enter__.return_value = mock_ftp
+        mock_ftp.__exit__.return_value = False
+        with (
+            tempfile.TemporaryDirectory() as td,
+            settings_ctx(cert_fingerprint=None, printer_ip="10.0.0.9"),
+            patch("bambu_cli.commands.doctor.load_config"),
+            patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="aa" * 32) as mock_probe,
+            patch("bambu_cli.printer.BambuPrinter.status", return_value={"hw_ver": "P1P", "sw_ver": "01.05"}),
+            patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[]),
+            patch("bambu_cli.printer.BambuPrinter.get_ftp_client", return_value=mock_ftp),
+            patch("bambu_cli.commands.doctor._offer_pin_fingerprint", return_value=False),
+            patch("bambu_cli.interactive.core.slicer_preflight_problem", return_value=None),
+        ):
+            args = argparse.Namespace(
+                json=False, output=os.path.join(td, "caps.json"), verbose=False, network_timeout=3.0
+            )
+            cmd_doctor(args, ctx=None)
+        mock_probe.assert_called_once_with("10.0.0.9", 990, timeout=3.0)
+
+    def test_cmd_doctor_capabilities_sanitizes_nan_values(self):
+        import argparse
+        import tempfile
+        from bambu_cli.commands import cmd_doctor
+
+        mock_ftp = MagicMock()
+        mock_ftp.__enter__.return_value = mock_ftp
+        mock_ftp.__exit__.return_value = False
+        with (
+            tempfile.TemporaryDirectory() as td,
+            settings_ctx(cert_fingerprint="aa" * 32),
+            patch("bambu_cli.commands.doctor.load_config"),
+            patch("bambu_cli.printer.BambuPrinter.status", return_value={"hw_ver": float("nan"), "sw_ver": "01.05"}),
+            patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[]),
+            patch("bambu_cli.printer.BambuPrinter.get_ftp_client", return_value=mock_ftp),
+            patch("bambu_cli.interactive.core.slicer_preflight_problem", return_value=None),
+        ):
+            out = os.path.join(td, "caps.json")
+            args = argparse.Namespace(json=False, output=out, verbose=False, network_timeout=1.0)
+            cmd_doctor(args, ctx=None)
+
+            with open(out, encoding="utf-8") as fh:
+                raw = fh.read()
+        self.assertNotIn("NaN", raw)
+        data = json.loads(raw)
+        self.assertIsNone(data["model"])
+        self.assertEqual(data["firmware"], "01.05")
+
+    @patch("bambu_cli.commands.doctor._expected_fingerprint", return_value=None)
+    @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value=None)
+    @patch("bambu_cli.printer.BambuPrinter.status")
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_cmd_doctor_mqtt_connection_error_emits_mqtt_failure(
+        self, mock_logger, mock_status, mock_probe, mock_expected
+    ):
+        import argparse
+
+        from bambu_cli.commands import cmd_doctor
+        from bambu_cli.errors import PrinterConnectionError
+
+        mock_status.side_effect = PrinterConnectionError("broker unreachable")
+        args = argparse.Namespace(json=True, output=None, verbose=False)
+        with patch("bambu_cli.utils.emit_json") as mock_emit, self.assertRaises(BambuError) as cm:
+            cmd_doctor(args)
+        self.assertEqual(cm.exception.exit_code, 2)
+        payload = mock_emit.call_args[0][0]
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["failed_step"], "mqtt")
+        self.assertIn("broker unreachable", payload["error"])
+
+    @patch("bambu_cli.commands.doctor._expected_fingerprint", return_value=None)
+    @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="ab" * 32)
+    @patch("bambu_cli.printer.BambuPrinter.status")
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_cmd_doctor_mqtt_tls_error_emits_fingerprint_and_pin_hint(
+        self, mock_logger, mock_status, mock_probe, mock_expected
+    ):
+        import argparse
+
+        from bambu_cli.commands import cmd_doctor
+        from bambu_cli.errors import TLSError
+
+        mock_status.side_effect = TLSError("pin mismatch", transport="mqtt", reason="pin_mismatch")
+        args = argparse.Namespace(json=True, output=None, verbose=False)
+        with patch("bambu_cli.utils.emit_json") as mock_emit, self.assertRaises(BambuError) as cm:
+            cmd_doctor(args)
+        self.assertEqual(cm.exception.exit_code, 2)
+        payload = mock_emit.call_args[0][0]
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["failed_step"], "mqtt")
+        self.assertEqual(payload["certificate_fingerprint"], "ab" * 32)
+        logged = self._logged(mock_logger)
+        self.assertTrue(any("The printer uses a self-signed certificate" in line for line in logged))
+
+    @patch("bambu_cli.interactive.core.slicer_preflight_problem", return_value=None)
+    @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="aa" * 32)
+    @patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[{"name": "ota", "sw_ver": "01.05.00.00"}])
+    @patch("bambu_cli.printer.BambuPrinter.storage_layout")
+    @patch("bambu_cli.printer.BambuPrinter.status", return_value={"hw_ver": "A1", "sw_ver": "01.05.00.00"})
+    @patch("bambu_cli.printer.BambuPrinter.get_ftp_client")
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_cmd_doctor_root_storage_layout_logs_note(
+        self, mock_logger, mock_get_ftp, mock_status, mock_layout, mock_get_ver, mock_probe, _mock_slicer
+    ):
+        import argparse
+        import tempfile
+
+        from bambu_cli.commands import cmd_doctor
+        from bambu_cli.constants import FTP_ROOT_DIR
+
+        mock_layout.return_value = FTP_ROOT_DIR
+        mock_get_ftp.return_value.__enter__.return_value = MagicMock()
+        with tempfile.TemporaryDirectory() as td:
+            args = argparse.Namespace(json=False, output=os.path.join(td, "caps.json"), verbose=False)
+            cmd_doctor(args)
+        logged = self._logged(mock_logger)
+        self.assertTrue(any("Root storage layout detected" in line for line in logged))
+
+    @patch("bambu_cli.interactive.core.slicer_preflight_problem", return_value=None)
+    @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="aa" * 32)
+    @patch("bambu_cli.printer.BambuPrinter.status", return_value={"hw_ver": "P1P", "sw_ver": "01.05.00.00"})
+    @patch("bambu_cli.printer.BambuPrinter.get_ftp_client")
+    def test_cmd_doctor_malformed_modules_entry_does_not_crash(
+        self, mock_get_ftp, mock_status, mock_probe, _mock_slicer
+    ):
+        import argparse
+        import tempfile
+
+        from bambu_cli.commands import cmd_doctor
+
+        mock_get_ftp.return_value.__enter__.return_value = MagicMock()
+        with tempfile.TemporaryDirectory() as td:
+            out1 = os.path.join(td, "caps1.json")
+            with patch("bambu_cli.printer.BambuPrinter.get_version", return_value=["not-a-dict"]):
+                cmd_doctor(argparse.Namespace(json=False, output=out1, verbose=False))
+            with open(out1, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["firmware"], "01.05.00.00")
+
+            out2 = os.path.join(td, "caps2.json")
+            with patch(
+                "bambu_cli.printer.BambuPrinter.get_version",
+                return_value=["not-a-dict", {"name": "ota", "sw_ver": "01.07.00.00"}],
+            ):
+                cmd_doctor(argparse.Namespace(json=False, output=out2, verbose=False))
+            with open(out2, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["firmware"], "01.07.00.00")
+
+    @patch("bambu_cli.interactive.core.slicer_preflight_problem", return_value=None)
+    @patch("bambu_cli.commands.doctor._expected_fingerprint", return_value=None)
+    @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="cd" * 32)
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_cmd_doctor_detached_ctx_uses_ctx_fingerprint_and_config_path(
+        self, mock_logger, mock_probe, mock_expected, _mock_slicer
+    ):
+        import argparse
+        import tempfile
+        from pathlib import Path
+
+        from bambu_cli.commands import cmd_doctor
+        from bambu_cli.context import RuntimeContext, Settings
+        from bambu_cli.errors import PrinterConnectionError
+
+        with tempfile.TemporaryDirectory() as td:
+            custom_cfg = Path(td) / "detached_config.json"
+
+            # 1) Detached ctx with cert_fingerprint suppresses pin hint even when global _expected_fingerprint() is None.
+            mock_printer_fail = MagicMock()
+            mock_printer_fail.status.side_effect = PrinterConnectionError("offline")
+            ctx_pinned = RuntimeContext(
+                settings=Settings(printer_ip="10.0.0.5", cert_fingerprint="ab" * 32),
+                config_path=custom_cfg,
+                _printer=mock_printer_fail,
+            )
+            with patch("bambu_cli.commands.doctor.load_config"), self.assertRaises(BambuError):
+                cmd_doctor(argparse.Namespace(json=False, output=None, verbose=False), ctx=ctx_pinned)
+            logged = self._logged(mock_logger)
+            self.assertFalse(any("The printer uses a self-signed certificate" in line for line in logged))
+
+            # 2) Detached ctx with config_path passes that path to _offer_pin_fingerprint.
+            mock_ftp = MagicMock()
+            mock_ftp.__enter__.return_value = mock_ftp
+            mock_ftp.__exit__.return_value = False
+            mock_printer_ok = MagicMock()
+            mock_printer_ok.status.return_value = {"hw_ver": "P1P", "sw_ver": "01.05.00.00"}
+            mock_printer_ok.get_version.return_value = []
+            mock_printer_ok.get_ftp_client.return_value = mock_ftp
+            ctx_unpinned = RuntimeContext(
+                settings=Settings(printer_ip="10.0.0.5", cert_fingerprint=None),
+                config_path=custom_cfg,
+                _printer=mock_printer_ok,
+            )
+            with (
+                patch("bambu_cli.commands.doctor.load_config"),
+                patch("bambu_cli.commands.doctor._offer_pin_fingerprint", return_value=False) as mock_offer,
+            ):
+                cmd_doctor(
+                    argparse.Namespace(json=False, output=os.path.join(td, "caps.json"), verbose=False),
+                    ctx=ctx_unpinned,
+                )
+            mock_offer.assert_called_once_with("cd" * 32, custom_cfg, False, printer_name=None)
+
+    @patch("bambu_cli.interactive.core.slicer_preflight_problem", return_value=None)
+    @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="ee" * 32)
+    @patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[{"name": "ota", "sw_ver": "01.05.00.00"}])
+    @patch("bambu_cli.printer.BambuPrinter.status", return_value={"hw_ver": "P1P", "sw_ver": "01.05.00.00"})
+    @patch("bambu_cli.printer.BambuPrinter.get_ftp_client")
+    def test_cmd_doctor_auto_temp_cap_path_cleaned_up_on_write_oserror(
+        self, mock_get_ftp, mock_status, mock_get_ver, mock_probe, _mock_slicer
+    ):
+        import argparse
+        import tempfile
+
+        from bambu_cli.commands import cmd_doctor
+        from bambu_cli.commands import doctor as doctor_mod
+
+        mock_get_ftp.return_value.__enter__.return_value = MagicMock()
+        created_paths = []
+        real_mkstemp = doctor_mod.tempfile.mkstemp
+
+        def tracking_mkstemp(*args, **kwargs):
+            fd, path = real_mkstemp(*args, **kwargs)
+            created_paths.append(path)
+            return fd, path
+
+        orig_open = open
+
+        def failing_open(file, *args, **kwargs):
+            if str(file) in created_paths:
+                raise OSError("disk full")
+            return orig_open(file, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as td:
+            args = argparse.Namespace(json=True, output=None, verbose=False)
+            with (
+                patch.object(doctor_mod.tempfile, "mkstemp", side_effect=lambda **kw: tracking_mkstemp(dir=td, **kw)),
+                patch("builtins.open", side_effect=failing_open),
+                patch("bambu_cli.utils.emit_json") as mock_emit,
+                self.assertRaises(BambuError) as cm,
+            ):
+                cmd_doctor(args)
+            self.assertEqual(cm.exception.exit_code, 3)
+            self.assertEqual(len(created_paths), 1)
+            self.assertFalse(os.path.exists(created_paths[0]))
+            payload = mock_emit.call_args[0][0]
+            self.assertEqual(payload["failed_step"], "output")
 
 
 if __name__ == "__main__":

@@ -28,11 +28,22 @@ def _load_schema(name: str) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 def _validate(instance, schema, path="$"):
-    """Minimal subset of JSON Schema (type/const/enum/required/properties)."""
+    """Minimal subset of JSON Schema (type/const/enum/required/properties/items)."""
     if "const" in schema:
-        assert instance == schema["const"], f"{path}: expected const {schema['const']!r}, got {instance!r}"
+        expected = schema["const"]
+        same = (
+            instance is expected
+            if isinstance(expected, bool) or isinstance(instance, bool)
+            else instance == expected
+        )
+        assert same, f"{path}: expected const {expected!r}, got {instance!r}"
     if "enum" in schema:
-        assert instance in schema["enum"], f"{path}: {instance!r} not in {schema['enum']}"
+        choices = schema["enum"]
+        in_enum = any(
+            (instance is choice if isinstance(choice, bool) or isinstance(instance, bool) else instance == choice)
+            for choice in choices
+        )
+        assert in_enum, f"{path}: {instance!r} not in {choices}"
     if "type" in schema:
         t = schema["type"]
         mapping = {
@@ -47,7 +58,13 @@ def _validate(instance, schema, path="$"):
         # model/nozzle fields, which are absent-as-null in a partial config.
         allowed = t if isinstance(t, list) else [t]
         matched = any(
-            instance is None if name == "null" else isinstance(instance, mapping[name]) for name in allowed
+            instance is None
+            if name == "null"
+            else (
+                isinstance(instance, mapping[name])
+                and (name not in ("integer", "number") or not isinstance(instance, bool))
+            )
+            for name in allowed
         )
         assert matched, f"{path}: type {t} failed for {instance!r}"
     if "minLength" in schema and isinstance(instance, str):
@@ -62,6 +79,11 @@ def _validate(instance, schema, path="$"):
         if schema.get("additionalProperties") is False:
             extra = set(instance) - set(props)
             assert not extra, f"{path}: unexpected keys {extra}"
+    if isinstance(instance, list) and "items" in schema:
+        item_schema = schema["items"]
+        if isinstance(item_schema, dict):
+            for idx, item in enumerate(instance):
+                _validate(item, item_schema, f"{path}[{idx}]")
 
 @pytest.fixture(autouse=True)
 def _reset():
@@ -210,6 +232,291 @@ def test_status_event_schema_against_builder():
 
     event = _status_event({"gcode_state": "RUNNING", "mc_percent": 10}, "update")
     _validate(event, _load_schema("status_event.json"))
+
+
+@pytest.mark.parametrize("bad_bool", [True, False])
+@pytest.mark.parametrize("schema_type", ["integer", "number", ["integer", "null"], ["number", "null"]])
+def test_validator_rejects_bool_for_numeric_types(bad_bool, schema_type):
+    with pytest.raises(AssertionError):
+        _validate(bad_bool, {"type": schema_type})
+
+
+@pytest.mark.parametrize(
+    "bad_alert",
+    [
+        {"code": "0x0500400D", "source": "invalid_source", "severity": "fatal", "summary": "s", "hint": "h", "known": True},
+        {"code": "0x0500400D", "source": "print_error", "severity": "fatal", "summary": "s", "known": True},
+        {"code": "0x0500400D", "source": "print_error", "severity": "fatal", "summary": "s", "hint": "h", "known": "yes"},
+    ],
+)
+def test_validator_checks_array_items_on_status_event_alerts(bad_alert):
+    schema = _load_schema("status_event.json")
+    event = {
+        "event": "update",
+        "command": "status",
+        "gcode_state": "PAUSE",
+        "mc_percent": 42,
+        "alerts": [bad_alert],
+    }
+    with pytest.raises(AssertionError):
+        _validate(event, schema)
+
+
+def test_status_monitor_ndjson_golden_fixture_matches_schema():
+    fixture = ROOT / "tests" / "fixtures" / "status_monitor_ndjson.jsonl"
+    assert fixture.is_file(), f"missing golden fixture {fixture}"
+    raw_lines = [line for line in fixture.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(raw_lines) >= 4
+    schema = _load_schema("status_event.json")
+    events = []
+    for raw in raw_lines:
+        obj = json.loads(raw)
+        assert isinstance(obj, dict)
+        _validate(obj, schema)
+        events.append(obj)
+
+    assert events[0]["gcode_state"] == "PREPARE"
+    assert events[0]["event"] == "update"
+    assert any(ev["gcode_state"] == "RUNNING" and ev.get("alerts") for ev in events)
+    assert [(ev["gcode_state"], ev["event"]) for ev in events[-2:]] == [
+        ("FINISH", "update"),
+        ("FINISH", "terminal"),
+    ]
+
+
+def test_status_monitor_sim_cli_emits_golden_ndjson_stream(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(sys, "argv", ["plate", "--sim", "status", "--monitor", "--json"])
+    monkeypatch.setattr("bambu_cli.config.CONFIG_PATH", str(tmp_path / "no" / "config.json"))
+    monkeypatch.setattr("bambu_cli.cli.setup_logging", lambda *a, **k: None)
+    monkeypatch.setattr("bambu_cli.protocols.mqtt.time.sleep", lambda _s: None)
+    main()
+
+    raw_lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(raw_lines) == 3
+    schema = _load_schema("status_event.json")
+    events = [json.loads(line) for line in raw_lines]
+    for ev in events:
+        _validate(ev, schema)
+
+    expected = [
+        {
+            "event": "update",
+            "command": "status",
+            "gcode_state": "PREPARE",
+            "mc_percent": 0,
+            "layer_num": 0,
+            "total_layer_num": 0,
+            "mc_remaining_time": 0,
+            "gcode_file": "",
+        },
+        {
+            "event": "update",
+            "command": "status",
+            "gcode_state": "RUNNING",
+            "mc_percent": 50,
+            "layer_num": 0,
+            "total_layer_num": 0,
+            "mc_remaining_time": 0,
+            "gcode_file": "",
+        },
+        {
+            "event": "terminal",
+            "command": "status",
+            "gcode_state": "FINISH",
+            "mc_percent": 100,
+            "layer_num": 0,
+            "total_layer_num": 0,
+            "mc_remaining_time": 0,
+            "gcode_file": "",
+        },
+    ]
+    assert events == expected
+
+
+def test_status_monitor_packed_device_and_alerts_ndjson_golden_stream(monkeypatch, capsys):
+    import argparse
+    from types import SimpleNamespace
+
+    from bambu_cli.protocols import mqtt_monitor
+
+    def _pack(current, target):
+        return (target << 16) | current
+
+    frames = [
+        {
+            "gcode_state": "PREPARE",
+            "mc_percent": 0,
+            "layer_num": 0,
+            "total_layer_num": 120,
+            "mc_remaining_time": 45,
+            "gcode_file": "cube.gcode.3mf",
+            "device": {
+                "extruder": {"state": 2, "info": [{"id": 0, "temp": _pack(185, 220)}]},
+                "bed": {"info": {"temp": _pack(58, 60)}},
+            },
+        },
+        {
+            "gcode_state": "RUNNING",
+            "mc_percent": 42,
+            "layer_num": 50,
+            "mc_remaining_time": 25,
+            "device": {
+                "extruder": {"state": 2, "info": [{"id": 0, "temp": _pack(220, 220)}]},
+                "bed": {"info": {"temp": _pack(60, 60)}},
+            },
+        },
+        {
+            "gcode_state": "PAUSE",
+            "mc_percent": 42,
+            "print_error": 0x0500400D,
+            "hms": [{"attr": 0x07002000, "code": 0x00020001}],
+        },
+        {
+            "gcode_state": "FINISH",
+            "mc_percent": 100,
+            "layer_num": 120,
+            "mc_remaining_time": 0,
+            "print_error": 0,
+            "hms": [],
+            "device": {
+                "extruder": {"state": 2, "info": [{"id": 0, "temp": _pack(45, 0)}]},
+                "bed": {"info": {"temp": _pack(35, 0)}},
+            },
+        },
+    ]
+
+    class _FakeMqttClient:
+        def __init__(self):
+            self.on_connect = None
+            self.on_message = None
+            self.userdata = None
+
+        def user_data_set(self, data):
+            self.userdata = data
+
+        def subscribe(self, topic):
+            pass
+
+        def publish(self, topic, payload, qos=0):
+            pass
+
+        def loop_start(self):
+            self.on_connect(self, self.userdata, None, 0)
+            for frame in frames:
+                msg = SimpleNamespace(payload=json.dumps({"print": frame}).encode("utf-8"))
+                self.on_message(self, self.userdata, msg)
+
+        def loop_stop(self):
+            pass
+
+        def disconnect(self):
+            pass
+
+    client = _FakeMqttClient()
+    printer = SimpleNamespace(simulation_mode=False, serial="CONTRACTTESTSERIAL", mqtt_timeout=1.0)
+    monkeypatch.setattr(mqtt_monitor, "_client_factory", lambda _f: lambda _p, **_kw: client)
+    monkeypatch.setattr(mqtt_monitor, "_connect", lambda _p, _c: None)
+
+    mqtt_monitor.monitor_status(argparse.Namespace(json=True), printer)
+
+    raw_lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    schema = _load_schema("status_event.json")
+    events = [json.loads(line) for line in raw_lines]
+    for ev in events:
+        _validate(ev, schema)
+
+    expected_alerts = [
+        {
+            "code": "0x0500400D",
+            "source": "print_error",
+            "severity": "fatal",
+            "summary": "Toolhead front cover fell off",
+            "hint": "Reattach the magnetic toolhead front cover and resume the print.",
+            "known": True,
+        },
+        {
+            "code": "HMS_0700-2000-0002-0001",
+            "source": "hms",
+            "severity": "serious",
+            "summary": "AMS slot filament ran out",
+            "hint": "Load a new spool into the AMS slot and resume.",
+            "known": True,
+        },
+    ]
+    expected_stream = [
+        {
+            "event": "update",
+            "command": "status",
+            "gcode_state": "PREPARE",
+            "mc_percent": 0,
+            "layer_num": 0,
+            "total_layer_num": 120,
+            "mc_remaining_time": 45,
+            "nozzle_temper": 185,
+            "nozzle_target_temper": 220,
+            "bed_temper": 58,
+            "bed_target_temper": 60,
+            "gcode_file": "cube.gcode.3mf",
+        },
+        {
+            "event": "update",
+            "command": "status",
+            "gcode_state": "RUNNING",
+            "mc_percent": 42,
+            "layer_num": 50,
+            "total_layer_num": 120,
+            "mc_remaining_time": 25,
+            "nozzle_temper": 220,
+            "nozzle_target_temper": 220,
+            "bed_temper": 60,
+            "bed_target_temper": 60,
+            "gcode_file": "cube.gcode.3mf",
+        },
+        {
+            "event": "update",
+            "command": "status",
+            "gcode_state": "PAUSE",
+            "mc_percent": 42,
+            "alerts": expected_alerts,
+            "layer_num": 50,
+            "total_layer_num": 120,
+            "mc_remaining_time": 25,
+            "nozzle_temper": 220,
+            "nozzle_target_temper": 220,
+            "bed_temper": 60,
+            "bed_target_temper": 60,
+            "gcode_file": "cube.gcode.3mf",
+        },
+        {
+            "event": "update",
+            "command": "status",
+            "gcode_state": "FINISH",
+            "mc_percent": 100,
+            "layer_num": 120,
+            "total_layer_num": 120,
+            "mc_remaining_time": 0,
+            "nozzle_temper": 45,
+            "nozzle_target_temper": 0,
+            "bed_temper": 35,
+            "bed_target_temper": 0,
+            "gcode_file": "cube.gcode.3mf",
+        },
+        {
+            "event": "terminal",
+            "command": "status",
+            "gcode_state": "FINISH",
+            "mc_percent": 100,
+            "layer_num": 120,
+            "total_layer_num": 120,
+            "mc_remaining_time": 0,
+            "nozzle_temper": 45,
+            "nozzle_target_temper": 0,
+            "bed_temper": 35,
+            "bed_target_temper": 0,
+            "gcode_file": "cube.gcode.3mf",
+        },
+    ]
+    assert events == expected_stream
 
 def _write_valid_config(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -76,6 +76,8 @@ class TestBambuCmdDownload(unittest.TestCase):
         self.mock_safe_opener.open = MagicMock()
         self.exists_patcher = patch("os.path.exists", return_value=False)
         self.mock_exists = self.exists_patcher.start()
+        self.makedirs_patcher = patch("os.makedirs")
+        self.mock_makedirs = self.makedirs_patcher.start()
         self.getsize_patcher = patch("os.path.getsize", return_value=1024)
         self.mock_getsize = self.getsize_patcher.start()
         self._resolve = MagicMock(return_value=(None, None))
@@ -83,6 +85,7 @@ class TestBambuCmdDownload(unittest.TestCase):
 
     def tearDown(self):
         self.exists_patcher.stop()
+        self.makedirs_patcher.stop()
         self.getsize_patcher.stop()
 
     def _run_download(self, args, opener=None, resolve=None, noncolliding=None):
@@ -362,6 +365,8 @@ class TestDownloadLoopBranches(unittest.TestCase):
         self._resolve = MagicMock(return_value=(None, None))
         self.exists_patcher = patch("os.path.exists", return_value=False)
         self.exists_patcher.start()
+        self.makedirs_patcher = patch("os.makedirs")
+        self.makedirs_patcher.start()
         self.getsize_patcher = patch("os.path.getsize", return_value=1024)
         self.mock_getsize = self.getsize_patcher.start()
         self._noncolliding = lambda p: p
@@ -369,7 +374,7 @@ class TestDownloadLoopBranches(unittest.TestCase):
         self.file_patcher.start()
 
     def tearDown(self):
-        for p in (self.file_patcher, self.getsize_patcher, self.exists_patcher):
+        for p in (self.file_patcher, self.getsize_patcher, self.makedirs_patcher, self.exists_patcher):
             p.stop()
 
     def _run_download(self, args, opener=None, resolve=None, noncolliding=None):
@@ -622,6 +627,244 @@ class TestDownloadLoopBranches(unittest.TestCase):
             with patch("builtins.open", mock_open()):
                 out = self._run_download(args)
                 self.assertTrue(out.endswith("model.stl"))
+
+
+class TestDownloadWave5B1Regressions(unittest.TestCase):
+    """Offline regression tests for Wave 5B-1 download/list-files/cancellation fixes."""
+
+    def _run_download(self, args, opener, *, control=None):
+        from bambu_cli.commands import cmd_download
+
+        return cmd_download(
+            args,
+            opener_factory=lambda: opener,
+            resolve_printables=lambda _url, **_kw: (None, None),
+            noncolliding_path=lambda p: p,
+            control=control,
+        )
+
+    def _args(self, url="https://example.com/parts.zip", **overrides):
+        import types
+
+        base = {
+            "url": url,
+            "output": None,
+            "name": None,
+            "file": None,
+            "list_files": False,
+            "max_download_mb": 100,
+            "allow_private_ips": False,
+            "json": False,
+            "progress": False,
+        }
+        base.update(overrides)
+        return types.SimpleNamespace(**base)
+
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_operation_cancelled_during_archive_download_removes_temp_zip(self, _mock_logger):
+        from bambu_cli.operation import OperationCancelled, OperationControl
+
+        with tempfile.TemporaryDirectory() as outdir:
+            control_box = []
+
+            def _on_progress(stage, _pct, _detail):
+                if stage == "Downloading":
+                    control_box[0].cancel()
+
+            control = OperationControl(on_progress=_on_progress)
+            control_box.append(control)
+
+            opener = MagicMock()
+            opener.open.return_value = _FakeResp(
+                [b"PK\x03\x04chunk1", b"chunk2", b""],
+                headers={"Content-Type": "application/zip"},
+            )
+            args = self._args(url="https://example.com/parts.zip", output=outdir)
+
+            with self.assertRaises(OperationCancelled):
+                self._run_download(args, opener, control=control)
+
+            self.assertEqual(os.listdir(outdir), [])
+
+    @patch("bambu_cli.download.downloader._extract_zip_model")
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_operation_cancelled_before_extraction_removes_archive_temp(self, _mock_logger, mock_extract):
+        import zipfile
+        from bambu_cli.operation import OperationCancelled, OperationControl
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("cube.stl", b"solid cube\nendsolid cube\n")
+        payload = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as outdir:
+            control_box = []
+
+            def _on_progress(stage, pct, _detail):
+                if stage == "Downloading" and pct == 100:
+                    control_box[0].cancel()
+
+            control = OperationControl(on_progress=_on_progress)
+            control_box.append(control)
+
+            opener = MagicMock()
+            opener.open.return_value = _FakeResp(
+                [payload, b""],
+                headers={"Content-Type": "application/zip", "Content-Length": str(len(payload))},
+            )
+            args = self._args(url="https://example.com/parts.zip", output=outdir)
+
+            with self.assertRaises(OperationCancelled):
+                self._run_download(args, opener, control=control)
+
+            mock_extract.assert_not_called()
+            self.assertEqual(os.listdir(outdir), [])
+
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_operation_cancelled_during_stl_download_removes_part_and_placeholder(self, _mock_logger):
+        from bambu_cli.operation import OperationCancelled, OperationControl
+
+        with tempfile.TemporaryDirectory() as outdir:
+            control_box = []
+
+            def _on_progress(stage, _pct, _detail):
+                if stage == "Downloading":
+                    control_box[0].cancel()
+
+            control = OperationControl(on_progress=_on_progress)
+            control_box.append(control)
+
+            opener = MagicMock()
+            opener.open.return_value = _FakeResp(
+                [b"solid cube\n", b"endsolid cube\n", b""],
+                headers={"Content-Type": "model/stl"},
+            )
+            args = self._args(url="https://example.com/model.stl", output=outdir)
+
+            with self.assertRaises(OperationCancelled):
+                self._run_download(args, opener, control=control)
+
+            self.assertEqual(os.listdir(outdir), [])
+
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_list_files_http_error_closes_exc_and_reports_network_error(self, _mock_logger):
+        import urllib.error
+        from bambu_cli.constants import EXIT_NETWORK_ERROR
+
+        class _TrackedHTTPError(urllib.error.HTTPError):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                self.close_called = False
+
+            def close(self):
+                self.close_called = True
+                super().close()
+
+        fp = io.BytesIO(b"bad gateway")
+        http_err = _TrackedHTTPError("https://example.com/parts.zip", 502, "Bad Gateway", {}, fp)
+        opener = MagicMock()
+        opener.open.side_effect = http_err
+        args = self._args(url="https://example.com/parts.zip", list_files=True, json=True)
+
+        with self.assertRaises(BambuError) as cm:
+            self._run_download(args, opener)
+
+        self.assertTrue(http_err.close_called)
+        self.assertTrue(fp.closed)
+        self.assertEqual(cm.exception.exit_code, EXIT_NETWORK_ERROR)
+        self.assertEqual(cm.exception.failed_step, "download")
+        payload = cm.exception.to_error_payload("download")
+        self.assertEqual(payload["status"], "error")
+        self.assertEqual(payload["exit_code"], EXIT_NETWORK_ERROR)
+        self.assertEqual(payload["failed_step"], "download")
+        self.assertEqual(payload["http_status"], 502)
+
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_list_files_http_exception_caught_as_network_error(self, _mock_logger):
+        import http.client
+        from bambu_cli.constants import EXIT_NETWORK_ERROR
+
+        opener = MagicMock()
+        opener.open.side_effect = http.client.RemoteDisconnected("Remote end closed connection without response")
+        args = self._args(url="https://example.com/parts.zip", list_files=True, json=True)
+
+        with self.assertRaises(BambuError) as cm:
+            self._run_download(args, opener)
+
+        self.assertEqual(cm.exception.exit_code, EXIT_NETWORK_ERROR)
+        self.assertEqual(cm.exception.failed_step, "download")
+        payload = cm.exception.to_error_payload("download")
+        self.assertEqual(payload["exit_code"], EXIT_NETWORK_ERROR)
+        self.assertEqual(payload["failed_step"], "download")
+
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_list_files_blocked_address_unwrapped_as_command_error(self, _mock_logger):
+        import urllib.error
+        from bambu_cli.constants import EXIT_COMMAND_ERROR
+        from bambu_cli.netsafety import BlockedAddressError
+
+        opener = MagicMock()
+        opener.open.side_effect = urllib.error.URLError(BlockedAddressError("blocked.example", ["10.0.0.7"]))
+        args = self._args(url="https://blocked.example/parts.zip", list_files=True, json=True)
+
+        with self.assertRaises(BambuError) as cm:
+            self._run_download(args, opener)
+
+        self.assertEqual(cm.exception.exit_code, EXIT_COMMAND_ERROR)
+        self.assertEqual(cm.exception.failed_step, "validate")
+        self.assertEqual(cm.exception.extra.get("blocked_addresses"), ["10.0.0.7"])
+        payload = cm.exception.to_error_payload("download")
+        self.assertEqual(payload["exit_code"], EXIT_COMMAND_ERROR)
+        self.assertEqual(payload["failed_step"], "validate")
+        self.assertEqual(payload["blocked_addresses"], ["10.0.0.7"])
+
+    @patch("bambu_cli.download.downloader._extract_zip_model")
+    @patch("bambu_cli.logging_utils._BACKEND")
+    def test_archive_extraction_oserror_compacts_home_in_json_error(self, _mock_logger, mock_extract):
+        import contextlib
+        import errno
+        from bambu_cli import paths as paths_mod
+        from bambu_cli import utils as utils_mod
+        from bambu_cli.constants import EXIT_FILE_ERROR
+
+        with tempfile.TemporaryDirectory() as fake_home:
+            outdir = os.path.join(fake_home, "out")
+            os.makedirs(outdir)
+            target = os.path.join(fake_home, "prints", "model.stl")
+            mock_extract.side_effect = OSError(errno.EACCES, "Permission denied", target)
+
+            opener = MagicMock()
+            opener.open.return_value = _FakeResp([b"PK\x03\x04zip", b""], headers={"Content-Type": "application/zip"})
+            args = self._args(url="https://example.com/parts.zip", output=outdir, json=True)
+
+            with (
+                patch.object(paths_mod, "_HOME_DIR", fake_home),
+                patch.object(paths_mod, "_NORM_HOME_DIR", None),
+                patch.object(utils_mod, "_HOME_DIR", fake_home),
+            ):
+                with self.assertRaises(BambuError) as cm:
+                    self._run_download(args, opener)
+
+                stdout_buf = io.StringIO()
+                with contextlib.redirect_stdout(stdout_buf):
+                    utils_mod.write_error_envelope(
+                        args,
+                        "download",
+                        cm.exception.exit_code,
+                        str(cm.exception),
+                        failed_step=cm.exception.failed_step,
+                        **cm.exception.extra,
+                    )
+
+            raw_json = stdout_buf.getvalue()
+            payload = json.loads(raw_json)
+            self.assertEqual(payload["status"], "error")
+            self.assertEqual(payload["command"], "download")
+            self.assertEqual(payload["exit_code"], EXIT_FILE_ERROR)
+            self.assertEqual(payload["failed_step"], "extract")
+            self.assertIn("~/prints/model.stl", payload["error"])
+            self.assertNotIn(fake_home, raw_json)
+            self.assertEqual(os.listdir(outdir), [])
 
 
 if __name__ == "__main__":

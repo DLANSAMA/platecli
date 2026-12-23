@@ -132,3 +132,10 @@ def test_tui_and_monitor_numbers_tolerate_non_finite_values(bad):
     assert progress_percent(SimpleNamespace(ok=True, raw={"mc_percent": bad})) == 0
     event = _status_event({"gcode_state": "FINISH", "mc_percent": bad, "mc_remaining_time": bad}, "terminal")
     assert event["mc_percent"] == 0 and event["mc_remaining_time"] == 0
+
+
+def test_format_remaining_rejects_booleans():
+    from bambu_cli.tui.services import format_remaining
+
+    assert format_remaining(True) == "—"
+    assert format_remaining(False) == "—"

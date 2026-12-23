@@ -171,9 +171,7 @@ def test_job_local_zip_with_unknown_file_selector_fails_listing_valid_files(tmp_
 
 def test_job_printables_url_forwards_file_selector(tmp_path):
     parser = build_parser()
-    args = parser.parse_args(
-        ["job", "https://www.printables.com/model/123-demo", "--file", "lid.stl", "--upload-only"]
-    )
+    args = parser.parse_args(["job", "https://www.printables.com/model/123-demo", "--file", "lid.stl", "--upload-only"])
     seen_selectors: list[str | None] = []
 
     def _fake_resolve(self, url, *, file_selector=None):
@@ -219,9 +217,7 @@ def test_job_multi_model_zip_url_ephemeral_workdir_never_logs_preserved_temp_pat
 
     info_messages = [call.args[0] for call in mock_log.info.call_args_list if call.args]
     assert not any("preserved" in msg.lower() for msg in info_messages), info_messages
-    assert any(
-        "2 model files" in msg and "--file" in msg and "--output" in msg for msg in info_messages
-    ), info_messages
+    assert any("2 model files" in msg and "--file" in msg and "--output" in msg for msg in info_messages), info_messages
 
 
 def test_plan_fingerprint_differs_when_file_selector_changes(tmp_path):

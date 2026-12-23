@@ -66,7 +66,7 @@ def test_print_command_sends_the_plate(monkeypatch):
 
     sent = {}
 
-    def fake_execute(printer, payload, basename, dry_run=False):
+    def fake_execute(printer, payload, basename, dry_run=False, **_kw):
         sent["payload"] = json.loads(payload)
 
     monkeypatch.setattr("bambu_cli.protocols.mqtt.execute_print_command", fake_execute)

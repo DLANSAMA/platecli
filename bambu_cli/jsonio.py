@@ -42,8 +42,10 @@ def looks_like_schemeless_credential_url(value):
             and (parsed.username is not None or parsed.password is not None)
             and ("." in host or host == "localhost")
         )
-    except Exception:
-        return False
+    except ValueError:
+        authority = _AUTHORITY_END.split(text, maxsplit=1)[0]
+        userinfo, sep, host = authority.rpartition("@")
+        return bool(sep and ":" in userinfo and ("[" in host or "]" in host))
 
 
 def _strip_through_last_at(text):
@@ -70,6 +72,51 @@ def _port_is_invalid(parsed):
 
 
 _AUTHORITY_END = re.compile(r"[/?#]")
+_MODEL_OR_ARCHIVE_EXTENSIONS = (".stl", ".3mf", ".obj", ".step", ".stp", ".gcode", ".zip")
+
+
+def _is_model_or_archive_at_segment(segment: str) -> bool:
+    """True for filenames where ``@`` precedes a known model or archive suffix."""
+    _, _, suffix = segment.partition("@")
+    return suffix.count(".") == 1 and suffix.lower().endswith(_MODEL_OR_ARCHIVE_EXTENSIONS)
+
+
+def _has_plausible_port(parsed) -> bool:
+    if parsed.netloc.endswith(":"):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is None:
+        host = parsed.hostname or ""
+        return ":" in host
+    return port in (80, 443) or port >= 1024
+
+
+def _has_plausible_host_and_port(parsed) -> bool:
+    if not _has_plausible_port(parsed):
+        return False
+    host = parsed.hostname or ""
+    return bool(host and ("." in host or ":" in host or host == "localhost"))
+
+
+def _is_exempt_model_or_archive_segment(segment: str, parsed, *, multi_segment: bool) -> bool:
+    """True when an ``@``-bearing final segment is safely a filename, not split userinfo."""
+    if not _is_model_or_archive_at_segment(segment):
+        return False
+    if parsed.netloc.endswith(":"):
+        return False
+    host = parsed.hostname or ""
+    if not (host and ("." in host or ":" in host or host == "localhost")):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if segment.lower().endswith(".zip") and port is not None:
+        return multi_segment and (port in (80, 443) or port >= 1024)
+    return True
 
 
 def _after_netloc(text, parsed):
@@ -96,8 +143,45 @@ def looks_like_split_userinfo(text, parsed=None):
     rest = _after_netloc(text, parsed)
     if not rest or rest[0] not in "/?#":
         return False
-    segment = _AUTHORITY_END.split(rest[1:], maxsplit=1)[0]
-    return "@" in segment and not segment.startswith("@")
+    plausible_host_and_port = _has_plausible_host_and_port(parsed)
+    plausible_port = _has_plausible_port(parsed)
+    if rest[0] == "/":
+        path_part = re.split(r"[?#]", rest[1:], maxsplit=1)[0]
+        segments = path_part.split("/")
+        last_idx = len(segments) - 1
+        multi_segment = len(segments) >= 2
+        for idx, seg in enumerate(segments):
+            if "@" not in seg or seg.startswith("@"):
+                continue
+            if plausible_host_and_port and idx != 0:
+                if (
+                    idx == last_idx
+                    and seg.lower().endswith(".zip")
+                    and not _is_exempt_model_or_archive_segment(seg, parsed, multi_segment=multi_segment)
+                ):
+                    return True
+                after_at = seg.split("@", 1)[1]
+                if "." not in after_at and ":" not in after_at and after_at != "localhost":
+                    continue
+            if idx == last_idx and _is_exempt_model_or_archive_segment(seg, parsed, multi_segment=multi_segment):
+                continue
+            return True
+        tail = rest[1 + len(path_part) :]
+        if not tail:
+            return False
+        for seg in _AUTHORITY_END.split(tail[1:]):
+            if (
+                "@" in seg
+                and not seg.startswith("@")
+                and (not plausible_port or tail[0] != "?" or "=" not in seg.split("@", 1)[0])
+            ):
+                return True
+        return False
+    allow_query_eq = plausible_host_and_port and rest[0] == "?"
+    return any(
+        "@" in seg and not seg.startswith("@") and (not allow_query_eq or "=" not in seg.split("@", 1)[0])
+        for seg in _AUTHORITY_END.split(rest[1:])
+    )
 
 
 def _redact_url_token(token: str) -> str:

@@ -161,7 +161,7 @@ class TestSnapshotJsonMetadata(unittest.TestCase):
         expected_sha = hashlib.sha256(frame_data).hexdigest()
         args = self._snap_args()
 
-        mock_response = MagicMock()
+        mock_response = MagicMock(status=200)
         mock_response.read.return_value = frame_data
         mock_urlopen = MagicMock()
         mock_urlopen.return_value.__enter__.return_value = mock_response
@@ -193,6 +193,21 @@ class TestSnapshotJsonMetadata(unittest.TestCase):
         self.assertIn("sha256", payload)
         self.assertEqual(payload["sha256"], expected_sha)
         self.assertRegex(payload["captured_at"], r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+
+
+class TestSnapshotAtomicWrite(unittest.TestCase):
+    def test_write_snapshot_atomic_cleans_up_temp_file_on_keyboard_interrupt(self):
+        from bambu_cli.commands.snapshot import _write_snapshot_atomic
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "snap.jpg")
+            with (
+                patch("os.replace", side_effect=KeyboardInterrupt()),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                _write_snapshot_atomic(target, b"\xff\xd8data\xff\xd9")
+
+            self.assertEqual(os.listdir(tmpdir), [])
 
 
 if __name__ == "__main__":

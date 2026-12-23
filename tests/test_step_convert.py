@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -126,3 +127,55 @@ def test_convert_step_to_stl_subprocess_errors_clean_up(
     assert (stl_path, ok) == (None, False)
     assert len(created) == 1
     assert not created[0].exists()
+
+
+@pytest.mark.parametrize(
+    ("exc", "returncode", "write_partial_stl"),
+    [
+        (FileNotFoundError("gmsh not found"), 0, False),
+        (subprocess.TimeoutExpired(cmd=["gmsh"], timeout=60), 0, False),
+        (OSError("permission denied"), 0, False),
+        (None, 2, True),
+        (None, 0, False),
+    ],
+)
+def test_convert_step_to_stl_di_failures_clean_up_mkdtemp(
+    tmp_path: Path,
+    exc: BaseException | None,
+    returncode: int,
+    write_partial_stl: bool,
+) -> None:
+    step_file = _make_step_file(tmp_path)
+    step_tmp = tmp_path / "step_tmp"
+    seen_prefixes: list[str] = []
+    seen_cmds: list[list[str]] = []
+
+    def _fake_mkdtemp(prefix: str = "") -> str:
+        seen_prefixes.append(prefix)
+        step_tmp.mkdir()
+        return str(step_tmp)
+
+    def _fake_run(cmd_args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen_cmds.append(cmd_args)
+        if write_partial_stl:
+            out_path = Path(cmd_args[cmd_args.index("-o") + 1])
+            out_path.write_bytes(b"partial")
+        if exc is not None:
+            raise exc
+        return subprocess.CompletedProcess(cmd_args, returncode=returncode, stdout="", stderr="err")
+
+    stl_path, ok = step_convert._convert_step_to_stl(
+        str(step_file),
+        which=lambda name: "/usr/bin/nice" if name == "nice" else None,
+        run=_fake_run,
+        mkdtemp=_fake_mkdtemp,
+    )
+    assert (stl_path, ok) == (None, False)
+    assert seen_prefixes == ["bambu_step_"]
+    assert len(seen_cmds) == 1
+    if sys.platform != "win32":
+        assert seen_cmds[0][:3] == ["nice", "-n", "10"]
+        assert seen_cmds[0][3] == "gmsh"
+    else:
+        assert seen_cmds[0][0] == "gmsh"
+    assert not step_tmp.exists()

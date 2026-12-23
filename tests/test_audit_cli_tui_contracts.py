@@ -318,6 +318,113 @@ def test_status_service_close_unblocked_during_inflight_status():
     assert after_close.error == "Status service closed."
 
 
+def test_status_service_fetch_does_not_cache_printer_when_hold_mqtt_fails():
+    from bambu_cli.tui.services import StatusService
+
+    class BrokenHoldPrinter:
+        def __init__(self):
+            self.released = 0
+
+        def hold_mqtt(self):
+            raise RuntimeError("mqtt connect failed")
+
+        def release_mqtt(self):
+            self.released += 1
+            raise RuntimeError("release also failed")
+
+    class HealthyPrinter:
+        def __init__(self):
+            self.held = 0
+            self.released = 0
+
+        def hold_mqtt(self):
+            self.held += 1
+
+        def release_mqtt(self):
+            self.released += 1
+
+        def status(self, retries=0):
+            return {
+                "gcode_state": "IDLE",
+                "mc_percent": 0,
+                "bed_temper": 25.0,
+                "nozzle_temper": 25.0,
+            }
+
+    broken = BrokenHoldPrinter()
+    healthy = HealthyPrinter()
+    printers = [broken, healthy]
+    calls = 0
+
+    class RetryCtx:
+        def printer(self):
+            nonlocal calls
+            calls += 1
+            return printers[calls - 1]
+
+    svc = StatusService(ctx=RetryCtx())
+    try:
+        first = svc.fetch(argparse.Namespace(sim=False))
+        assert first.ok is False
+        assert first.error == "mqtt connect failed"
+        assert broken.released == 1
+        assert calls == 1
+
+        second = svc.fetch(argparse.Namespace(sim=False))
+        assert second.ok is True
+        assert calls == 2
+        assert healthy.held == 1
+    finally:
+        svc.close()
+    assert healthy.released == 1
+
+
+def test_status_service_close_suppresses_release_mqtt_exception():
+    from bambu_cli.tui.services import StatusService
+
+    class FailingReleasePrinter:
+        def __init__(self):
+            self.held = 0
+            self.released = 0
+
+        def hold_mqtt(self):
+            self.held += 1
+
+        def release_mqtt(self):
+            self.released += 1
+            raise RuntimeError("teardown failed")
+
+        def status(self, retries=0):
+            return {
+                "gcode_state": "IDLE",
+                "mc_percent": 0,
+                "bed_temper": 25.0,
+                "nozzle_temper": 25.0,
+            }
+
+    printer = FailingReleasePrinter()
+    calls = 0
+
+    class Ctx:
+        def printer(self):
+            nonlocal calls
+            calls += 1
+            return printer
+
+    svc = StatusService(ctx=Ctx())
+    first = svc.fetch(argparse.Namespace(sim=False))
+    assert first.ok is True
+    assert calls == 1
+
+    svc.close()
+    assert printer.released == 1
+
+    after_close = svc.fetch(argparse.Namespace(sim=False))
+    assert after_close.ok is False
+    assert after_close.error == "Status service closed."
+    assert calls == 1
+
+
 # ---------------------------------------------------------------------------
 # 5. tui/screens/dashboard.py: _apply_snapshot guards unmounted screen
 # ---------------------------------------------------------------------------

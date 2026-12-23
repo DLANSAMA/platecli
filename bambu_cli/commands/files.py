@@ -5,7 +5,7 @@ import sys
 
 from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
-from bambu_cli.config import get_upload_timeout
+from bambu_cli.config import get_network_timeout, get_upload_timeout
 from bambu_cli.constants import (
     EXIT_COMMAND_ERROR,
     EXIT_FILE_ERROR,
@@ -105,7 +105,7 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
         )
 
     filename = _portable_basename(filepath)
-    if _safe_remote_name(filename) is None:
+    if filename.startswith("-") or _safe_remote_name(filename) is None:
         message = f"Refusing to upload file with unsafe name: {_name_for_message(filename)!r}"
         abort(
             message,
@@ -165,7 +165,7 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
         printer = ctx.printer()
         try:
             # Uploads go over FTPS, so the dry-run must exercise FTPS, not MQTT.
-            with printer.get_ftp_client(timeout=5):
+            with printer.get_ftp_client(timeout=get_network_timeout(args)):
                 pass
             logger.info("   ✅ Printer reachable.")
         except BambuError as exc:
@@ -233,48 +233,59 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
     upload_callback = None
     on_resume = None
     uploaded_bytes = 0
-    if control is not None:
-        control.report("Uploading", 0, filename)
-
-        def _control_cb(block):
-            nonlocal uploaded_bytes
-            uploaded_bytes += len(block)
-            pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
-            control.report("Uploading", pct, filename)
-
-        def _control_resume(n):
-            nonlocal uploaded_bytes
-            uploaded_bytes = int(n)
-            pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
-            control.report("Uploading", pct, filename)
-
-        upload_callback = _control_cb
-        on_resume = _control_resume
-    else:
-        try:
-            if not getattr(args, "json", False) and getattr(args, "progress", True) and sys.stdout.isatty():
-                from rich.progress import DownloadColumn, Progress, TimeRemainingColumn, TransferSpeedColumn
-
-                progress = Progress(
-                    "[progress.description]{task.description}",
-                    "[progress.percentage]{task.percentage:>3.0f}%",
-                    DownloadColumn(),
-                    TransferSpeedColumn(),
-                    TimeRemainingColumn(),
-                    transient=True,
-                )
-                progress.start()
-                task_id = progress.add_task(f"Uploading {filename}...", total=filesize)
-
-                def _cb(block):
-                    progress.update(task_id, advance=len(block))
-
-                upload_callback = _cb
-                on_resume = lambda n: progress.update(task_id, completed=n)
-        except ImportError:
-            pass
-
     try:
+        if control is not None:
+            control.report("Uploading", 0, filename)
+
+            def _control_cb(block):
+                nonlocal uploaded_bytes
+                uploaded_bytes = min(filesize, uploaded_bytes + len(block))
+                pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
+                control.report("Uploading", pct, filename)
+
+            def _control_resume(n):
+                nonlocal uploaded_bytes
+                uploaded_bytes = max(0, min(filesize, int(n)))
+                pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
+                control.report("Uploading", pct, filename)
+
+            upload_callback = _control_cb
+            on_resume = _control_resume
+        else:
+            try:
+                if not getattr(args, "json", False) and getattr(args, "progress", True) and sys.stdout.isatty():
+                    from rich.progress import DownloadColumn, Progress, TimeRemainingColumn, TransferSpeedColumn
+
+                    started_progress = Progress(
+                        "[progress.description]{task.description}",
+                        "[progress.percentage]{task.percentage:>3.0f}%",
+                        DownloadColumn(),
+                        TransferSpeedColumn(),
+                        TimeRemainingColumn(),
+                        transient=True,
+                    )
+                    started_progress.start()
+                    progress = started_progress
+                    task_id = progress.add_task(f"Uploading {filename}...", total=filesize)
+
+                    def _cb(block):
+                        nonlocal uploaded_bytes
+                        next_bytes = min(filesize, uploaded_bytes + len(block))
+                        delta = max(0, next_bytes - uploaded_bytes)
+                        uploaded_bytes = next_bytes
+                        if delta:
+                            progress.update(task_id, advance=delta)
+
+                    def _on_resume(n):
+                        nonlocal uploaded_bytes
+                        uploaded_bytes = max(0, min(filesize, int(n)))
+                        progress.update(task_id, completed=uploaded_bytes)
+
+                    upload_callback = _cb
+                    on_resume = _on_resume
+            except ImportError:
+                pass
+
         success = printer.upload_file(
             filepath,
             printer.remote_file_path(filename),
@@ -286,7 +297,7 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
         exc.extra = {"file": filepath, "remote_name": filename, **exc.extra}
         raise
     finally:
-        if progress:
+        if progress is not None:
             progress.stop()
 
     if success:
@@ -384,7 +395,7 @@ def cmd_delete(args, ctx=None):
     """Delete a file from the printer via FTPS."""
     ctx = ctx or RuntimeContext.for_request(args)
     filename = str(args.file or "")
-    if _safe_remote_name(filename) is None:
+    if filename.startswith("-") or _safe_remote_name(filename) is None:
         message = f"Refusing to delete file with unsafe name: {_name_for_message(filename)!r}"
         abort(
             message,

@@ -9,11 +9,14 @@ the terminal and the PNG show the same pose with the same overhang tint.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import lru_cache
 
 from rich.style import Style
 from rich.text import Text
+from textual import events
 from textual.binding import Binding
+from textual.visual import VisualType
 from textual.widgets import Static
 
 from bambu_cli.mesh import Matrix, Mesh
@@ -35,6 +38,16 @@ from bambu_cli.tui.keymap import (
 )
 
 _HALF = "▀"
+_DEFAULT_VIEWS: tuple[tuple[str, str], ...] = (("iso", "from above"), ("front", "from the front"))
+
+
+@dataclass(frozen=True)
+class _ModelSpec:
+    mesh: Mesh
+    rotation: Matrix
+    view: str = "iso"
+    views: tuple[tuple[str, str], ...] | None = None
+    gap: int = 2
 
 
 @lru_cache(maxsize=4096)
@@ -94,7 +107,7 @@ def draw_views(
     rotation: Matrix,
     columns: int,
     rows: int,
-    views: tuple[tuple[str, str], ...] = (("iso", "from above"), ("front", "from the front")),
+    views: tuple[tuple[str, str], ...] = _DEFAULT_VIEWS,
     gap: int = 2,
     *,
     background: RGB = BACKGROUND,
@@ -119,7 +132,7 @@ def draw_views(
 
 
 class ModelView(Static):
-    """Shows a pre-rendered picture of the model; the screen decides what and when to draw."""
+    """Shows a pre-rendered picture of the model and redraws on theme or size changes."""
 
     DEFAULT_CSS = """
     ModelView {
@@ -128,6 +141,102 @@ class ModelView(Static):
         content-align: center middle;
     }
     """
+
+    _render_spec: _ModelSpec | None = None
+    _rendered_size: tuple[int, int] | None = None
+    _rendered_backdrop: RGB | None = None
+    _redraw_on_resize: bool = True
+
+    def on_mount(self) -> None:
+        self.watch(self.app, "theme", self._on_theme_change, init=False)
+
+    def on_resize(self, _event: events.Resize) -> None:
+        if self._redraw_on_resize and self._render_spec is not None and self.display and self.is_attached:
+            self.call_after_refresh(self._redraw_if_resized)
+
+    def update(self, content: VisualType = "", *, layout: bool = True) -> None:
+        self._render_spec = None
+        self._rendered_size = None
+        self._rendered_backdrop = None
+        super().update(content, layout=layout)
+
+    def show_model(
+        self,
+        mesh: Mesh,
+        rotation: Matrix,
+        *,
+        view: str = "iso",
+        picture: Text | None = None,
+        size: tuple[int, int] | None = None,
+        backdrop: RGB | None = None,
+    ) -> None:
+        """Display a single rendered view and remember its pose for theme/size redraws."""
+        target_size = size if size is not None else self.cell_size()
+        target_bg = backdrop if backdrop is not None else self.backdrop()
+        if picture is None:
+            picture = draw_model(mesh, rotation, target_size[0], target_size[1], view=view, background=target_bg)
+        self._render_spec = _ModelSpec(mesh=mesh, rotation=rotation, view=view)
+        self._rendered_size = target_size
+        self._rendered_backdrop = target_bg
+        super().update(picture)
+
+    def show_views(
+        self,
+        mesh: Mesh,
+        rotation: Matrix,
+        *,
+        views: tuple[tuple[str, str], ...] = _DEFAULT_VIEWS,
+        gap: int = 2,
+        picture: Text | None = None,
+        size: tuple[int, int] | None = None,
+        backdrop: RGB | None = None,
+    ) -> None:
+        """Display side-by-side rendered views and remember them for theme/size redraws."""
+        target_size = size if size is not None else self.cell_size()
+        target_bg = backdrop if backdrop is not None else self.backdrop()
+        if picture is None:
+            picture = draw_views(
+                mesh, rotation, target_size[0], target_size[1], views=views, gap=gap, background=target_bg
+            )
+        self._render_spec = _ModelSpec(mesh=mesh, rotation=rotation, views=views, gap=gap)
+        self._rendered_size = target_size
+        self._rendered_backdrop = target_bg
+        super().update(picture)
+
+    def redraw(self) -> None:
+        """Re-render the stored model pose for the widget's current size and theme backdrop."""
+        spec = self._render_spec
+        if spec is None or not self.is_mounted:
+            return
+        columns, rows = self.cell_size()
+        if columns < 2 or rows < 1:
+            return
+        backdrop = self.backdrop()
+        if spec.views is not None:
+            picture = draw_views(
+                spec.mesh, spec.rotation, columns, rows, views=spec.views, gap=spec.gap, background=backdrop
+            )
+        else:
+            picture = draw_model(spec.mesh, spec.rotation, columns, rows, view=spec.view, background=backdrop)
+        self._rendered_size = (columns, rows)
+        self._rendered_backdrop = backdrop
+        super().update(picture)
+
+    def _on_theme_change(self, _old: str, _new: str) -> None:
+        if self._render_spec is not None and self.is_attached:
+            self.call_after_refresh(self._redraw_for_theme)
+
+    def _redraw_for_theme(self) -> None:
+        if self._render_spec is None or not self.is_mounted:
+            return
+        if self.backdrop() != self._rendered_backdrop:
+            self.redraw()
+
+    def _redraw_if_resized(self) -> None:
+        if self._render_spec is None or not self.is_mounted or not self.display:
+            return
+        if self.cell_size() != self._rendered_size:
+            self.redraw()
 
     def cell_size(self) -> tuple[int, int]:
         """The cells available for the picture."""
@@ -151,6 +260,7 @@ class InteractiveModelView(ModelView):
     """Focusable model view whose character-key shortcuts fire only while focused."""
 
     can_focus = True
+    _redraw_on_resize = False
 
     BINDINGS = [
         Binding(ORIENT_NEXT_FACE_KEY, "screen.face(1)", "Next face", show=False),

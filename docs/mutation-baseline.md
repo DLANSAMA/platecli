@@ -29,31 +29,30 @@ the printer transports, camera and setup wizard are left out: they give no fast
 unit-level signal.
 
 The focused test selection is `[tool.mutmut].pytest_add_cli_args_test_selection`
-in `pyproject.toml`.
+in `pyproject.toml`, including `tests/test_slice_override_safety.py` and
+`tests/test_slicer_output_mutants.py`.
 
 ## Current score
 
-Measured 2026-08-04 on a clean tree: **1061 killed of 2091 mutants, 50.7%**
-(1027 survived, 3 timed out).
+Measured 2026-12-20 on a clean tree (`FORCE_CLEAN=1 ./scripts/run_mutation_baseline.sh`):
+**2811 killed of 2992 mutants, 94.0%** (`0` timeout, `0` suspicious, `0` no_tests; 181 survived).
 
-| Module | Score |
-|--------|------:|
-| `job/payload.py` | 69.4% |
-| `netsafety.py` | 67.3% |
-| `slicer/options.py` | 64.2% |
-| `download/naming.py` | 61.7% |
-| `job/predict.py` | 49.1% |
-| `download/validation.py` | 40.3% |
-| `slicer/output.py` | 21.8% |
+| Module | Score | Killed / Total | Survived |
+|--------|------:|---------------:|---------:|
+| `bambu_cli/job/predict.py` | 98.1% | 457 / 466 | 9 |
+| `bambu_cli/slicer/output.py` | 96.4% | 583 / 605 | 22 |
+| `bambu_cli/netsafety.py` | 96.2% | 354 / 368 | 14 |
+| `bambu_cli/job/payload.py` | 95.9% | 234 / 244 | 10 |
+| `bambu_cli/slicer/options.py` | 93.4% | 651 / 697 | 46 |
+| `bambu_cli/download/naming.py` | 90.7% | 206 / 227 | 21 |
+| `bambu_cli/download/validation.py` | 84.7% | 326 / 385 | 59 |
 
-The per-module rows cover 2010 of the 2091 mutants; 81 could not be attributed
-to a module. Quote the overall score, not the rows.
+These rows cover all 2992 mutants (0 unattributed). Quote the overall score, not the rows.
 
-`slicer/output.py` holds about a quarter of all survivors. Its line coverage is
-high because the hermetic OrcaSlicer stub runs `_finalize_slice` end to end, but
-those tests check that a slice succeeds, not what it wrote. More end-to-end
-tests will not move it; extracting the decisions in `_finalize_slice` into
-small functions that can be asserted directly will.
+`_finalize_slice` and `slicer/output.py` decision paths are directly asserted via
+`tests/test_slicer_output_mutants.py` (`96.4%`, 22 survived), leaving
+`download/validation.py` (59 survived) and `slicer/options.py` (46 survived) as
+the largest remaining groups of surviving mutants.
 
 ## CI floor
 
@@ -73,10 +72,9 @@ Accepted as equivalent or cosmetic: error-message and log-format strings,
 `getattr` defaults the tests always set, `ZipFile(..., "r")` versus the default
 mode, firmware-shaped constant fields in the print payload (`sequence_id`,
 `profile_id`, vibration flags), and early-return branches in `predict.py` that
-are observationally equivalent under the focused suite.
-
-Not accepted: the `_finalize_slice` survivors above (exit-code interpretation,
-JSON output, path display).
+are observationally equivalent under the focused suite. Remaining survivors in
+`download/validation.py` and `slicer/options.py` are primarily defensive boundary
+and error-text variants.
 
 Killed reliably: command-injection character detection, `_safe_remote_name`
 rejection of path and control characters, the non-global IP refusal, slice

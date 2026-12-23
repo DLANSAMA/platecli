@@ -25,6 +25,7 @@ from textual.binding import Binding
 from textual.screen import ModalScreen
 
 from bambu_cli.interactive.core import preflight_problem
+from bambu_cli.textsafe import display_safe
 from bambu_cli.tui.deps import TuiDeps
 from bambu_cli.tui.keymap import HELP_ALT_KEY, HELP_KEY, QUIT_KEY
 from bambu_cli.tui.screens.confirm import ConfirmModal
@@ -71,6 +72,8 @@ class PlateApp(App):
         # would abandon a physical action mid-flight, so the quit binding
         # refuses instead (the modal re-enables it when the worker returns).
         self._job_in_flight = False
+        self._profile_switch_in_flight = False
+        self._profile_switch_epoch = 0
 
     def on_mount(self) -> None:
         self.push_screen(
@@ -86,8 +89,8 @@ class PlateApp(App):
         return current_printer_name() is None and has_unresolved_multi_printer(current_raw_config())
 
     def _can_switch_profile(self) -> bool:
-        """Refuse profile switching during an in-flight job or active prepare/confirm/monitor flow."""
-        if self._job_in_flight:
+        """Refuse profile switching during an in-flight job/switch or active prepare/confirm/monitor flow."""
+        if self._job_in_flight or self._profile_switch_in_flight:
             return False
         if isinstance(self.screen, (ModalScreen, PrepareScreen, ConfirmModal, MonitorScreen)):
             return False
@@ -98,18 +101,34 @@ class PlateApp(App):
         if not self._can_switch_profile():
             if self._job_in_flight:
                 self.notify("Upload in progress — wait for it to finish before switching printers.", severity="warning")
+            elif self._profile_switch_in_flight:
+                self.notify("Switching printer — wait for it to finish before switching again.", severity="warning")
             return
         self.push_screen(ProfileSwitchModal(), self._on_profile_selected)
 
     def _on_profile_selected(self, chosen: str | None) -> None:
         if not chosen:
             return
+        if self._profile_switch_in_flight:
+            self.notify("Switching printer — wait for it to finish before switching again.", severity="warning")
+            return
         from bambu_cli.context import current_printer_name
 
         if chosen == current_printer_name():
             return
+        self._profile_switch_in_flight = True
+        self._profile_switch_epoch += 1
+        epoch = self._profile_switch_epoch
+        had_printer_attr = hasattr(self._args, "printer")
+        prev_printer = getattr(self._args, "printer", None)
+        self._args.printer = chosen
         self.run_worker(
-            lambda: self._switch_profile_worker(chosen),
+            lambda: self._switch_profile_worker(
+                chosen,
+                epoch=epoch,
+                had_printer_attr=had_printer_attr,
+                prev_printer=prev_printer,
+            ),
             thread=True,
             exclusive=True,
             group="profile-switch",
@@ -117,7 +136,14 @@ class PlateApp(App):
             exit_on_error=False,
         )
 
-    def _switch_profile_worker(self, printer_name: str) -> None:
+    def _switch_profile_worker(
+        self,
+        printer_name: str,
+        *,
+        epoch: int | None = None,
+        had_printer_attr: bool = True,
+        prev_printer: str | None = None,
+    ) -> None:
         error: str | None = None
         try:
             provider = self._deps.get_status_provider()
@@ -125,23 +151,54 @@ class PlateApp(App):
             if callable(switcher):
                 switcher(printer_name)
             else:
-                from bambu_cli.config import apply_config
-                from bambu_cli.context import current_raw_config
+                from bambu_cli.config import apply_config, is_multi_printer_config
+                from bambu_cli.context import current_printer_name, current_raw_config
 
-                apply_config(current_raw_config(), printer_name=printer_name)
+                raw = current_raw_config()
+                if not raw or not is_multi_printer_config(raw):
+                    raise ValueError(f"Could not switch printer profile to '{printer_name}'.")
+                apply_config(raw, printer_name=printer_name)
+                if current_printer_name() is None:
+                    raise ValueError(f"Could not switch printer profile to '{printer_name}'.")
         except Exception as exc:  # noqa: BLE001 -- never crash the UI on a switch error
             error = str(exc) or f"Could not switch printer profile to '{printer_name}'."
-        self.call_from_thread(self._finish_profile_switch, printer_name, error)
+        try:
+            self.call_from_thread(
+                self._finish_profile_switch,
+                printer_name,
+                error,
+                epoch=epoch,
+                had_printer_attr=had_printer_attr,
+                prev_printer=prev_printer,
+            )
+        except RuntimeError:
+            pass
 
-    def _finish_profile_switch(self, printer_name: str, error: str | None) -> None:
+    def _finish_profile_switch(
+        self,
+        printer_name: str,
+        error: str | None,
+        *,
+        epoch: int | None = None,
+        had_printer_attr: bool = True,
+        prev_printer: str | None = None,
+    ) -> None:
+        if epoch is not None and epoch != self._profile_switch_epoch:
+            return
+        self._profile_switch_in_flight = False
+        safe_name = display_safe(printer_name)
         if error is not None:
-            self.notify(error, severity="error")
+            if had_printer_attr:
+                self._args.printer = prev_printer
+            elif hasattr(self._args, "printer"):
+                delattr(self._args, "printer")
+            self.notify(display_safe(error), severity="error", markup=False)
             return
         self._args.printer = printer_name
         for screen in self.screen_stack:
             if isinstance(screen, DashboardScreen):
                 screen.on_profile_switched()
-        self.notify(f"Switched printer to {printer_name}.")
+        self.notify(f"Switched printer to {safe_name}.", markup=False)
 
     def _can_push_screen(self, target_types: type[Any] | tuple[type[Any], ...]) -> bool:
         """Refuse pushing a top-level flow over a busy screen, modal, or duplicate."""

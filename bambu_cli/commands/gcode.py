@@ -19,11 +19,16 @@ def cmd_gcode(args, ctx=None):
     ctx = ctx or RuntimeContext.for_request(args)
     gcode = str(args.code if args.code is not None else "")
 
-    # Reject empty/whitespace-only and CR/LF/NUL (shared helper with remote-name
-    # sanitization — same command-injection risk on MQTT as on FTP lines).
-    if not gcode.strip() or _has_command_injection_chars(gcode):
+    # Reject empty/whitespace-only and ASCII control characters (CR/LF/NUL can
+    # smuggle extra MQTT/serial lines; other C0/DEL controls have no place in
+    # raw G-code).
+    if (
+        not gcode.strip()
+        or _has_command_injection_chars(gcode)
+        or any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in gcode)
+    ):
         abort(
-            "Invalid G-code: must be non-empty and must not contain control characters (CR/LF/NUL).",
+            "Invalid G-code: must be non-empty and must not contain control characters.",
             exit_code=EXIT_COMMAND_ERROR,
             failed_step="validate",
             extra={"gcode": gcode, "sent": False},

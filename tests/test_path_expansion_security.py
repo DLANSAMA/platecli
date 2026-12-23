@@ -213,3 +213,38 @@ def test_sim_job_zip_with_env_var_member_never_leaks_canary(tmp_path, inside_hom
     assert payload["status"] == "uploaded_not_printed"
     assert payload["remote_name"] == "_PLATE_ENV_CANARY.gcode"
     assert "$" not in payload["remote_name"]
+
+
+def test_display_path_tracks_dynamic_home_and_respects_monkeypatch(monkeypatch, tmp_path):
+    from bambu_cli import utils as utils_mod
+
+    dyn_home = tmp_path / "dyn_home"
+    dyn_home.mkdir()
+    target = dyn_home / "sub" / "cube.stl"
+
+    monkeypatch.setattr(paths_mod, "_HOME_DIR", paths_mod._INITIAL_HOME_DIR)
+    monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
+    monkeypatch.setattr(utils_mod, "_HOME_DIR", utils_mod._INITIAL_HOME_DIR)
+    monkeypatch.setenv("HOME", str(dyn_home))
+    monkeypatch.setenv("USERPROFILE", str(dyn_home))
+
+    assert paths_mod.display_path(str(target)) == "~/sub/cube.stl"
+    assert utils_mod._display_path(str(target)) == "~/sub/cube.stl"
+
+    # Explicit monkeypatch of _HOME_DIR overrides $HOME.
+    override_home = tmp_path / "override_home"
+    override_home.mkdir()
+    monkeypatch.setattr(paths_mod, "_HOME_DIR", str(override_home))
+    monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
+    monkeypatch.setattr(utils_mod, "_HOME_DIR", str(override_home))
+
+    assert paths_mod.display_path(str(override_home / "a.stl")) == "~/a.stl"
+    assert paths_mod.display_path(str(target)) == str(target).replace("\\", "/")
+    assert utils_mod._display_path(str(override_home / "a.stl")) == "~/a.stl"
+
+
+def test_display_path_cross_drive_relpath_valueerror_returns_expanded(monkeypatch):
+    monkeypatch.setattr(paths_mod.os.path, "relpath", MagicMock(side_effect=ValueError("different mounts")))
+    home = paths_mod._current_home_dir()
+    sample = os.path.join(home, "models", "cube.stl")
+    assert paths_mod.display_path(sample) == os.path.abspath(sample).replace("\\", "/")

@@ -253,7 +253,15 @@ class TestBambuCmdPrint(unittest.TestCase):
             model=get_model("P1P"),
             url="file:///sdcard/model/test.gcode",
         )
-        mock_execute.assert_called_once_with(ANY, "test_payload", "test.gcode", dry_run=False)
+        from bambu_cli.constants import COMMAND_TIMEOUT
+
+        mock_execute.assert_called_once_with(
+            ANY,
+            "test_payload",
+            "test.gcode",
+            dry_run=False,
+            command_timeout=float(COMMAND_TIMEOUT),
+        )
 
 
 class TestCmdPrintLocalPathHint(unittest.TestCase):
@@ -313,6 +321,7 @@ class TestPrintStructuredErrors(unittest.TestCase):
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer = _test_printer()
         printer.get_ftp_client = mock_get_ftp
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
 
         with self.assertRaises(BambuError) as cm:
             execute_print_command(printer, "payload", "missing.3mf", dry_run=True)
@@ -356,6 +365,7 @@ class TestPrintStructuredErrors(unittest.TestCase):
 
         printer = _test_printer()
         printer.get_ftp_client = MagicMock(side_effect=OSError("FTP Error"))
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
 
         with self.assertRaises(BambuError) as cm:
             execute_print_command(printer, "payload", "test.3mf", dry_run=True)
@@ -426,6 +436,7 @@ class TestPrintStructuredErrors(unittest.TestCase):
         mock_get_ftp = MagicMock()
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer.get_ftp_client = mock_get_ftp
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
 
         prev_ctx = context_mod.get_current()
         ctx = context_mod.RuntimeContext(
@@ -557,12 +568,10 @@ def test_cmd_print_ams_mapping_labels_and_indexes_produce_identical_payload():
         sent = []
 
         class _FakePrinter:
-            def print_url(self, basename, model=None):
+            def print_url(self, basename, timeout=None, model=None):
                 return f"file:///sdcard/model/{basename}"
 
-        args = build_parser().parse_args(
-            ["print", "model.3mf", "--use-ams", "--ams-mapping", mapping_arg, "--confirm"]
-        )
+        args = build_parser().parse_args(["print", "model.3mf", "--use-ams", "--ams-mapping", mapping_arg, "--confirm"])
         ctx = MagicMock(printer=lambda: _FakePrinter())
         ctx.settings.printer_model = "P1S"
         with (
@@ -579,3 +588,171 @@ def test_cmd_print_ams_mapping_labels_and_indexes_produce_identical_payload():
         assert sent[0]["print"]["ams_mapping"] == [0, 5]
 
 
+def test_cmd_print_bool_plate_falls_back_to_plate_one():
+    import argparse
+    import json
+
+    from bambu_cli.commands.print_cmd import cmd_print
+    from bambu_cli.job.payload import generate_print_payload
+
+    sent = []
+
+    class _FakePrinter:
+        def print_url(self, basename, timeout=None, model=None):
+            return f"file:///sdcard/model/{basename}"
+
+    args = argparse.Namespace(
+        file="model.3mf",
+        confirm=True,
+        dry_run=False,
+        plate=True,
+        use_ams=False,
+        ams_mapping=None,
+        timelapse=False,
+        skip_bed_leveling=False,
+        skip_flow_cali=False,
+        json=False,
+    )
+    ctx = MagicMock(printer=lambda: _FakePrinter())
+    ctx.settings.printer_model = "P1S"
+    with (
+        patch("bambu_cli.commands.print_cmd.generate_print_payload", generate_print_payload),
+        patch(
+            "bambu_cli.protocols.mqtt.execute_print_command",
+            side_effect=lambda _printer, payload, _basename, **_kw: sent.append(json.loads(payload)),
+        ),
+    ):
+        cmd_print(args, ctx=ctx)
+
+    assert len(sent) == 1
+    assert sent[0]["print"]["param"] == "Metadata/plate_1.gcode"
+
+
+def test_cmd_print_dry_run_forwards_network_timeout():
+    import argparse
+
+    from bambu_cli.commands.print_cmd import cmd_print
+
+    mock_ftp = MagicMock()
+    mock_ftp.nlst.return_value = ["model.gcode.3mf"]
+    mock_get_ftp = MagicMock()
+    mock_get_ftp.return_value.__enter__.return_value = mock_ftp
+
+    printer = _test_printer()
+    printer.get_ftp_client = mock_get_ftp
+    printer.storage_layout = MagicMock(return_value="/model/")
+    printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
+
+    args = argparse.Namespace(
+        file="model.gcode.3mf",
+        confirm=False,
+        dry_run=True,
+        plate=None,
+        use_ams=False,
+        ams_mapping=None,
+        timelapse=False,
+        skip_bed_leveling=False,
+        skip_flow_cali=False,
+        json=False,
+        network_timeout=2.5,
+    )
+    ctx = MagicMock(printer=lambda: printer)
+    ctx.settings.printer_model = "P1S"
+
+    with patch("bambu_cli.logging_utils._BACKEND"):
+        cmd_print(args, ctx=ctx)
+
+    mock_get_ftp.assert_called_once_with(timeout=2.5)
+    printer.status.assert_called_once_with(timeout=2.5, require_complete=False)
+
+
+def test_cmd_print_dry_run_skips_print_url_and_payload_generation():
+    import argparse
+
+    from bambu_cli.commands.print_cmd import cmd_print
+
+    printer = _test_printer()
+    printer.print_url = MagicMock(side_effect=AssertionError("print_url should not be called on dry_run"))
+
+    args = argparse.Namespace(
+        file="model.gcode.3mf",
+        confirm=False,
+        dry_run=True,
+        plate=None,
+        use_ams=False,
+        ams_mapping=None,
+        timelapse=False,
+        skip_bed_leveling=False,
+        skip_flow_cali=False,
+        json=False,
+        network_timeout=2.5,
+    )
+    ctx = MagicMock(printer=lambda: printer)
+    ctx.settings.printer_model = "P1S"
+
+    with (
+        patch(
+            "bambu_cli.commands.print_cmd.generate_print_payload",
+            side_effect=AssertionError("should not build payload"),
+        ),
+        patch("bambu_cli.protocols.mqtt.execute_print_command") as mock_execute,
+    ):
+        cmd_print(args, ctx=ctx)
+
+    printer.print_url.assert_not_called()
+    mock_execute.assert_called_once_with(printer, None, "model.gcode.3mf", dry_run=True, network_timeout=2.5)
+
+
+def test_cmd_print_confirm_forwards_command_and_network_timeouts():
+    from bambu_cli.cliparse import build_parser
+    from bambu_cli.commands.print_cmd import cmd_print
+    from bambu_cli.printer_models import get_model
+
+    printer = _test_printer()
+    printer.print_url = MagicMock(return_value="file:///sdcard/model/model.gcode.3mf")
+
+    args = build_parser().parse_args(
+        ["--network-timeout", "12.5", "--command-timeout", "75", "print", "model.gcode.3mf", "--confirm"]
+    )
+    ctx = MagicMock(printer=lambda: printer)
+    ctx.settings.printer_model = "P1S"
+
+    with (
+        patch("bambu_cli.commands.print_cmd.generate_print_payload", return_value="{}"),
+        patch("bambu_cli.protocols.mqtt.execute_print_command") as mock_execute,
+    ):
+        cmd_print(args, ctx=ctx)
+
+    printer.print_url.assert_called_once_with("model.gcode.3mf", model=get_model("P1S"), timeout=12.5)
+    mock_execute.assert_called_once_with(printer, "{}", "model.gcode.3mf", dry_run=False, command_timeout=75.0)
+
+
+def test_cmd_print_confirm_uses_config_timeouts_when_cli_flags_omitted():
+    from bambu_cli.cliparse import build_parser
+    from bambu_cli.commands.print_cmd import cmd_print
+    from bambu_cli.printer_models import get_model
+
+    printer = _test_printer()
+    printer.print_url = MagicMock(return_value="file:///sdcard/model/model.gcode.3mf")
+
+    args = build_parser().parse_args(["print", "model.gcode.3mf", "--confirm"])
+    ctx = MagicMock(printer=lambda: printer)
+    ctx.settings.printer_model = "P1S"
+
+    with (
+        config_ctx(
+            {
+                "printer_ip": "127.0.0.1",
+                "serial": "MOCK_SERIAL",
+                "access_code": "MOCK_CODE",
+                "network_timeout": 18,
+                "command_timeout": 95,
+            }
+        ),
+        patch("bambu_cli.commands.print_cmd.generate_print_payload", return_value="{}"),
+        patch("bambu_cli.protocols.mqtt.execute_print_command") as mock_execute,
+    ):
+        cmd_print(args, ctx=ctx)
+
+    printer.print_url.assert_called_once_with("model.gcode.3mf", model=get_model("P1S"), timeout=18.0)
+    mock_execute.assert_called_once_with(printer, "{}", "model.gcode.3mf", dry_run=False, command_timeout=95.0)

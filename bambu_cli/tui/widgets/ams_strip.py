@@ -12,6 +12,7 @@ from typing import Any
 
 from rich.style import Style
 from rich.text import Text
+from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widget import Widget
 from textual.widgets import Static
@@ -124,20 +125,38 @@ class AmsStrip(Vertical):
     """Every AMS unit and the external spool, or one line saying why there are none."""
 
     def __init__(self, **kwargs: Any) -> None:
-        super().__init__(Static("Waiting for the printer…", classes="ams-note", markup=False), **kwargs)
+        super().__init__(**kwargs)
         self._shape: Any = "unset"
+        self._view: AmsView | None = None
+        self._reachable = True
+        self._rebuild_pending = False
+
+    def compose(self) -> ComposeResult:
+        if self._shape == "unset":
+            yield Static("Waiting for the printer…", classes="ams-note", markup=False)
+        elif self._view is None:
+            note = "No AMS or external spool reported" if self._reachable else "AMS unavailable while offline"
+            yield Static(note, classes="ams-note", markup=False)
+        else:
+            for unit, ext in _rows(self._view):
+                yield AmsUnitBox(unit, ext)
+
+    async def _rebuild(self) -> None:
+        self._rebuild_pending = False
+        if not self.is_attached or self._pruning:
+            return
+        await self.recompose()
 
     def show(self, view: AmsView | None, *, reachable: bool = True) -> None:
         shape = _shape(view, reachable)
+        self._view = view
+        self._reachable = reachable
         if shape != self._shape:
             self._shape = shape
-            self.remove_children()
-            if view is None:
-                note = "No AMS or external spool reported" if reachable else "AMS unavailable while offline"
-                self.mount(Static(note, classes="ams-note", markup=False))
-            else:
-                self.mount_all([AmsUnitBox(unit, ext) for unit, ext in _rows(view)])
+            if self.is_attached and not self._pruning and not self._rebuild_pending:
+                self._rebuild_pending = True
+                self.call_next(self._rebuild)
             return
-        if view is not None:
+        if view is not None and not self._rebuild_pending:
             for box, (unit, ext) in zip(self.query(AmsUnitBox).results(AmsUnitBox), _rows(view), strict=False):
                 box.show(unit, ext)

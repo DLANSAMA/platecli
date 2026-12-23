@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from bambu_cli.slicer.options import (
     _profiles_dir_from_process,
     _warn_unknown_keys,
 )
+from bambu_cli.textsafe import display_safe
 
 
 def _profiles_dir_diagnostic(profiles_dir):
@@ -35,9 +37,15 @@ def _profiles_dir_diagnostic(profiles_dir):
     from bambu_cli.config import detect_profiles_dir
 
     detected = detect_profiles_dir()
-    if detected and detected != profiles_dir:
-        hint = f'Detected OrcaSlicer profiles at {_display_path(detected)} — set "profiles_dir" to this in config.json.'
-        return hint, detected
+    if detected:
+        same = bool(
+            profiles_dir
+            and os.path.normcase(os.path.abspath(_expand_path(detected)))
+            == os.path.normcase(os.path.abspath(_expand_path(profiles_dir)))
+        )
+        if not same:
+            hint = f'Detected OrcaSlicer profiles at {_display_path(detected)} — set "profiles_dir" to this in config.json.'
+            return hint, detected
     return None, detected
 
 
@@ -84,30 +92,45 @@ def _slicer_executable_problem(path: str | None) -> str | None:
     return None
 
 
-@lru_cache(maxsize=128)
-def _process_profile_compatible(path: str, compatible_printer: str | None) -> bool:
+@lru_cache(maxsize=1024)
+def _profile_compatible_state(path: str, compatible_printer: str | None) -> str:
+    """Return ``"match"``, ``"mismatch"``, or ``"unspecified"`` for *path*."""
     if not compatible_printer:
-        return False
+        return "unspecified"
     try:
         with open(path, encoding="utf-8") as f:
             content = f.read()
 
-        # Fast-path string match to avoid full JSON parse if not even present
-        if compatible_printer not in content:
-            return False
+        # Fast-path string match when compatible_printers isn't even present.
+        if "compatible_printers" not in content:
+            return "unspecified"
 
         data = json.loads(content)
-    except (OSError, json.JSONDecodeError):
-        return False
+    except (OSError, ValueError):
+        return "unspecified"
+    if not isinstance(data, dict):
+        return "unspecified"
     compatible = data.get("compatible_printers")
-    if not isinstance(compatible, list):
-        return False
-    return compatible_printer in compatible
+    if not isinstance(compatible, list) or not compatible:
+        return "unspecified"
+    return "match" if compatible_printer in compatible else "mismatch"
+
+
+def _process_profile_compatible(path: str, compatible_printer: str | None) -> bool:
+    return _profile_compatible_state(path, compatible_printer) == "match"
 
 
 def normalize_quality(quality: object) -> str:
     """Normalize a ``--quality`` value by trimming whitespace and lowercasing."""
     return str(quality).strip().lower()
+
+
+_NUMERIC_LAYER_HEIGHT_RE = re.compile(r"0\.[0-9]+")
+
+
+def _is_valid_numeric_layer_height(value: str) -> bool:
+    """True when *value* is a positive ``0.<digits>`` layer height string."""
+    return bool(_NUMERIC_LAYER_HEIGHT_RE.fullmatch(value)) and float(value) > 0
 
 
 def quality_map_for(model_code: str) -> dict[str, str]:
@@ -129,6 +152,22 @@ def quality_map_for(model_code: str) -> dict[str, str]:
         "0.16": f"0.16mm Optimal @BBL {model_code}",
         "0.24": f"0.24mm Draft @BBL {model_code}",
     }
+
+
+def validate_quality_choice(raw_quality: object, model_code: str = "P1P") -> tuple[str | None, list[str], list[str]]:
+    """Validate ``--quality``, returning ``(error_message, valid_qualities, suggestions)``."""
+    quality_map = quality_map_for(model_code)
+    valid_qualities = list(quality_map.keys())
+    requested_quality = normalize_quality(raw_quality)
+    if requested_quality in quality_map or _is_valid_numeric_layer_height(requested_quality):
+        return None, valid_qualities, []
+    suggestions = difflib.get_close_matches(requested_quality, valid_qualities, n=3)
+    hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
+    message = (
+        f"Invalid --quality '{display_safe(raw_quality)}'.{hint} "
+        "Valid choices: draft, standard, high, fine (or a numeric layer height like 0.12, 0.16, 0.20, 0.24, 0.28)."
+    )
+    return message, valid_qualities, suggestions
 
 
 # Quality words to prefer after the requested one when a height has no preset of
@@ -178,20 +217,44 @@ def _discover_process_profile(
     proc_dir = os.path.join(profiles_dir, "process")
     if not os.path.isdir(proc_dir):
         return None
-    files = sorted(f for f in os.listdir(proc_dir) if f.endswith(".json") and "nozzle" not in f)
+    try:
+        entries = sorted(os.listdir(proc_dir))
+    except OSError:
+        return None
+    files: list[str] = []
+    for f in entries:
+        if not f.endswith(".json"):
+            continue
+        if "nozzle" in f and (
+            not compatible_printer or not _process_profile_compatible(os.path.join(proc_dir, f), compatible_printer)
+        ):
+            continue
+        files.append(f)
 
     def owns(name: str) -> bool:
         return name[: -len(".json")].endswith(f"@BBL {model_code}")
 
-    def usable(name: str) -> bool:
-        return owns(name) or bool(
-            compatible_printer and _process_profile_compatible(os.path.join(proc_dir, name), compatible_printer)
-        )
+    def compat_state(name: str) -> str:
+        if not compatible_printer:
+            return "unspecified"
+        return _profile_compatible_state(os.path.join(proc_dir, name), compatible_printer)
 
-    def choose(prefix: str, words: tuple[str, ...]) -> str | None:
+    def usable(name: str) -> bool:
+        state = compat_state(name)
+        if state == "match":
+            return True
+        if state == "mismatch":
+            return False
+        return owns(name)
+
+    def choose(prefix: str, words: tuple[str, ...], *, require_word: bool = False) -> str | None:
         matches = [f for f in files if f.startswith(prefix) and usable(f)]
         if not matches:
             return None
+
+        def compat_rank(name: str) -> int:
+            state = compat_state(name)
+            return 0 if state == "match" else (1 if state == "unspecified" else 2)
 
         def word_rank(name: str) -> int:
             for rank, word in enumerate(words):
@@ -199,7 +262,12 @@ def _discover_process_profile(
                     return rank
             return len(words)
 
-        return min(matches, key=lambda f: (word_rank(f), not owns(f), f))
+        if require_word and words:
+            matches = [f for f in matches if word_rank(f) < len(words)]
+            if not matches:
+                return None
+
+        return min(matches, key=lambda f: (compat_rank(f), word_rank(f), not owns(f), f))
 
     # What to try, in order. The requested quality's own height comes first.
     # "draft" then also tries 0.24 mm: the 2025 printers have no 0.28 mm
@@ -220,6 +288,29 @@ def _discover_process_profile(
     if process_file:
         logger.warning(f"⚠️  Requested quality not found, using: {process_file}")
         return os.path.join(proc_dir, process_file)
+    # Non-0.4 nozzles (0.2, 0.6, 0.8) have no 0.20 mm presets at all; fall back
+    # across compatible presets by quality word (preferring half-nozzle height
+    # for Standard, e.g. 0.10mm for 0.2 nozzle).
+    if compatible_printer:
+        nozzle_match = re.search(r"(\d+\.\d+)\s+nozzle$", compatible_printer)
+        half_nozzle = f"{float(nozzle_match.group(1)) / 2:.2f}mm" if nozzle_match else ""
+        nozzle_attempts: list[tuple[str, tuple[str, ...], bool]] = []
+        if quality_arg == "draft":
+            nozzle_attempts.append(("", ("Extra Draft", "Draft"), True))
+        elif quality_arg in ("high", "fine"):
+            nozzle_attempts.append(("", ("Fine", "High Quality"), True))
+        if half_nozzle:
+            nozzle_attempts.append((half_nozzle, ("Standard",), False))
+        nozzle_attempts.append(("", ("Standard",), True))
+        nozzle_attempts.append(("", (), False))
+        for prefix, words, require_word in nozzle_attempts:
+            process_file = choose(prefix, words, require_word=require_word)
+            if process_file:
+                if quality_arg != "standard":
+                    logger.warning(f"⚠️  Requested quality not found, using: {process_file}")
+                else:
+                    logger.debug(f"Profile auto-discovered: {process_file}")
+                return os.path.join(proc_dir, process_file)
     # No profile for this model at all. Borrowing another model's tuned speeds
     # and accelerations for a different machine is not an option; report it.
     logger.error(f"No slicer profiles for {model_code} found in {proc_dir}")
@@ -232,15 +323,24 @@ def _available_layer_heights(profiles_dir: str, model_code: str, compatible_prin
     if not os.path.isdir(proc_dir):
         return []
     heights: set[str] = set()
-    for name in os.listdir(proc_dir):
-        if not name.endswith(".json") or "nozzle" in name:
+    try:
+        entries = os.listdir(proc_dir)
+    except OSError:
+        return []
+    for name in entries:
+        if not name.endswith(".json"):
+            continue
+        state = (
+            _profile_compatible_state(os.path.join(proc_dir, name), compatible_printer)
+            if compatible_printer
+            else "unspecified"
+        )
+        if "nozzle" in name and state != "match":
             continue
         match = re.match(r"(\d+\.\d+)mm", name)
         if not match:
             continue
-        if name[: -len(".json")].endswith(f"@BBL {model_code}") or (
-            compatible_printer and _process_profile_compatible(os.path.join(proc_dir, name), compatible_printer)
-        ):
+        if state == "match" or (state != "mismatch" and name[: -len(".json")].endswith(f"@BBL {model_code}")):
             heights.add(match.group(1))
     return sorted(heights)
 
@@ -294,27 +394,60 @@ def _load_flattened_profile(path: str) -> dict:
     and time-lapse G-code only from such includes, so a missing one is an error
     here: leaving it out would slice with the generic start G-code.
     """
-    base_dir = os.path.realpath(os.path.dirname(path))
+    real_dir = os.path.realpath(os.path.dirname(path))
+    parent_dir = os.path.dirname(real_dir)
+    # Loose 2.5.x filament presets sit in filament/<model>/ while their @base parent lives in filament/.
+    base_dir = (
+        parent_dir
+        if os.path.basename(parent_dir) == "filament"
+        and os.path.basename(real_dir) not in ("process", "machine", "filament")
+        else real_dir
+    )
+
+    def _is_valid_ref(reference: object) -> bool:
+        if not isinstance(reference, str) or not reference.strip():
+            return False
+        if "\\" in reference or (os.altsep and os.altsep in reference):
+            return False
+        if reference.startswith("/") or reference.endswith("/") or os.path.isabs(reference):
+            return False
+        if len(reference) >= 2 and reference[1] == ":" and reference[0].isalpha():
+            return False
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in reference):
+            return False
+        parts = reference.split("/")
+        return all(part and part not in (".", "..") for part in parts)
+
+    def _inside_base(candidate: str) -> bool:
+        real_candidate = os.path.realpath(candidate)
+        try:
+            return os.path.commonpath([base_dir, real_candidate]) == base_dir and real_candidate != base_dir
+        except ValueError:
+            return False
 
     def _sibling(current: str, reference: object, field: str) -> str:
-        if (
-            not isinstance(reference, str)
-            or not reference
-            or any(sep in reference for sep in ("/", "\\", os.path.sep))
-            or (os.path.altsep and os.path.altsep in reference)
-            or reference in (".", "..")
-            or ".." in reference.split("/")
-        ):
+        if not _is_valid_ref(reference):
             raise ValueError(f"invalid profile {field} reference: {reference!r}")
-        sibling_path = os.path.join(os.path.dirname(current), f"{reference}.json")
-        real_sibling = os.path.realpath(sibling_path)
-        try:
-            inside = os.path.commonpath([base_dir, real_sibling]) == base_dir and real_sibling != base_dir
-        except ValueError:
-            inside = False
-        if not inside:
-            raise ValueError(f"profile {field} escapes profiles directory: {reference!r}")
-        return sibling_path
+        assert isinstance(reference, str)
+        parts = reference.split("/")
+        current_dir = os.path.dirname(current)
+        search_dirs = [current_dir]
+        if os.path.realpath(current_dir) != base_dir:
+            search_dirs.append(base_dir)
+        candidates: list[str] = []
+        for search_dir in search_dirs:
+            direct = os.path.join(search_dir, *parts) + ".json"
+            candidates.append(direct)
+            if len(parts) > 1:
+                mapped = os.path.join(search_dir, f"{reference.replace('/', ' ')}.json")
+                candidates.append(mapped)
+        for candidate in candidates:
+            if not _inside_base(candidate):
+                raise ValueError(f"profile {field} escapes profiles directory: {reference!r}")
+        for candidate in candidates:
+            if os.path.exists(candidate):
+                return candidate
+        return candidates[0]
 
     def _resolve(current: str, chain: tuple[str, ...]) -> dict:
         real = os.path.realpath(current)
@@ -323,6 +456,8 @@ def _load_flattened_profile(path: str) -> dict:
         chain = (*chain, real)
         with open(current, encoding="utf-8") as f:
             data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError(f"invalid profile JSON in {os.path.basename(current)}: expected object")
         merged: dict = {}
         parent = data.get("inherits")
         if parent:
@@ -330,6 +465,10 @@ def _load_flattened_profile(path: str) -> dict:
             if os.path.exists(parent_path):
                 merged = _resolve(parent_path, chain)
                 del data["inherits"]
+            else:
+                logger.debug(
+                    f"Profile {os.path.basename(current)} inherits missing parent {parent!r}; keeping reference"
+                )
         includes = data.pop("include", None)
         if includes:
             if not isinstance(includes, list):
@@ -441,18 +580,18 @@ def _create_temp_profiles(
 
         # Named convenience flags (sugar over the generic override machinery).
         layer_height = getattr(args, "layer_height", None)
-        if isinstance(layer_height, (int, float)):
+        if isinstance(layer_height, (int, float)) and not isinstance(layer_height, bool):
             proc_data["layer_height"] = str(layer_height)
         brim = getattr(args, "brim", None)
-        if isinstance(brim, (int, float)):
+        if isinstance(brim, (int, float)) and not isinstance(brim, bool):
             proc_data["brim_width"] = str(brim)
             proc_data["brim_type"] = "no_brim" if brim == 0 else "outer_only"
         speed = getattr(args, "speed", None)
-        if isinstance(speed, (int, float)):
+        if isinstance(speed, (int, float)) and not isinstance(speed, bool):
             for key in ("outer_wall_speed", "inner_wall_speed", "sparse_infill_speed"):
                 proc_data[key] = str(speed)
         first_layer_height = getattr(args, "first_layer_height", None)
-        if isinstance(first_layer_height, (int, float)):
+        if isinstance(first_layer_height, (int, float)) and not isinstance(first_layer_height, bool):
             proc_data["initial_layer_print_height"] = str(first_layer_height)
         seam_position = getattr(args, "seam_position", None)
         if seam_position:
@@ -461,7 +600,7 @@ def _create_temp_profiles(
         if ironing:
             proc_data["ironing_type"] = "no ironing" if ironing == "none" else ironing
         support_threshold = getattr(args, "support_threshold", None)
-        if isinstance(support_threshold, (int, float)):
+        if isinstance(support_threshold, (int, float)) and not isinstance(support_threshold, bool):
             proc_data["support_threshold_angle"] = str(support_threshold)
 
         # Generic process overrides (--set / --settings-json) win over the named
@@ -499,10 +638,10 @@ def _create_temp_profiles(
 
         # Named filament convenience flags (fan_max_speed is a per-extruder list).
         fan_speed = getattr(args, "fan_speed", None)
-        if isinstance(fan_speed, (int, float)):
+        if isinstance(fan_speed, (int, float)) and not isinstance(fan_speed, bool):
             fil_data["fan_max_speed"] = [str(fan_speed)]
         flow_ratio = getattr(args, "flow_ratio", None)
-        if isinstance(flow_ratio, (int, float)):
+        if isinstance(flow_ratio, (int, float)) and not isinstance(flow_ratio, bool):
             # Orca's filament profile key is `filament_flow_ratio` (the bare
             # `flow_ratio` is a process-level setting and would be ignored here).
             fil_data["filament_flow_ratio"] = str(flow_ratio)
@@ -550,10 +689,14 @@ def _ensure_layer_extruder_reset(machine: dict) -> None:
     """
     if str(machine.get("use_relative_e_distances", "1")).strip("[]'\" ") == "0":
         return
-    hooks = f"{machine.get('before_layer_change_gcode') or ''}\n{machine.get('layer_change_gcode') or ''}"
-    if _G92_E0_RE.search(hooks):
+    raw_before = machine.get("before_layer_change_gcode")
+    before = raw_before if isinstance(raw_before, str) else ""
+    raw_layer = machine.get("layer_change_gcode")
+    if raw_layer is not None and not isinstance(raw_layer, str):
         return
-    layer = machine.get("layer_change_gcode") or ""
+    layer = raw_layer or ""
+    if _G92_E0_RE.search(f"{before}\n{layer}"):
+        return
     machine["layer_change_gcode"] = f"{layer.rstrip(chr(10))}\nG92 E0\n" if layer else "G92 E0\n"
 
 
