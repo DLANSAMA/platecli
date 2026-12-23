@@ -129,7 +129,8 @@ or extraction, since their contents are unknown until then.
 | `A2L` | A2L | yes | direct | 2.5.0 or newer |
 | `H2D`, `H2DPRO`, `H2C`, `X2D` | H2D, H2D Pro, H2C, X2D | no: dual nozzle, monitor and upload only | RTSP, opt-in streamer | 2.5.0 or newer |
 
-Only the P1P and P1S have run `plate`. For every other model, the profile
+The P1P and P1S have run `plate`, and a contributor has printed with it on an A1
+(firmware 01.05.00.00). For every other model, the profile
 names, camera type and print-start format come from OrcaSlicer 2.5.2's
 profiles and from the open-source ha-bambulab and Bambuddy clients, not from
 hardware, so treat them as unverified. `plate setup --model` also accepts
@@ -357,28 +358,31 @@ Without the extra, `plate tui` exits `1` (config error) with the install command
 
 | Screen | What it does |
 |--------|--------------|
-| **Dashboard** | The printer's state in words in the top bar (*Printing*, *Paused*, *Offline*…). The job panel shows the percent done in large type, time left and the clock time it should finish, the layer, and which tray is feeding. Nozzle and bed cards show the reading, what the heater is doing (*heating to 220 °C*, *heater off*) and the last few minutes of history. The AMS shows tray cards in each filament's reported colour, named A1–A4 / B1–B4 like Bambu Studio, with the active tray marked ▶ and how much is left. Refreshes on `r` and every 10 s while it is the active screen. An unreachable printer renders inline, and the app never crashes on it. |
-| **Prepare** (`n`) | Source box (URL or local path, validated as you submit), material and quality presets with guidance, and a supports checkbox. The AMS-detected filament is pre-selected and tagged *(detected in AMS)* — unless you already picked something, in which case a slow AMS read never overrides you. "Prepare" downloads and slices in the background and shows the same preview the wizard prints (model, printer, material line, orientation, time/filament estimate). Above it, before *Start print…* can be pressed, it draws the pose that was sliced (from above and from the front) with one line about it: *Auto turned this model 90° about X · o, then 0, keeps the file's orientation* when auto turned it, or a warning when the pose may not print. If the printer or OrcaSlicer is not configured, this screen is replaced by a message pointing at `plate setup` — the TUI never embeds setup. |
-| **Orientation** (`o` or *Orient…* from prepare) | The model on the plate, drawn in the terminal (two pixels per character cell, in colour, so any terminal shows it), with surface that needs support tinted orange. Beside it: the pose's height, footprint, bed contact and overhang, whether it stands on its own, the CLI flags that select it (`--face 2 --rotate z=15`), and the ranked faces. It opens on the pose Prepare slices: the one chosen here before, or auto (face 1). `f`/`F` lays it on the next or previous face (face 1 is what `--orient auto` picks), `x`/`y`/`z` turn it 90° (with Shift, back), `[`/`]` spin it 15° on the plate, `a` picks face 1, `0` goes back to the pose it was exported in, `v` changes the view. Enter uses the pose; the next Prepare slices it that way and draws it. A link or zip is downloaded once to show it, and re-slicing in a new pose reuses that download. Not offered for a pre-sliced file. |
-| **Settings** (`s` from prepare) | Advanced slice settings — the named `slice` flags grouped by Quality / Strength / Supports / Adhesion / Filament / Speed / Plate. Flags with a fixed set of options are dropdowns. Below the form, **Add an override** takes any other setting as a name, a bucket (*process* or *filament*, matching `--set` / `--set-filament`) and a value — run `plate slice --list-settings` to see what your profiles accept. Pending overrides are listed; click one to edit it, or remove it. A blank field keeps the profile default, exactly like leaving a flag off. Unsafe values are refused inline by the same checks the CLI runs. Disabled for pre-sliced sources, which are printed as-is. |
+| **Dashboard** | The printer's state in words in the top bar (*Printing*, *Paused*, *Offline*…). The job panel shows the percent done in large type, time left and the clock time it should finish, the layer, and which tray is feeding. Nozzle and bed cards show the reading, what the heater is doing (*heating to 220 °C*, *heater off*) and the last few minutes of history. The AMS shows tray cards in each filament's reported colour, named A1–A4 / B1–B4 like Bambu Studio, with the active tray marked ▶ and how much is left. Refreshes on `Ctrl-R` and every 10 s while it is the active screen. An unreachable printer renders inline, and the app never crashes on it. |
+| **Prepare** (`Ctrl-N`) | Source box (URL or local path, validated as you submit), material and quality presets with guidance, and a supports checkbox. The AMS-detected filament is pre-selected and tagged *(detected in AMS)* — unless you already picked something, in which case a slow AMS read never overrides you. "Prepare" downloads and slices in the background and shows the same preview the wizard prints (model, printer, material line, orientation, time/filament estimate). Above it, before *Start print…* can be pressed, it draws the pose that was sliced (from above and from the front) with one line about it: *Auto turned this model 90° about X · ctrl+b, then 0, keeps the file's orientation* when auto turned it, or a warning when the pose may not print. If the printer or OrcaSlicer is not configured, this screen is replaced by a message pointing at `plate setup` — the TUI never embeds setup. |
+| **Orientation** (`Ctrl-B` or *Orient…* from prepare) | The model on the plate, drawn in the terminal (two pixels per character cell, in colour, so any terminal shows it), with surface that needs support tinted orange. Beside it: the pose's height, footprint, bed contact and overhang, whether it stands on its own, the CLI flags that select it (`--face 2 --rotate z=15`), and the ranked faces. It opens on the pose Prepare slices: the one chosen here before, or auto (face 1). `f`/`F` lays it on the next or previous face (face 1 is what `--orient auto` picks), `x`/`y`/`z` turn it 90° (with Shift, back), `[`/`]` spin it 15° on the plate, `a` picks face 1, `0` goes back to the pose it was exported in, `v` changes the view. Enter uses the pose; the next Prepare slices it that way and draws it. A link or zip is downloaded once to show it, and re-slicing in a new pose reuses that download. Not offered for a pre-sliced file. |
+| **Settings** (`Ctrl-T` from prepare) | Advanced slice settings — the named `slice` flags grouped by Quality / Strength / Supports / Adhesion / Filament / Speed / Plate. Flags with a fixed set of options are dropdowns. Below the form, **Add an override** takes any other setting as a name, a bucket (*process* or *filament*, matching `--set` / `--set-filament`) and a value — run `plate slice --list-settings` to see what your profiles accept. Pending overrides are listed; click one to edit it, or remove it. A blank field keeps the profile default, exactly like leaving a flag off. Unsafe values are refused inline by the same checks the CLI runs. Disabled for pre-sliced sources, which are printed as-is. |
 | **Confirm** | Start print / Upload only / Cancel. |
-| **Monitor** (`m`) | Follows a running job with the dashboard's job panel and heater cards, polling faster, until the job reaches a terminal state (`FINISH` / `FAILED` / `STOP` / `IDLE`, the same set `plate status --monitor` uses). |
-| **Help** (`?` or `F1`) | The key reference, always available. |
+| **Monitor** (`Ctrl-W`) | Follows a running job with the dashboard's job panel and heater cards, polling faster, until the job reaches a terminal state (`FINISH` / `FAILED` / `STOP` / `IDLE`, the same set `plate status --monitor` uses). |
+| **Help** (`F1` or `Ctrl-G`) | The key reference, always available. |
 
 ### Keys
 
 | Key | Action |
 |-----|--------|
-| `?` / `F1` | Help overlay (`F1` also works while typing in the source box) |
-| `r` | Refresh the dashboard now |
-| `n` | New print (prepare flow) |
-| `m` | Monitor the running job |
-| `o` | See or change how the model lies on the plate (from the prepare screen) |
-| `s` | Advanced slice settings (from the prepare screen) |
-| `f` `F` `x` `y` `z` `[` `]` `a` `0` `v` | On the orientation screen: face, turn, spin, auto, as exported, view |
-| `Esc` | Back — from prepare, from the confirm dialog, or from the monitor |
-| `q` / `Ctrl-Q` | Quit (refused while an upload or print-start is in flight) |
-| `Ctrl-P` | Command palette; *Change theme* switches to the light `platecli-light` theme for the rest of the session (to start in it: `TEXTUAL_THEME=platecli-light plate tui`) |
+| `F1` / `Ctrl-G` | Help overlay (also while typing in the source box) |
+| `Ctrl-R` | Refresh the dashboard or the monitor; on the prepare screen, read the AMS trays again |
+| `Ctrl-N` | New print (prepare flow) |
+| `Ctrl-W` | Monitor the running job |
+| `Ctrl-P` | Switch printer (from the dashboard) |
+| `Ctrl-B` | See or change how the model lies on the plate (from the prepare screen) |
+| `Ctrl-T` | Advanced slice settings (from the prepare screen) |
+| `Ctrl-S` | Apply (on the settings screen) |
+| `f` `F` `x` `y` `z` `[` `]` `a` `0` `v` | On the orientation screen, with the model focused: face, turn, spin, auto, as exported, view |
+| `Esc` | Back: from prepare, from the confirm dialog, or from the monitor |
+| `Ctrl-Q` | Quit (refused while an upload or print-start is in flight) |
+
+To use the light theme, start with `TEXTUAL_THEME=platecli-light plate tui`.
 
 Each screen's footer lists only the keys that do something there; the help overlay lists all of them.
 
@@ -502,7 +506,8 @@ it the printer feeds at the current nozzle temperature. On the tested A1
 (01.05.00.00) the command was accepted while idle-printing could not be
 exercised end-to-end; during a runout pause the firmware ignored it — the
 A1's own pause screen is the reliable path for a mid-print switch after a
-runout. `--unit` selects an AMS unit (default 0). AMS HT units are refused for
+runout. `--slot` takes a tray label (`A1` to `D4`) or a flat index (0 to 15);
+with an explicit `--unit` it is 0 to 3 within that unit. AMS HT units are refused for
 now, the same as `--ams-mapping`, because how those commands number an AMS HT
 tray is not known yet.
 
@@ -584,7 +589,7 @@ they used as an `orientation` object: `mode`, `face`, `turned` (e.g.
 run `plate preview` with the same flags and read its `output` path.
 
 In `plate tui`, Prepare draws the pose it sliced before you can confirm, and
-`o` on the prepare screen changes it with the model in front of you: see
+`Ctrl-B` on the prepare screen changes it with the model in front of you: see
 [Full-screen mode](#full-screen-mode-plate-tui).
 
 What it applies to: STL, OBJ, STEP/STP (converted to STL first) and a 3MF that
@@ -682,7 +687,7 @@ pip install .
 
 ## Support matrix
 
-OS × Python is what CI runs. Printers: only the P1P and P1S are tested on real hardware, everything else is best-effort. The full table (including camera caveats and firmware) lives in [docs/api.md](api.md#support-matrix).
+OS × Python is what CI runs. Printers: the P1P and P1S are tested on real hardware and a contributor has printed on an A1; everything else is best-effort. The full table (including camera caveats and firmware) lives in [docs/api.md](api.md#support-matrix).
 
 ## Project layout
 
