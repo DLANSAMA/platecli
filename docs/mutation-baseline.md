@@ -33,8 +33,15 @@ in `pyproject.toml`.
 
 ## Current score
 
-Measured 2026-08-04 on a clean tree: **1061 killed of 2091 mutants, 50.7%**
-(1027 survived, 3 timed out).
+Last complete CI run, 2026-12-13 (main at d052c3e): **1456 killed of 2787
+mutants, 52.2%** (1300 survived, 4 timed out, 27 had no covering test).
+
+There is no score for later commits. Every run since 2026-12-15 stops before
+mutating anything, because `test_convert_step_subprocess_fail` in
+`tests/test_slicer_pure.py` fails under mutmut: `bambu_cli.slicer` has no
+attribute `step_convert`. The same test passes in normal CI.
+
+The per-module breakdown is older, from 2026-08-04 (1061 of 2091 killed, 50.7%):
 
 | Module | Score |
 |--------|------:|
@@ -46,7 +53,7 @@ Measured 2026-08-04 on a clean tree: **1061 killed of 2091 mutants, 50.7%**
 | `download/validation.py` | 40.3% |
 | `slicer/output.py` | 21.8% |
 
-The per-module rows cover 2010 of the 2091 mutants; 81 could not be attributed
+These rows cover 2010 of the 2091 mutants; 81 could not be attributed
 to a module. Quote the overall score, not the rows.
 
 `slicer/output.py` holds about a quarter of all survivors. Its line coverage is

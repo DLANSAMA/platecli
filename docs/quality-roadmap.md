@@ -16,7 +16,7 @@ Tests and coverage re-measured on Linux on 2026-12-24 (main at 946c8d1 plus the 
 | Coverage | **93.3%** line + branch (93.30% unrounded) over the whole `bambu_cli` package; CI coverage floor **92** (`--cov-fail-under=92`) |
 | Typing | Full-package `mypy` with `check_untyped_defs`, no excluded modules |
 | JSON schemas | 29 files in `docs/schemas/`, generated from `bambu_cli/contracts/`; every `--json` subcommand has one |
-| Mutation score | 50.7% on the safety modules, floor 48 (see [mutation-baseline.md](mutation-baseline.md)) |
+| Mutation score | 52.2% on the safety modules at the last complete run (2026-12-13), floor 48; runs since 2026-12-15 fail before scoring (see [mutation-baseline.md](mutation-baseline.md)) |
 | Test-only code in production | None: no `@mockable`, no `Mock` / `unittest` / `pytest` imports or branches in `bambu_cli/` |
 
 CI runs on a clean checkout across Linux, macOS and Windows, so its coverage

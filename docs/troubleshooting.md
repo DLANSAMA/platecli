@@ -12,7 +12,7 @@ the `plate doctor` output — but check first that no access code is visible.
 **Contents**
 
 - [First: the two diagnostic commands](#first-the-two-diagnostic-commands)
-- [MQTT connection failed (doctor stage 2 of 3)](#mqtt-connection-failed-doctor-stage-2-of-3)
+- [MQTT connection failed (doctor stage 2 of 4)](#mqtt-connection-failed-doctor-stage-2-of-4)
 - ["Connection failed: rc=5" (or any other rc)](#connection-failed-rc5-or-any-other-rc)
 - [LAN mode is off, or the access code rotated](#lan-mode-is-off-or-the-access-code-rotated)
 - [Certificate fingerprint mismatch](#certificate-fingerprint-mismatch)
@@ -54,15 +54,16 @@ plate config validate --strict
 ```
 
 `preflight` never touches the network, so it works before the printer is set up.
-`doctor` runs three numbered stages and tells you which one failed:
-`[1/3] Checking config`, `[2/3] Verifying MQTT connectivity`,
-`[3/3] Verifying FTPS connectivity`.
+`doctor` runs four numbered stages and tells you which one failed:
+`[1/4] Checking config`, `[2/4] Verifying MQTT connectivity`,
+`[3/4] Verifying FTPS connectivity`, `[4/4] Checking OrcaSlicer availability`
+(the last one only warns).
 
 Both accept `--json` if you are driving `plate` from a script or an agent.
 
-## MQTT connection failed (doctor stage 2 of 3)
+## MQTT connection failed (doctor stage 2 of 4)
 
-`plate doctor` stage `[2/3]` reports that it could not reach the printer's MQTT
+`plate doctor` stage `[2/4]` reports that it could not reach the printer's MQTT
 broker and suggests checking that the printer is on and the access code is
 correct. In rough order of likelihood:
 
@@ -163,7 +164,7 @@ This is not a hang.
 
 ## FTPS connection failed, or uploads hang at 0%
 
-Reported by `plate doctor` stage `[3/3]`, or during `plate upload` /
+Reported by `plate doctor` stage `[3/4]`, or during `plate upload` /
 `plate job`.
 
 `plate` uses **implicit FTPS on port 990** (TLS from the first byte), logs in as
@@ -538,7 +539,7 @@ Where uploaded files live depends on the printer's firmware generation, which
 the print command references `file:///sdcard/model/<name>`, while the A1
 generation has no `/model/` directory at all — files live in the FTP root and
 the print command references `ftp:///<name>`. `plate doctor` reports which
-layout it detected (its stage `[3/3]` probes `/model/` with a read-only
+layout it detected (its stage `[3/4]` probes `/model/` with a read-only
 listing).
 
 ## Timed out waiting for the printer to acknowledge print start

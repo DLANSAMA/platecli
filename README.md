@@ -9,8 +9,8 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/platecli)](https://pypi.org/project/platecli/)
 [![Downloads](https://static.pepy.tech/badge/platecli)](https://pepy.tech/projects/platecli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Tests](https://img.shields.io/badge/tests-3306%20passing-brightgreen)](#quality)
-[![Coverage](https://img.shields.io/badge/coverage-95%25-brightgreen)](#quality)
+[![Tests](https://img.shields.io/badge/tests-4233%20passing-brightgreen)](#quality)
+[![Coverage](https://img.shields.io/badge/coverage-93%25-brightgreen)](#quality)
 
 [Install](#install) · [Print something](#print-something) · [Try it without a printer](#try-it-in-30-seconds) · [User guide](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md) · [Troubleshooting](https://github.com/DLANSAMA/platecli/blob/main/docs/troubleshooting.md) · [For scripts and agents](#scripts-and-agents)
 
@@ -36,7 +36,7 @@ model URL or file  →  download  →  orient & slice (OrcaSlicer)  →  upload 
 - **Scripts and AI agents** — `--json` output against [published JSON Schemas](https://github.com/DLANSAMA/platecli/tree/main/docs/schemas/), plus a `--sim` fake printer for building a pipeline with no hardware.
 - **Anyone on a locked-down network** — nothing leaves your LAN; no account, no daemon.
 
-**Supported printers:** `plate` slices and prints for the P1P, P1S, X1, X1C, X1E, A1, A1 mini, P2S, H2S and A2L. For the dual-nozzle printers (H2D, H2D Pro, H2C and X2D) it only monitors and uploads: `status`, `doctor`, `upload` and `snapshot` work, but slicing and starting a print are refused, because dual-nozzle jobs need a per-nozzle AMS mapping that `plate` does not build yet. Only the **P1P and P1S** have run `plate`; every other model is set up from OrcaSlicer's profiles and from open-source clients, not from hardware, so please [open an issue](https://github.com/DLANSAMA/platecli/issues) with what you hit. The 2025 printers (P2S, H2S, A2L, H2D, H2D Pro, H2C, X2D) need **OrcaSlicer 2.5 or newer**. `plate snapshot` reads the P1, A1 and A2L cameras directly; the X1, P2S, H2 and X2D cameras need an opt-in local Docker streamer (see the [user guide](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md)).
+**Supported printers:** `plate` slices and prints for the P1P, P1S, X1, X1C, X1E, A1, A1 mini, P2S, H2S and A2L. For the dual-nozzle printers (H2D, H2D Pro, H2C and X2D) it only monitors and uploads: `status`, `doctor`, `upload` and `snapshot` work, but slicing and starting a print are refused, because dual-nozzle jobs need a per-nozzle AMS mapping that `plate` does not build yet. The **P1P and P1S** have run `plate`, and a contributor has printed with it on an **A1**; every other model is set up from OrcaSlicer's profiles and from open-source clients, not from hardware, so please [open an issue](https://github.com/DLANSAMA/platecli/issues) with what you hit. The 2025 printers (P2S, H2S, A2L, H2D, H2D Pro, H2C, X2D) need **OrcaSlicer 2.5 or newer**. `plate snapshot` reads the P1, A1 and A2L cameras directly; the X1, P2S, H2 and X2D cameras need an opt-in local Docker streamer (see the [user guide](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md)).
 
 ## Install
 
@@ -145,7 +145,7 @@ plate tui                       # or: plate tui --sim to explore it without a pr
 
 <sub>Install the extra the same way you installed `plate`; a `pip install` into your shell's Python does not reach a `pipx` / `uv tool` environment. Already installed without it? `pipx install --force 'platecli[tui]'` (or `pipx inject platecli textual`).</sub>
 
-`plate tui` shows the job in large type (percent, time left and finish time, layer, feeding tray), the nozzle and bed with their recent history, and the AMS trays (A1–A4 / B1–B4) in each filament's own colour. It can follow a print to completion, and it can start one through the same prepare-and-confirm flow as the wizard, including a terminal preview of the sliced pose and an interactive orientation editor (`o`).
+`plate tui` shows the job in large type (percent, time left and finish time, layer, feeding tray), the nozzle and bed with their recent history, and the AMS trays (A1–A4 / B1–B4) in each filament's own colour. It can follow a print to completion, and it can start one through the same prepare-and-confirm flow as the wizard, including a terminal preview of the sliced pose and an interactive orientation editor (`Ctrl-B`).
 
 It shares its slicing and job code with `plate go`, so the two cannot drift, and every safety rule holds: a print only starts from the confirm dialog, cancelling keeps the sliced file, and leaving the monitor never stops a print. Textual is never a required dependency, so `plate go` keeps working over SSH, on dumb terminals, and with screen readers.
 
@@ -193,7 +193,7 @@ plate job 3dbenchy.stl --json --confirm --expect-plan <fingerprint>  # exits 5 i
 
 ## Quality
 
-3,701 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 93.26% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules also get nightly mutation testing.
+4,233 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 93.40% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules are also mutation-tested: the last complete run, on 2026-12-13, caught 52.2% of the injected faults, against a floor of 48%.
 
 ## How it compares
 
