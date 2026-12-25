@@ -39,11 +39,14 @@ from bambu_cli.tui.keymap import (
     ORIENT_TURN_Y_KEY,
     ORIENT_TURN_Z_KEY,
     ORIENT_VIEW_KEY,
+    PAUSE_RESUME_KEY,
     QUIT_KEY,
     REFRESH_KEY,
     SETTINGS_KEY,
+    STOP_PRINT_KEY,
     SUBMIT_KEY,
     SWITCH_PROFILE_KEY,
+    TOGGLE_LIGHT_KEY,
     key_label,
 )
 
@@ -64,6 +67,9 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
             (SWITCH_PROFILE_KEY, "Switch printer"),
             (NEW_PRINT_KEY, "New print"),
             (MONITOR_KEY, "Watch the running job"),
+            (PAUSE_RESUME_KEY, "Pause/resume (monitor too)"),
+            (STOP_PRINT_KEY, "Stop print (monitor too)"),
+            (TOGGLE_LIGHT_KEY, "Light on/off (monitor too)"),
         ],
     ),
     (
@@ -102,8 +108,8 @@ HELP_ROWS: list[tuple[str, list[tuple[str, str]]]] = [
 ]
 
 _FOOTNOTE = (
-    "Printing only ever starts from the confirm dialog. Declining keeps the "
-    "sliced file and tells you where. Leaving the monitor never stops a print."
+    "Printing, pause, resume, and stop always require a confirm dialog. "
+    "Declining keeps the sliced file. Leaving the monitor never stops a print."
 )
 
 
