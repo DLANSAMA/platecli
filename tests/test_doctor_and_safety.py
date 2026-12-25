@@ -42,10 +42,13 @@ class TestBambuDoctor(unittest.TestCase):
     @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value=None)
     @patch("bambu_cli.commands.doctor.load_config")
     @patch("bambu_cli.protocols.mqtt.get_status")
+    @patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[])
     @patch("bambu_cli.printer.BambuPrinter.get_ftp_client")
     @patch("sys.exit")
     @patch("bambu_cli.logging_utils._BACKEND")
-    def test_cmd_doctor_ftps_fail(self, mock_logger, mock_exit, mock_get_ftp, mock_get_status, mock_load, mock_probe):
+    def test_cmd_doctor_ftps_fail(
+        self, mock_logger, mock_exit, mock_get_ftp, _mock_get_ver, mock_get_status, mock_load, mock_probe
+    ):
         from bambu_cli.commands import cmd_doctor
 
         mock_load.return_value = {"printer_ip": "1.2.3.4"}

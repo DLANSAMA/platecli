@@ -16,6 +16,7 @@ class TestBambuCmdPrint(unittest.TestCase):
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer = _test_printer()
         printer.get_ftp_client = mock_get_ftp
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
 
         mock_exit.side_effect = SystemExit(3)
         with self.assertRaises((SystemExit, BambuError)) as cm:
@@ -54,6 +55,7 @@ class TestBambuCmdPrint(unittest.TestCase):
 
         printer = _test_printer()
         printer.get_ftp_client = MagicMock(side_effect=OSError("FTP Error"))
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
 
         mock_exit.side_effect = SystemExit(2)
         with self.assertRaises((SystemExit, BambuError)) as cm:
@@ -313,6 +315,7 @@ class TestPrintStructuredErrors(unittest.TestCase):
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer = _test_printer()
         printer.get_ftp_client = mock_get_ftp
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
 
         with self.assertRaises(BambuError) as cm:
             execute_print_command(printer, "payload", "missing.3mf", dry_run=True)
@@ -356,6 +359,7 @@ class TestPrintStructuredErrors(unittest.TestCase):
 
         printer = _test_printer()
         printer.get_ftp_client = MagicMock(side_effect=OSError("FTP Error"))
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
 
         with self.assertRaises(BambuError) as cm:
             execute_print_command(printer, "payload", "test.3mf", dry_run=True)
@@ -426,6 +430,7 @@ class TestPrintStructuredErrors(unittest.TestCase):
         mock_get_ftp = MagicMock()
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer.get_ftp_client = mock_get_ftp
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
 
         prev_ctx = context_mod.get_current()
         ctx = context_mod.RuntimeContext(
