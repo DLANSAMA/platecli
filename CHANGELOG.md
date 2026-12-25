@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Added
 
+- **`plate tui` can pause, resume, and stop a print, and toggle the chamber light.** On the dashboard
+  and monitor, `alt+p` pauses or resumes, `alt+x` stops, and `alt+l` switches the light. Pause,
+  resume, and stop always ask for confirmation first (stop defaults to Cancel).
 - **`plate ams` controls the AMS: status, filament settings, slot switch.** `plate ams status`
   shows the normalised tray view (the same shape `status --json` carries under `ams`): what
   filament is in which slot, what is active, and the external spool. `plate ams set --slot N
