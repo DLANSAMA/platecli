@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
 import threading
 from unittest.mock import MagicMock
 
@@ -133,7 +134,15 @@ def _no_printer_network(monkeypatch):
     def refuse(*_args, **_kwargs):
         raise AssertionError("TUI control tests must not open a network connection")
 
-    monkeypatch.setattr("socket.socket.connect", refuse)
+    real_connect = socket.socket.connect
+
+    def loopback_only(sock, address):
+        # On Windows asyncio builds its own self-pipe from a loopback TCP pair.
+        if isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1"):
+            return real_connect(sock, address)
+        return refuse()
+
+    monkeypatch.setattr("socket.socket.connect", loopback_only)
     monkeypatch.setattr("socket.socket.connect_ex", refuse)
     monkeypatch.setattr("bambu_cli.protocols.mqtt.create_mqtt_client", refuse)
 
