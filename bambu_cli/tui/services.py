@@ -1308,6 +1308,51 @@ def can_stop_job(snapshot: StatusSnapshot | None) -> tuple[bool, str | None]:
     return False, "No active or paused print to stop."
 
 
+def _is_different_job(opened: StatusSnapshot, fresh: StatusSnapshot) -> bool:
+    """True when ``fresh`` shows another print than ``opened``, or the same file restarted."""
+    if job_name(opened) != job_name(fresh):
+        return True
+    # "0" and "" mean "not set" (every LAN print has task_id "0").
+    for key in ("task_id", "subtask_id", "gcode_start_time"):
+        before, after = (str(snap.raw.get(key) or "").strip() for snap in (opened, fresh))
+        if before not in ("", "0") and after not in ("", "0") and before != after:
+            return True
+    if _state_key(opened) not in {"RUNNING", "PAUSE"}:
+        # Counters may still be the previous job's while a print is prepared.
+        return False
+    if _state_key(fresh) not in {"RUNNING", "PAUSE"}:
+        return True
+    for key in ("mc_percent", "layer_num"):
+        was, now = _whole(opened.raw.get(key)), _whole(fresh.raw.get(key))
+        if was is not None and now is not None and now < was:
+            return True
+    return False
+
+
+def control_refusal(
+    action: Literal["pause", "resume", "stop"], opened: StatusSnapshot, fresh: StatusSnapshot
+) -> str | None:
+    """Why a confirmed ``action`` must not be sent now, or None when it still applies.
+
+    ``opened`` is the status the dialog was opened on, ``fresh`` the status read
+    after the user confirmed. Anything unknown is a refusal.
+    """
+    if not fresh.ok:
+        return f"Could not re-check the printer. The {action} command was not sent."
+    if action == "stop":
+        allowed, reason = can_stop_job(fresh)
+    else:
+        current, reason = pause_or_resume_action(fresh)
+        allowed = current == action
+        if current is not None and not allowed:
+            reason = "The print is already paused." if action == "pause" else "The print is already running."
+    if not allowed:
+        return f"{reason} The {action} command was not sent."
+    if _is_different_job(opened, fresh):
+        return f"The job changed while the dialog was open. The {action} command was not sent."
+    return None
+
+
 def chamber_light_mode(snapshot: StatusSnapshot | None) -> LightMode | None:
     """Read the chamber light mode from ``lights_report``, or None if absent."""
     if snapshot is None or not snapshot.ok or not isinstance(snapshot.raw, dict):
@@ -1345,6 +1390,10 @@ class DeviceControlService:
     the same TLS connection and serialize safely through ``MqttSession.send_command``.
     NEVER raises or calls ``abort()``: every failure is returned as a
     ``ControlResult(ok=False, ...)``.
+
+    Pause, resume and stop take ``opened``, the snapshot the user was looking at
+    when they asked. The printer is read again right before sending, and the
+    command is withheld unless it still applies to that same job.
     """
 
     def __init__(self, status_provider: Any = None, *, ctx: Any = None) -> None:
@@ -1372,9 +1421,14 @@ class DeviceControlService:
         success_message: str,
         failure_message: str,
         light_mode: LightMode | None = None,
+        opened: StatusSnapshot | None = None,
     ) -> ControlResult:
         try:
             printer = self._get_printer(args)
+            if action != "light":
+                refusal = self._recheck(printer, action, opened)
+                if refusal is not None:
+                    return ControlResult(ok=False, action=action, message=refusal)
             sent = printer.send_command(payload)
             if not sent:
                 return ControlResult(ok=False, action=action, message=failure_message)
@@ -1382,7 +1436,14 @@ class DeviceControlService:
         except Exception as exc:  # noqa: BLE001 -- TUI control service must never crash the UI
             return ControlResult(ok=False, action=action, message=_short_error(exc))
 
-    def pause(self, args: argparse.Namespace) -> ControlResult:
+    @staticmethod
+    def _recheck(printer: Any, action: Literal["pause", "resume", "stop"], opened: StatusSnapshot | None) -> str | None:
+        data = printer.status(retries=0, fresh=True)
+        ok = isinstance(data, dict) and bool(data)
+        fresh = StatusSnapshot(ok=ok, raw=data if ok else {})
+        return control_refusal(action, opened or StatusSnapshot(ok=False), fresh)
+
+    def pause(self, args: argparse.Namespace, opened: StatusSnapshot) -> ControlResult:
         from bambu_cli.commands.device import build_pause_payload
 
         return self._send(
@@ -1391,9 +1452,10 @@ class DeviceControlService:
             payload=build_pause_payload(),
             success_message="Pause command sent.",
             failure_message="Failed to send pause command.",
+            opened=opened,
         )
 
-    def resume(self, args: argparse.Namespace) -> ControlResult:
+    def resume(self, args: argparse.Namespace, opened: StatusSnapshot) -> ControlResult:
         from bambu_cli.commands.device import build_resume_payload
 
         return self._send(
@@ -1402,9 +1464,10 @@ class DeviceControlService:
             payload=build_resume_payload(),
             success_message="Resume command sent.",
             failure_message="Failed to send resume command.",
+            opened=opened,
         )
 
-    def stop(self, args: argparse.Namespace) -> ControlResult:
+    def stop(self, args: argparse.Namespace, opened: StatusSnapshot) -> ControlResult:
         from bambu_cli.commands.device import build_stop_payload
 
         return self._send(
@@ -1413,6 +1476,7 @@ class DeviceControlService:
             payload=build_stop_payload(),
             success_message="Stop command sent.",
             failure_message="Failed to send stop command.",
+            opened=opened,
         )
 
     def set_chamber_light(self, args: argparse.Namespace, mode: LightMode) -> ControlResult:

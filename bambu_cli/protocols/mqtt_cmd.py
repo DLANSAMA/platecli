@@ -214,7 +214,7 @@ def status_is_complete(data):
     return isinstance(data, dict) and all(key in data for key in _REQUIRED_STATUS_KEYS)
 
 
-def get_status(printer, timeout=None, retries=2, *, require_complete=True):
+def get_status(printer, timeout=None, retries=2, *, require_complete=True, fresh=False):
     """Get printer status via MQTT with retries.
 
     Report-topic messages are merged into one accumulated state (later values
@@ -227,6 +227,10 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True):
     ``doctor`` when a full snapshot never arrives). With the default, a connection that yields nothing but
     deltas raises ``PrinterStatusIncomplete`` rather than returning a partial;
     a connection that yields nothing at all still returns ``None``.
+
+    A held session normally answers from its merged cache. ``fresh=True`` makes
+    it wait, once, for a complete state reported after this call (``None`` if
+    none arrives). Without a held session every call is already fresh.
     """
     if timeout is None:
         timeout = printer.mqtt_timeout
@@ -264,6 +268,8 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True):
 
     session = getattr(printer, "_mqtt_session", None)
     if session is not None:
+        if fresh:
+            return session.get_fresh_status(timeout)
         return session.get_status(timeout, retries, require_complete=require_complete)
 
     merged: dict = {}

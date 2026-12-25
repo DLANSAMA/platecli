@@ -41,6 +41,7 @@ from bambu_cli.tui.services import (  # noqa: E402
     StatusSnapshot,
     can_stop_job,
     chamber_light_mode,
+    control_refusal,
     next_chamber_light_mode,
     pause_or_resume_action,
 )
@@ -90,6 +91,7 @@ class FakeControlService:
         self._gate = gate
         self._started = started
         self.calls = []
+        self.opened = []
         self._last_light = None
 
     def _run(self, action, *, default_msg, light_mode=None):
@@ -104,13 +106,16 @@ class FakeControlService:
             return self._results[action]
         return ControlResult(ok=True, action=action, message=default_msg, light_mode=light_mode)
 
-    def pause(self, args):
+    def pause(self, args, opened):
+        self.opened.append(opened)
         return self._run("pause", default_msg="Pause command sent.")
 
-    def resume(self, args):
+    def resume(self, args, opened):
+        self.opened.append(opened)
         return self._run("resume", default_msg="Resume command sent.")
 
-    def stop(self, args):
+    def stop(self, args, opened):
+        self.opened.append(opened)
         return self._run("stop", default_msg="Stop command sent.")
 
     def toggle_chamber_light(self, args, snapshot=None):
@@ -119,6 +124,18 @@ class FakeControlService:
         if res.ok:
             self._last_light = mode
         return res
+
+
+@pytest.fixture(autouse=True)
+def _no_printer_network(monkeypatch):
+    """These tests send stop/pause commands: fail before any socket or MQTT client connects."""
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("TUI control tests must not open a network connection")
+
+    monkeypatch.setattr("socket.socket.connect", refuse)
+    monkeypatch.setattr("socket.socket.connect_ex", refuse)
+    monkeypatch.setattr("bambu_cli.protocols.mqtt.create_mqtt_client", refuse)
 
 
 @pytest.fixture(autouse=True)
@@ -253,9 +270,9 @@ def test_device_control_service_reuses_held_mqtt_session_from_status_service(mon
         def release_mqtt(self):
             self.releases += 1
 
-        def status(self):
+        def status(self, **kwargs):
             return {
-                "gcode_state": "RUNNING",
+                "gcode_state": "PAUSE" if self.sent and self.sent[-1]["print"]["command"] == "pause" else "RUNNING",
                 "mc_percent": 20,
                 "bed_temper": 60,
                 "nozzle_temper": 220,
@@ -271,10 +288,11 @@ def test_device_control_service_reuses_held_mqtt_session_from_status_service(mon
     status_service = StatusService(ctx=ctx)
     control_service = DeviceControlService(status_service)
 
-    assert status_service.fetch(_args()).ok is True
-    assert control_service.pause(_args()) == ControlResult(ok=True, action="pause", message="Pause command sent.")
-    assert control_service.resume(_args()) == ControlResult(ok=True, action="resume", message="Resume command sent.")
-    assert control_service.stop(_args()) == ControlResult(ok=True, action="stop", message="Stop command sent.")
+    running = status_service.fetch(_args())
+    assert running.ok is True
+    assert control_service.pause(_args(), running) == ControlResult(ok=True, action="pause", message="Pause command sent.")
+    assert control_service.resume(_args(), status_service.fetch(_args())) == ControlResult(ok=True, action="resume", message="Resume command sent.")
+    assert control_service.stop(_args(), running) == ControlResult(ok=True, action="stop", message="Stop command sent.")
     # Fallback light toggle: on first, then off.
     first_light = control_service.toggle_chamber_light(_args(), _snap("RUNNING"))
     second_light = control_service.toggle_chamber_light(_args(), _snap("RUNNING"))
@@ -314,8 +332,12 @@ def test_device_control_service_reuses_held_mqtt_session_from_status_service(mon
 
 def test_device_control_service_captures_failures_without_raising():
     class FailingPrinter:
-        def __init__(self, outcome):
+        def __init__(self, outcome, state="RUNNING"):
             self.outcome = outcome
+            self.state = state
+
+        def status(self, **kwargs):
+            return dict(_snap(self.state).raw)
 
         def hold_mqtt(self, **kwargs):
             pass
@@ -332,7 +354,7 @@ def test_device_control_service_captures_failures_without_raising():
     ctx_false = MagicMock()
     ctx_false.printer.return_value = FailingPrinter(False)
     svc_false = DeviceControlService(StatusService(ctx=ctx_false))
-    res = svc_false.pause(_args())
+    res = svc_false.pause(_args(), _snap("RUNNING"))
     assert res.ok is False
     assert "pause" in res.message.lower()
     # Failed light toggle must not flip session fallback.
@@ -344,15 +366,15 @@ def test_device_control_service_captures_failures_without_raising():
     ctx_unconf = MagicMock()
     ctx_unconf.printer.return_value = FailingPrinter(CommandUnconfirmed("Not acknowledged in 5s."))
     svc_unconf = DeviceControlService(StatusService(ctx=ctx_unconf))
-    res_unconf = svc_unconf.stop(_args())
+    res_unconf = svc_unconf.stop(_args(), _snap("RUNNING"))
     assert res_unconf.ok is False
     assert "Not acknowledged" in res_unconf.message
 
     # BambuError / generic Exception
     ctx_boom = MagicMock()
-    ctx_boom.printer.return_value = FailingPrinter(BambuError("TLS pin mismatch"))
+    ctx_boom.printer.return_value = FailingPrinter(BambuError("TLS pin mismatch"), "PAUSE")
     svc_boom = DeviceControlService(StatusService(ctx=ctx_boom))
-    res_boom = svc_boom.resume(_args())
+    res_boom = svc_boom.resume(_args(), _snap("PAUSE"))
     assert res_boom.ok is False
     assert "TLS pin mismatch" in res_boom.message
 
@@ -360,7 +382,7 @@ def test_device_control_service_captures_failures_without_raising():
     closed_status = StatusService(ctx=ctx_false)
     closed_status.close()
     svc_closed = DeviceControlService(closed_status)
-    res_closed = svc_closed.pause(_args())
+    res_closed = svc_closed.pause(_args(), _snap("RUNNING"))
     assert res_closed.ok is False
     assert "closed" in res_closed.message.lower()
 
@@ -398,7 +420,7 @@ async def test_dashboard_pause_and_resume_confirmation_and_refresh(tmp_path):
         await _settle(pilot)
         assert isinstance(app.screen, ControlConfirmModal)
         assert app.screen.action_name == "pause"
-        assert app.screen.focused is app.screen.query_one("#control-confirm")
+        assert app.screen.focused is app.screen.query_one("#control-cancel")
 
         calls_before = provider.calls
         app.screen.query_one("#control-confirm", Button).press()
@@ -545,13 +567,13 @@ async def test_monitor_pause_resume_stop_and_mqtt_failure_keeps_polling(tmp_path
             return _snap(state["gcode_state"], 40)
 
     class StateTrackingControl(FakeControlService):
-        def pause(self, args):
+        def pause(self, args, opened):
             state["gcode_state"] = "PAUSE"
-            return super().pause(args)
+            return super().pause(args, opened)
 
-        def resume(self, args):
+        def resume(self, args, opened):
             state["gcode_state"] = "RUNNING"
-            return super().resume(args)
+            return super().resume(args, opened)
 
     mon_provider = DynamicStatus()
     control = StateTrackingControl(
@@ -689,3 +711,168 @@ async def test_control_modal_and_help_fit_80x24_without_scrolling(tmp_path):
         assert "model [remix]" in widget_text(modal.query_one("#control-detail", Static))
         await pilot.press("escape")
         await _settle(pilot)
+
+
+# ---------------------------------------------------------------------------
+# Re-check on confirm, and Cancel as the default
+# ---------------------------------------------------------------------------
+
+
+class LivePrinter:
+    """In-memory held printer whose live report can change under an open dialog."""
+
+    def __init__(self, state="RUNNING", percent=50, **raw):
+        self.report = dict(_snap(state, percent).raw, **raw)
+        self.fresh_reads = 0
+        self.sent = []
+
+    def hold_mqtt(self, **kwargs):
+        pass
+
+    def release_mqtt(self):
+        pass
+
+    def status(self, timeout=None, retries=2, *, require_complete=True, fresh=False):
+        self.fresh_reads += fresh
+        if isinstance(self.report, Exception):
+            raise self.report
+        return None if self.report is None else dict(self.report)
+
+    def send_command(self, payload):
+        self.sent.append(json.loads(payload)["print"]["command"])
+        return True
+
+
+def _live_app(printer):
+    ctx = MagicMock()
+    ctx.printer.return_value = printer
+    return PlateApp(_args(), TuiDeps(status_provider=StatusService(ctx=ctx), poll_interval=0.01))
+
+
+def _with(snap, **raw):
+    return StatusSnapshot(ok=True, raw=dict(snap.raw, **raw))
+
+
+@pytest.mark.parametrize(
+    ("action", "opened", "fresh"),
+    [
+        ("pause", _snap("RUNNING", 40), _snap("RUNNING", 41)),
+        ("resume", _snap("PAUSE", 40), _snap("PAUSE", 40)),
+        ("stop", _snap("RUNNING", 40), _snap("PAUSE", 40)),
+        # Counters may be left over from the previous job while preparing.
+        ("stop", _snap("PREPARE", 100), _snap("RUNNING", 0)),
+        # An id that is only now reported does not make it another job.
+        ("stop", _with(_snap(), task_id="0"), _with(_snap(), task_id="77")),
+    ],
+)
+def test_control_refusal_allows_the_same_job(action, opened, fresh):
+    assert control_refusal(action, opened, fresh) is None
+
+
+@pytest.mark.parametrize(
+    ("action", "opened", "fresh", "expected"),
+    [
+        ("stop", _snap("RUNNING"), StatusSnapshot(ok=False, error="timeout"), "Could not re-check"),
+        ("stop", _snap("RUNNING"), _snap("FINISH", 100), "No active or paused print"),
+        ("pause", _snap("RUNNING"), _snap("PAUSE"), "already paused"),
+        ("resume", _snap("PAUSE"), _snap("RUNNING"), "already running"),
+        ("stop", _snap(gcode_file="a.3mf"), _snap(gcode_file="b.3mf"), "job changed"),
+        ("stop", _snap(gcode_file=""), _snap(), "job changed"),
+        # Same file, started again.
+        ("stop", _snap("RUNNING", 50), _snap("RUNNING", 2), "job changed"),
+        ("stop", _with(_snap(), layer_num=9), _with(_snap(), layer_num=1), "job changed"),
+        ("stop", _snap("RUNNING", 50), _snap("PREPARE", 50), "job changed"),
+        ("stop", _with(_snap(), task_id="1"), _with(_snap(), task_id="2"), "job changed"),
+        ("stop", _with(_snap(), gcode_start_time="10"), _with(_snap(), gcode_start_time="20"), "job changed"),
+    ],
+)
+def test_control_refusal_blocks_a_stale_confirmation(action, opened, fresh, expected):
+    message = control_refusal(action, opened, fresh)
+    assert message is not None
+    assert expected in message
+    assert f"The {action} command was not sent." in message
+
+
+@pytest.mark.parametrize("screen", ["dashboard", "monitor"])
+async def test_stop_dialog_left_open_cannot_stop_a_newer_job(tmp_path, screen):
+    _install_ready_settings(tmp_path)
+    printer = LivePrinter("RUNNING", 90, gcode_file="old.gcode.3mf")
+    app = _live_app(printer)
+
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        if screen == "monitor":
+            await pilot.press("ctrl+w")
+            await pilot.pause()
+            while app.screen.polls < 1:
+                await pilot.pause()
+        parent = app.screen
+        assert isinstance(parent, MonitorScreen if screen == "monitor" else DashboardScreen)
+        await pilot.press("alt+x")
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, ControlConfirmModal)
+
+        # The old job ends and another one starts while the dialog is open.
+        printer.report = dict(_snap("RUNNING", 1, gcode_file="new.gcode.3mf").raw)
+        modal.query_one("#control-confirm", Button).press()
+        for _ in range(200):
+            if app.screen is parent and "new" in tree_text(parent):
+                break
+            await pilot.pause()
+        assert app.screen is parent
+        assert printer.fresh_reads == 1
+        assert printer.sent == []
+        assert any("job changed" in msg and sev == "warning" for msg, sev in _notifications(app))
+
+        # The refusal refreshed the screen, so stopping the new job on purpose works.
+        await pilot.press("alt+x")
+        await pilot.pause()
+        assert "new" in widget_text(app.screen.query_one("#control-detail", Static))
+        app.screen.query_one("#control-confirm", Button).press()
+        for _ in range(200):
+            if printer.sent and app.screen is parent:
+                break
+            await pilot.pause()
+        assert printer.sent == ["stop"]
+
+
+@pytest.mark.parametrize("report", [None, BambuError("connection lost")])
+@pytest.mark.parametrize("action", ["pause", "resume", "stop"])
+def test_unreadable_printer_on_confirm_sends_nothing(action, report):
+    printer = LivePrinter()
+    printer.report = report
+    ctx = MagicMock()
+    ctx.printer.return_value = printer
+    service = DeviceControlService(StatusService(ctx=ctx))
+
+    result = getattr(service, action)(_args(), _snap("PAUSE" if action == "resume" else "RUNNING"))
+
+    assert result.ok is False
+    assert printer.fresh_reads == 1
+    assert printer.sent == []
+
+
+@pytest.mark.parametrize(("state", "action"), [("RUNNING", "pause"), ("PAUSE", "resume")])
+async def test_pause_and_resume_shortcut_then_enter_sends_nothing(tmp_path, state, action):
+    _install_ready_settings(tmp_path)
+    printer = LivePrinter(state)
+    app = _live_app(printer)
+
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("alt+p")
+        await _settle(pilot)
+        assert isinstance(app.screen, ControlConfirmModal)
+        assert app.screen.action_name == action
+        assert app.screen.focused is app.screen.query_one("#control-cancel")
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert isinstance(app.screen, DashboardScreen)
+        assert printer.sent == []
+
+        await pilot.press("alt+p")
+        await _settle(pilot)
+        app.screen.query_one("#control-confirm", Button).press()
+        await _settle(pilot)
+        assert printer.sent == [action]

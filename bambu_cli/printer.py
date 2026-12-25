@@ -216,15 +216,24 @@ class BambuPrinter:
         return mqtt_protocol.send_command(self, payload, timeout=timeout, retries=retries)
 
     def status(
-        self, timeout: float | None = None, retries: int = 2, *, require_complete: bool = True
+        self,
+        timeout: float | None = None,
+        retries: int = 2,
+        *,
+        require_complete: bool = True,
+        fresh: bool = False,
     ) -> dict[str, Any] | None:
         """Get the printer status via MQTT.
 
         Returns a merged, complete state snapshot. Pass ``require_complete=False``
         to accept the first report-topic message instead, for liveness probes
-        that do not read individual fields.
+        that do not read individual fields. Pass ``fresh=True`` before acting on
+        the state: a held session then waits for a new report instead of
+        answering from its cache, and returns None if none arrives.
         """
-        return mqtt_protocol.get_status(self, timeout=timeout, retries=retries, require_complete=require_complete)
+        return mqtt_protocol.get_status(
+            self, timeout=timeout, retries=retries, require_complete=require_complete, fresh=fresh
+        )
 
     @contextlib.contextmanager
     def get_ftp_client(self, timeout: float | None = None):

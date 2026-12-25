@@ -2,8 +2,9 @@
 
 Modeled on ``ConfirmModal``: all MQTT command calls run in a Textual thread
 worker (``thread=True``), buttons are disabled while the command is in flight,
-duplicate submissions are refused, and ``stop`` focuses ``Cancel`` by default so
-an accidental ``Enter`` press cannot abort a print.
+duplicate submissions are refused, and ``Cancel`` has focus by default so an
+accidental ``Enter`` press never sends a command. The service re-checks the
+printer on confirm against the snapshot the dialog was opened on.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from textual.widgets import Button, Footer, Static
 
 from bambu_cli.tui.form_focus import focus_initial_control
 from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY
-from bambu_cli.tui.services import ControlResult, _short_error
+from bambu_cli.tui.services import ControlResult, StatusSnapshot, _short_error, job_name
 
 PrintControlAction = Literal["pause", "resume", "stop"]
 ButtonVariant = Literal["default", "primary", "success", "warning", "error"]
@@ -32,7 +33,6 @@ class _ControlCopy:
     body: str
     confirm_label: str
     confirm_variant: ButtonVariant
-    default_focus: str
     running_text: str
 
 
@@ -43,8 +43,7 @@ _CONTROL_COPY: dict[PrintControlAction, _ControlCopy] = {
         body="The printer will pause at the next safe point.",
         confirm_label="Pause print",
         confirm_variant="warning",
-        default_focus="#control-confirm",
-        running_text="Sending pause command…",
+        running_text="Checking the printer, then sending pause…",
     ),
     "resume": _ControlCopy(
         border_title="Resume print",
@@ -52,8 +51,7 @@ _CONTROL_COPY: dict[PrintControlAction, _ControlCopy] = {
         body="The printer will resume the current job.",
         confirm_label="Resume print",
         confirm_variant="primary",
-        default_focus="#control-confirm",
-        running_text="Sending resume command…",
+        running_text="Checking the printer, then sending resume…",
     ),
     "stop": _ControlCopy(
         border_title="Stop print",
@@ -61,8 +59,7 @@ _CONTROL_COPY: dict[PrintControlAction, _ControlCopy] = {
         body="This cancels the print and cannot be undone.",
         confirm_label="Stop print",
         confirm_variant="error",
-        default_focus="#control-cancel",
-        running_text="Sending stop command…",
+        running_text="Checking the printer, then sending stop…",
     ),
 }
 
@@ -80,20 +77,20 @@ class ControlConfirmModal(ModalScreen[ControlResult | None]):
         args: argparse.Namespace,
         control_service: Any,
         action: PrintControlAction,
-        *,
-        job_label: str = "",
+        snapshot: StatusSnapshot,
     ) -> None:
         super().__init__()
         self._args = args
         self._control_service = control_service
         self._action: PrintControlAction = action
         self._copy = _CONTROL_COPY[action]
-        self._job_label = job_label.strip()
+        self._snapshot = snapshot
+        self._job_label = job_name(snapshot)
         self._control_running = False
 
     def on_mount(self) -> None:
         self.query_one("#control-body").border_title = self._copy.border_title
-        focus_initial_control(self, self._copy.default_focus)
+        focus_initial_control(self, "#control-cancel")
 
     def compose(self) -> ComposeResult:
         detail = f"Job: {self._job_label}\n{self._copy.body}" if self._job_label else self._copy.body
@@ -154,7 +151,7 @@ class ControlConfirmModal(ModalScreen[ControlResult | None]):
     def _control_worker(self) -> None:
         try:
             handler = getattr(self._control_service, self._action)
-            result = handler(self._args)
+            result = handler(self._args, self._snapshot)
             if not isinstance(result, ControlResult):
                 result = ControlResult(ok=bool(result), action=self._action, message=f"{self._action.title()} sent.")
         except Exception as exc:  # noqa: BLE001 -- a worker must never crash the UI

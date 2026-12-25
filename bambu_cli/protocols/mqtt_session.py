@@ -110,6 +110,9 @@ class MqttSession:
         self._awaiting_status = False
         self._awaiting_require_complete = True
         self._status_event = threading.Event()
+        # Reports received since ``get_fresh_status`` asked; None when nobody is waiting.
+        self._fresh_state: dict[str, Any] | None = None
+        self._fresh_event = threading.Event()
         self._pending_payload: str | None = None
         self._pending_mid: int | None = None
         self._non_command_mids: set[int] = set()
@@ -147,6 +150,7 @@ class MqttSession:
             self._close_event.set()
             self._connected_event.set()
             self._status_event.set()
+            self._fresh_event.set()
             self._publish_event.set()
             self._version_event.set()
             if self._print_ack_collector is not None:
@@ -255,6 +259,10 @@ class MqttSession:
         print_data = normalize_report(raw_print)
         with self._state_lock:
             self._print_state.update(print_data)
+            if self._fresh_state is not None:
+                self._fresh_state.update(print_data)
+                if status_is_complete(self._fresh_state):
+                    self._fresh_event.set()
             complete = status_is_complete(self._print_state)
             if self._awaiting_status and (complete or not self._awaiting_require_complete):
                 self._awaiting_status = False
@@ -462,6 +470,41 @@ class MqttSession:
                 failed_step="status",
             )
         return self._ready_snapshot(require_complete)
+
+    def get_fresh_status(self, timeout: float) -> dict[str, Any] | None:
+        """State the printer reported after this call, or None if it stays silent.
+
+        ``get_status`` answers from the merged cache at once, which is right for
+        a display but not for deciding whether a command is still safe to send.
+        This waits until the reports received *since the call* cover every
+        required key. One attempt: the caller must treat None as "unknown".
+        """
+        with self._op_scope():
+            if self._close_event.is_set():
+                return None
+            try:
+                if not self.ensure_connected(timeout):
+                    self._reset_client()
+                    return None
+                with self._state_lock:
+                    if self._closed:
+                        return None
+                    self._fresh_state = {}
+                    self._fresh_event = threading.Event()
+                    event = self._fresh_event
+                self._publish_pushall()
+                if not event.wait(timeout) or self._close_event.is_set():
+                    return None
+                return self._ready_snapshot(require_complete=True)
+            except (OSError, ssl.SSLError) as exc:
+                self._reset_client()
+                tls_err = classify_tls_error(exc, transport="mqtt", during_connect=True)
+                if tls_err is not None:
+                    raise tls_err from exc
+                raise
+            finally:
+                with self._state_lock:
+                    self._fresh_state = None
 
     def send_command(self, payload: str, timeout: float, retries: int = 2) -> bool:
         """Publish ``payload`` once and wait for its PUBACK.

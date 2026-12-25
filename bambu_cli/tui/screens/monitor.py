@@ -53,7 +53,6 @@ from bambu_cli.tui.services import (
     WatchPhase,
     _short_error,
     can_stop_job,
-    job_name,
     job_view,
     pause_or_resume_action,
     temp_view,
@@ -255,24 +254,24 @@ class MonitorScreen(Screen):
         self.refresh_status()
 
     def action_pause_resume(self) -> None:
-        action, reason = pause_or_resume_action(self._latest_snapshot)
-        if action is None:
+        snapshot = self._latest_snapshot
+        action, reason = pause_or_resume_action(snapshot)
+        if action is None or snapshot is None:
             self.notify(reason or "No active or paused print.", severity="warning")
             return
-        label = job_name(self._latest_snapshot) if self._latest_snapshot is not None else ""
         self.app.push_screen(
-            ControlConfirmModal(self._args, self._control_service, action, job_label=label),
+            ControlConfirmModal(self._args, self._control_service, action, snapshot),
             callback=self._on_control_result,
         )
 
     def action_stop_print(self) -> None:
-        allowed, reason = can_stop_job(self._latest_snapshot)
-        if not allowed:
+        snapshot = self._latest_snapshot
+        allowed, reason = can_stop_job(snapshot)
+        if not allowed or snapshot is None:
             self.notify(reason or "No active or paused print to stop.", severity="warning")
             return
-        label = job_name(self._latest_snapshot) if self._latest_snapshot is not None else ""
         self.app.push_screen(
-            ControlConfirmModal(self._args, self._control_service, "stop", job_label=label),
+            ControlConfirmModal(self._args, self._control_service, "stop", snapshot),
             callback=self._on_control_result,
         )
 
@@ -309,11 +308,9 @@ class MonitorScreen(Screen):
     def _on_control_result(self, result: ControlResult | None) -> None:
         if result is None or self._left_screen or not self.is_mounted:
             return
-        if result.ok:
-            self.notify(result.message)
-            self.refresh_status()
-        else:
-            self.notify(result.message, severity="warning")
+        self.notify(result.message, severity="information" if result.ok else "warning")
+        # Also after a refusal, so a reopened dialog starts from the current job.
+        self.refresh_status()
 
     def action_detach(self) -> None:
         """Leave the monitor. Detaching never cancels the print or the job."""
