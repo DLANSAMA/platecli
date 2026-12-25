@@ -94,7 +94,6 @@ testpaths = ["tests"]
 # live_printer_smoke.py is collectable but marked `live` — CI and default local
 # runs use `-m "not live"` so it never touches a printer without BAMBU_LIVE=1.
 python_files = ["test_*.py", "live_printer_smoke.py"]
-addopts = "--cov=bambu_cli --cov-report=term-missing"
 # Textual pilot tests are `async def`; auto mode runs them without a per-test
 # @pytest.mark.asyncio marker (pytest-asyncio, in the `test` extra).
 asyncio_mode = "auto"

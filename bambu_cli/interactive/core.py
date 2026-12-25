@@ -21,7 +21,7 @@ import re
 import shutil
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -185,6 +185,8 @@ class WizardState:
     # The ``orientation`` object the slice reported (contracts.Orientation
     # fields), or None when nothing was sliced or the slicer did not say.
     orientation_summary: dict | None = None
+    # File chosen from a multi-file Printables page or ZIP archive (None = default).
+    selected_file: str | None = None
     # Single-pass 3MF inspection captured from slicing (or preview_rows for a
     # pre-sliced 3MF) and forwarded to cmd_job / cmd_upload via build_job_namespace.
     plates: tuple[int, ...] | None = None
@@ -276,6 +278,12 @@ def _default_ams_material() -> Callable[..., Any]:
     return read_loaded_ams_material
 
 
+def _default_list_files() -> Callable[..., Any]:
+    from bambu_cli.download import inspect_source_catalog
+
+    return inspect_source_catalog
+
+
 @dataclass
 class GoSteps:
     """Injectable pipeline collaborators for the wizard (mirrors ``JobSteps``)."""
@@ -285,6 +293,7 @@ class GoSteps:
     slice: Callable[..., Any] | None = None
     job: Callable[..., Any] | None = None
     ams_material: Callable[..., Any] | None = None
+    list_files: Callable[..., Any] | None = None
 
     def _resolve(
         self, value: Callable[..., Any] | None, factory: Callable[[], Callable[..., Any]]
@@ -305,6 +314,9 @@ class GoSteps:
 
     def get_ams_material(self) -> Callable[..., Any]:
         return self._resolve(self.ams_material, _default_ams_material)
+
+    def get_list_files(self) -> Callable[..., Any]:
+        return self._resolve(self.list_files, _default_list_files)
 
 
 # ---------------------------------------------------------------------------
@@ -555,6 +567,38 @@ def match_material_preset(loaded_type: str | None) -> str | None:
     return None
 
 
+def match_ams_tray_for_material(
+    trays: Sequence[AmsTrayOption],
+    material: str | None,
+    *,
+    preferred_slot: int | None = None,
+) -> AmsTrayOption | None:
+    """Select the best loaded classic AMS tray matching a material preset, or None.
+
+    Preference order among loaded trays whose preset matches ``material``:
+    1. Active tray (``tray.active`` is True)
+    2. Tray matching ``preferred_slot`` (if provided)
+    3. First matching tray in ascending slot order.
+    """
+    if not material or not trays:
+        return None
+    target = str(material).strip().upper()
+    matching = sorted(
+        (tray for tray in trays if tray.preset is not None and tray.preset.strip().upper() == target),
+        key=lambda tray: tray.slot,
+    )
+    if not matching:
+        return None
+    for tray in matching:
+        if tray.active:
+            return tray
+    if preferred_slot is not None:
+        for tray in matching:
+            if tray.slot == preferred_slot:
+                return tray
+    return matching[0]
+
+
 class _DetectionProbe:
     """What one AMS detector run reported: the active slot, trays, and Developer Mode.
 
@@ -646,19 +690,64 @@ def detect_ams_inventory(
 
 
 # ---------------------------------------------------------------------------
-# Preflight
+# Preflight & printer capabilities
 # ---------------------------------------------------------------------------
+
+
+def active_printer_capabilities(settings: Any = None) -> Any:
+    """Return ``PrinterCapabilities`` for the active printer (or ``settings``).
+
+    Shared by ``plate go`` and ``plate tui`` so both interactive front-ends read
+    slicing and print-start support from the same Rank 10 capability model.
+    """
+    from bambu_cli.printer_models import capabilities_for_model
+
+    if settings is None:
+        from bambu_cli.context import current_settings
+
+        settings = current_settings()
+    return capabilities_for_model(getattr(settings, "printer_model", None))
+
+
+def source_requires_slicing(source: str | None) -> bool:
+    """Return True when ``source`` is a local sliceable file or known-sliceable URL.
+
+    Archives (``.zip``), ``.3mf`` URLs, and extensionless URLs (such as
+    Printables pages) cannot be judged until fetched, so this returns False for
+    them and lets the prepare pipeline decide after download/extraction.
+    """
+    from urllib.parse import urlparse
+
+    from bambu_cli.download import _is_http_url
+    from bambu_cli.download.naming import _file_extension
+    from bambu_cli.job.predict import _ext_would_slice, _path_would_slice
+
+    if not source:
+        return False
+    if _is_http_url(source):
+        url_ext = _file_extension(urlparse(source).path)
+        return _ext_would_slice(url_ext) and url_ext != ".3mf"
+    local_path = _expand_path(source)
+    ext = _file_extension(local_path)
+    if ext in ARCHIVE_DOWNLOAD_EXTENSIONS:
+        return False
+    return _path_would_slice(local_path, ext)
 
 
 def slicer_preflight_problem(settings: Any) -> str | None:
     """Return a message describing an unusable slicer/profiles setup, or None.
 
-    Shared by the wizard's step 0 and the TUI's pre-form preflight: the checks
-    that do not need a prompt (OrcaSlicer executable, profiles directory).
+    Shared by the wizard's step 0 and the TUI's pre-form preflight: checks
+    printer slicing capability first, then OrcaSlicer executable and profiles
+    directory.
     """
     from bambu_cli.errors import BambuError
     from bambu_cli.slicer.packed_profiles import resolve_profiles_dir
     from bambu_cli.slicer.profiles import _profiles_dir_diagnostic, _slicer_executable_problem
+
+    capabilities = active_printer_capabilities(settings)
+    if capabilities.slice_refusal:
+        return capabilities.slice_refusal
 
     orca_slicer = getattr(settings, "orca_slicer", None)
     problem = _slicer_executable_problem(orca_slicer)
@@ -758,6 +847,41 @@ def run_prepare_pipeline(
     )
 
 
+def needs_catalog_inspection(source: str) -> bool:
+    """True when *source* may contain multiple selectable files (Printables page or ZIP)."""
+    from bambu_cli.download import _is_archive_download, _is_http_url
+    from bambu_cli.download.naming import _file_extension
+    from bambu_cli.printables import is_printables_url
+
+    if not source:
+        return False
+    if is_printables_url(source):
+        return True
+    if _is_http_url(source):
+        return _is_archive_download(source)
+    return _file_extension(_expand_path(source)) in ARCHIVE_DOWNLOAD_EXTENSIONS
+
+
+def inspect_source_files(steps: Any, source: str) -> Any:
+    """Return a :class:`FileCatalog` if *source* has more than one supported file, else ``None``.
+
+    Plain synchronous helper shared by ``plate go`` and ``plate tui`` — no
+    prompts, no Textual widgets. Single-file sources return ``None`` so both
+    front-ends skip the picker. Inspection failures (e.g. a corrupt/empty local
+    ZIP or unreachable host) also return ``None`` so ``fetch_model`` surfaces
+    the normal prepare-step error.
+    """
+    if not needs_catalog_inspection(source):
+        return None
+    try:
+        catalog = steps.get_list_files()(source)
+    except (BambuError, ValueError, OSError):
+        return None
+    if catalog is None or len(catalog.entries) <= 1:
+        return None
+    return catalog
+
+
 def fetch_model(
     steps: Any,
     state: WizardState,
@@ -778,16 +902,19 @@ def fetch_model(
     if _is_http_url(source):
         if control is not None:
             control.report("Downloading", None, source)
+        download_ns = argparse.Namespace(
+            url=source,
+            output=workdir,
+            name=None,
+            max_download_mb=DEFAULT_MAX_DOWNLOAD_MB,
+            json=False,
+            progress=(control is None),
+        )
+        if state.selected_file is not None:
+            download_ns.file = state.selected_file
         model_path = call_with_control(
             steps.get_download(),
-            argparse.Namespace(
-                url=source,
-                output=workdir,
-                name=None,
-                max_download_mb=DEFAULT_MAX_DOWNLOAD_MB,
-                json=False,
-                progress=(control is None),
-            ),
+            download_ns,
             control=control,
         )
     else:
@@ -818,7 +945,12 @@ def fetch_model(
             extracted_path, _filename, _entry, _size = _extract_zip_model(
                 model_path,
                 workdir,
-                argparse.Namespace(name=None, max_download_mb=DEFAULT_MAX_DOWNLOAD_MB),
+                argparse.Namespace(
+                    name=None,
+                    max_download_mb=DEFAULT_MAX_DOWNLOAD_MB,
+                    file=state.selected_file,
+                ),
+                file_selector=state.selected_file,
             )
         except zipfile.BadZipFile:
             abort("ZIP archive is invalid or corrupt.", exit_code=EXIT_FILE_ERROR, failed_step="extract")

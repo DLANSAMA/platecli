@@ -190,6 +190,7 @@ def test_help_rows_only_document_keys_that_are_really_bound():
     from textual.binding import Binding
 
     from bambu_cli.tui.screens.orient import OrientScreen
+    from bambu_cli.tui.screens.settings import SettingsScreen
     from bambu_cli.tui.widgets.model_view import InteractiveModelView
 
     bound: set[str] = set()
@@ -202,6 +203,7 @@ def test_help_rows_only_document_keys_that_are_really_bound():
         MonitorScreen,
         HelpScreen,
         OrientScreen,
+        SettingsScreen,
         InteractiveModelView,
     ):
         for entry in node.BINDINGS:
@@ -291,7 +293,7 @@ async def test_help_is_reachable_from_every_screen(tmp_path):
         # Monitor
         await pilot.press("escape")
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _settle(pilot)
         assert isinstance(app.screen, MonitorScreen)
         await pilot.press("f1")
@@ -308,12 +310,12 @@ async def test_footer_advertises_only_keys_that_work_on_that_screen(tmp_path):
     async with app.run_test() as pilot:
         await _settle(pilot)
         dashboard_keys = _footer_keys(app)
-        assert {"ctrl+r", "ctrl+n", "ctrl+m", "ctrl+q", "f1"} <= dashboard_keys
+        assert {"ctrl+r", "ctrl+n", "ctrl+w", "ctrl+q", "f1"} <= dashboard_keys
 
         await pilot.press("ctrl+n")
         await _settle(pilot)
         prepare_keys = _footer_keys(app)
-        assert {"escape", "ctrl+s", "ctrl+o", "f1"} <= prepare_keys
+        assert {"escape", "ctrl+r", "ctrl+t", "ctrl+b", "f1"} <= prepare_keys
         # Single-character shortcuts are never advertised in the footer.
         assert "q" not in prepare_keys
         assert "r" not in prepare_keys
@@ -327,7 +329,7 @@ async def test_monitor_and_preflight_footers(tmp_path):
     app = PlateApp(_args(), _deps())
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await _settle(pilot)
         monitor_keys = _footer_keys(app)
         assert {"ctrl+r", "escape", "ctrl+q", "f1"} <= monitor_keys
@@ -367,7 +369,7 @@ async def test_main_flow_at_80x24(tmp_path):
         # One AMS unit fits with nothing scrolled off: the job, both heaters
         # and the trays all end above the footer.
         footer_top = app.screen.size.height - 1
-        for part in ("#job-hero", "#temps", "#ams-panel"):
+        for part in ("#job-hero", "#temps", "#ams-panel", "#dashboard-actions"):
             assert app.screen.query_one(part).region.bottom <= footer_top, part
 
         await pilot.press("f1")
@@ -918,7 +920,7 @@ async def test_monitor_worker_stops_when_the_screen_goes_away_mid_interval(tmp_p
     app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=30.0))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         while provider.calls == 0:
             await pilot.pause()
         await pilot.pause()
@@ -1239,7 +1241,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
         # PrepareScreen with focus on a non-input widget.
         prepare.query_one("#prepare-button").focus()
         stack_len = len(app.screen_stack)
-        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+r"):
+        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+w", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True, f"{key!r} quit from PrepareScreen"
@@ -1253,7 +1255,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
         assert isinstance(settings, SettingsScreen)
         settings.query_one("#settings-apply").focus()
         stack_len = len(app.screen_stack)
-        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+r"):
+        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+w", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True, f"{key!r} quit from SettingsScreen"
@@ -1274,7 +1276,7 @@ async def test_non_dashboard_screens_ignore_leaked_navigation_and_quit_keys(tmp_
         orient = app.screen
         assert isinstance(orient, OrientScreen)
         stack_len = len(app.screen_stack)
-        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+r"):
+        for key in ("n", "m", "r", "q", "ctrl+n", "ctrl+m", "ctrl+w", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True, f"{key!r} quit from OrientScreen"
@@ -1296,7 +1298,7 @@ async def test_help_screen_ignores_n_and_m_and_blocks_programmatic_pushes(tmp_pa
         assert isinstance(app.screen, HelpScreen)
         stack_len = len(app.screen_stack)
 
-        for key in ("n", "m", "r", "ctrl+n", "ctrl+m", "ctrl+r"):
+        for key in ("n", "m", "r", "ctrl+n", "ctrl+m", "ctrl+w", "ctrl+r"):
             await pilot.press(key)
             await pilot.pause()
             assert app.is_running is True
@@ -1323,7 +1325,7 @@ async def test_monitor_suspends_polling_under_help_and_resumes_cleanly(tmp_path)
     app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=0.01))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -1371,7 +1373,7 @@ async def test_monitor_does_not_restart_polling_after_help_when_finished(tmp_pat
     app = PlateApp(_args(), _deps(status_provider=provider, poll_interval=0.01))
     async with app.run_test() as pilot:
         await _settle(pilot)
-        await pilot.press("ctrl+m")
+        await pilot.press("ctrl+w")
         await pilot.pause()
         monitor = app.screen
         assert isinstance(monitor, MonitorScreen)
@@ -1397,8 +1399,8 @@ async def test_help_screen_fits_80x24_and_scopes_q_accurately(tmp_path):
     _install_ready_settings(tmp_path)
     sections = {name: [key for key, _desc in rows] for name, rows in HELP_ROWS}
     assert "q" not in sections["Anywhere"]
-    assert {"f1", "ctrl+q"} <= set(sections["Anywhere"])
-    assert {"ctrl+r", "ctrl+n", "ctrl+m"} <= set(sections["Dashboard"])
+    assert {"f1", "ctrl+g", "ctrl+q"} <= set(sections["Anywhere"])
+    assert {"ctrl+r", "ctrl+n", "ctrl+w"} <= set(sections["Dashboard"])
     assert "ctrl+s" in sections["Settings, confirm, monitor"]
 
     app = PlateApp(_args(), _deps())
@@ -1408,3 +1410,164 @@ async def test_help_screen_fits_80x24_and_scopes_q_accurately(tmp_path):
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
         assert app.screen.query_one("#help-body").max_scroll_y == 0
+
+
+def _rendered_cells(app: PlateApp) -> list[tuple[str, object]]:
+    """Capture the rendered (text, style) segments of the active screen."""
+    screen = app.screen
+    strips = screen._compositor.render_strips()
+    return [(seg.text, seg.style) for strip in strips for seg in strip]
+
+
+@pytest.mark.parametrize("theme_name", ["platecli", "platecli-light"])
+async def test_readonly_scroll_focus_visible_and_zero_shift_both_themes(tmp_path, monkeypatch, theme_name):
+    """All 4 read-only screens use ReadOnlyScroll with visible, zero-shift :focus styling in both themes."""
+    from textual.containers import VerticalScroll
+
+    from bambu_cli.tui.form_focus import ReadOnlyScroll
+
+    assert issubclass(ReadOnlyScroll, VerticalScroll)
+    assert ReadOnlyScroll.can_focus is True
+
+    monkeypatch.setenv("TEXTUAL_THEME", theme_name)
+    _install_ready_settings(tmp_path)
+
+    provider = ScriptedStatus([_snap("RUNNING", 50)])
+    app = PlateApp(_args(), _deps(status_provider=provider))
+    async with app.run_test(size=_SMALL) as pilot:
+        await _settle(pilot)
+        assert app.theme == theme_name
+
+        async def _assert_focus_indicator(scroll_id: str, child_id: str, *, is_modal: bool = False) -> ReadOnlyScroll:
+            scroll = app.screen.query_one(scroll_id, ReadOnlyScroll)
+            assert scroll.can_focus is True
+            child = app.screen.query_one(child_id)
+
+            app.set_focus(None)
+            await pilot.pause()
+            unfocused_cells = _rendered_cells(app)
+            unfocused_region = child.region
+
+            scroll.focus()
+            await pilot.pause()
+            assert app.focused is scroll
+            focused_cells = _rendered_cells(app)
+            focused_region = child.region
+
+            assert focused_cells != unfocused_cells, f"{scroll_id} showed no visual focus change in {theme_name}"
+            assert focused_region.x == unfocused_region.x, f"{scroll_id} shifted horizontally in {theme_name}"
+            assert focused_region.width == unfocused_region.width, f"{scroll_id} changed content width in {theme_name}"
+
+            if is_modal:
+                assert scroll.styles.border_top[0] == "heavy"
+                assert scroll.styles.border_left[0] == "heavy"
+            else:
+                assert scroll.styles.border_left[0] == "thick"
+                assert scroll.styles.border_top[0] in ("", "none")
+                assert scroll.styles.border_bottom[0] in ("", "none")
+            return scroll
+
+        # 1. DashboardScreen
+        assert isinstance(app.screen, DashboardScreen)
+        await _assert_focus_indicator("#dashboard-body", "#job-hero")
+        footer_top = app.screen.size.height - 1
+        for part in ("#job-hero", "#temps", "#ams-panel"):
+            assert app.screen.query_one(part).region.bottom <= footer_top, part
+
+        # 2. HelpScreen
+        await pilot.press("f1")
+        await _settle(pilot)
+        assert isinstance(app.screen, HelpScreen)
+        help_scroll = await _assert_focus_indicator("#help-body", "#help-keys", is_modal=True)
+        assert help_scroll.outer_size.width <= 80
+        assert help_scroll.max_scroll_y == 0
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # 3. MonitorScreen
+        app.push_screen(
+            MonitorScreen(_args(), _deps(status_provider=ScriptedStatus([_snap("RUNNING", 50), _snap("FINISH", 100)])))
+        )
+        await _settle(pilot)
+        assert isinstance(app.screen, MonitorScreen)
+        await _assert_focus_indicator("#monitor-body", "#monitor-title")
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # 4. PreflightErrorScreen
+        app.push_screen(PreflightErrorScreen("Printer IP is not configured."))
+        await _settle(pilot)
+        assert isinstance(app.screen, PreflightErrorScreen)
+        await _assert_focus_indicator("#preflight-body", "#preflight-title")
+        await pilot.press("escape")
+        await _settle(pilot)
+
+
+async def test_readonly_scroll_keyboard_scrolling_all_screens(tmp_path):
+    """Focused ReadOnlyScroll responds to Down, Up, PageDown, and PageUp on all 4 screens."""
+    from bambu_cli.tui.form_focus import ReadOnlyScroll
+
+    _install_ready_settings(tmp_path)
+    long_problem = "\n".join(f"Problem detail line {i}" for i in range(1, 25))
+
+    app = PlateApp(_args(), _deps(status_provider=ScriptedStatus([_snap("RUNNING", 50)])))
+    # Short viewport so every read-only screen overflows vertically.
+    async with app.run_test(size=(80, 12)) as pilot:
+        await _settle(pilot)
+
+        async def _assert_keyboard_scroll(scroll_id: str) -> None:
+            scroll = app.screen.query_one(scroll_id, ReadOnlyScroll)
+            assert scroll.max_scroll_y > 0, f"{scroll_id} did not overflow at 80x12"
+            scroll.scroll_home(animate=False)
+            scroll.focus()
+            await pilot.pause()
+            assert scroll.scroll_y == 0
+
+            await pilot.press("down")
+            await pilot.pause()
+            after_down = scroll.scroll_y
+            assert after_down > 0, f"{scroll_id} did not scroll down"
+
+            await pilot.press("pagedown")
+            await pilot.pause()
+            after_pagedown = scroll.scroll_y
+            assert after_pagedown >= after_down, f"{scroll_id} did not scroll pagedown"
+
+            await pilot.press("up")
+            await pilot.pause()
+            after_up = scroll.scroll_y
+            assert after_up < after_pagedown, f"{scroll_id} did not scroll up"
+
+            await pilot.press("pageup")
+            await pilot.pause()
+            assert scroll.scroll_y < after_up or scroll.scroll_y == 0, f"{scroll_id} did not scroll pageup"
+
+        # 1. DashboardScreen
+        assert isinstance(app.screen, DashboardScreen)
+        await _assert_keyboard_scroll("#dashboard-body")
+
+        # 2. HelpScreen
+        await pilot.press("f1")
+        await _settle(pilot)
+        assert isinstance(app.screen, HelpScreen)
+        await _assert_keyboard_scroll("#help-body")
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # 3. MonitorScreen
+        app.push_screen(
+            MonitorScreen(_args(), _deps(status_provider=ScriptedStatus([_snap("RUNNING", 50), _snap("FINISH", 100)])))
+        )
+        await _settle(pilot)
+        assert isinstance(app.screen, MonitorScreen)
+        await _assert_keyboard_scroll("#monitor-body")
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # 4. PreflightErrorScreen
+        app.push_screen(PreflightErrorScreen(long_problem))
+        await _settle(pilot)
+        assert isinstance(app.screen, PreflightErrorScreen)
+        await _assert_keyboard_scroll("#preflight-body")
+        await pilot.press("escape")
+        await _settle(pilot)

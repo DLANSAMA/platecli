@@ -17,7 +17,7 @@ class TestBambuDoctor(unittest.TestCase):
             cmd_doctor(MagicMock())
 
         self.assertEqual(cm.exception.exit_code, 1)
-        mock_logger.error.assert_any_call("   ❌ Config check failed.")
+        mock_logger.error.assert_any_call("   ❌ config missing")
 
     @patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value=None)
     @patch("bambu_cli.commands.doctor.load_config")

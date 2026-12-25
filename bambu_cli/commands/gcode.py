@@ -2,6 +2,7 @@
 
 import json
 
+from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.context import RuntimeContext
@@ -47,7 +48,7 @@ def cmd_gcode(args, ctx=None):
                     command="gcode",
                     gcode=gcode,
                     sent=False,
-                    next_command=["gcode", gcode, "--confirm", "--json"],
+                    next_command=build_next_command(["gcode", gcode, "--confirm", "--json"], args=args, ctx=ctx),
                 )
             )
         abort("", exit_code=EXIT_COMMAND_ERROR)
@@ -60,7 +61,7 @@ def cmd_gcode(args, ctx=None):
         # Published but never acknowledged: it may have run. Say so, with the
         # G-code, rather than "not sent" -- a caller that retried would run it twice.
         exc.extra = {"gcode": gcode, **exc.extra}
-        exc.next_command = exc.next_command or ["status", "--json"]
+        exc.next_command = build_next_command(exc.next_command or ["status", "--json"], args=args, ctx=ctx)
         raise
     except BambuError as exc:
         exc.extra = {"gcode": gcode, "sent": False, **exc.extra}

@@ -844,3 +844,121 @@ async def test_confirm_modal_close_restores_focus_to_prepare_button(tmp_path, bu
         assert app.focused is prepare_btn
 
 
+async def test_confirm_modal_ams_mismatch_back_refreshes_prepare_and_allows_reprepare_print(tmp_path):
+    """After a spool swap fails confirmation, going back refreshes PrepareScreen so re-prepare and print succeed."""
+    from textual.widgets import Button, RadioButton
+
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    job = Recorder()
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
+
+    initial_trays = [
+        AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FFFFFF", remain=80, active=True),
+    ]
+    swapped_trays = [
+        AmsTrayOption(slot=0, label="A1", material_type="PETG", preset="PETG", color="0000FF", remain=95, active=True),
+    ]
+    state = {"swapped": False, "reads": 0}
+
+    def detector(_args):
+        state["reads"] += 1
+        return swapped_trays if state["swapped"] else initial_trays
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=detector))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        assert screen.selected_ams_slot() == 0
+        assert screen.selected_material() == "PLA"
+        assert state["reads"] == 1
+
+        # Swap spool in A1 from PLA to PETG before confirming.
+        state["swapped"] = True
+        modal = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal, "#confirm-print")
+        assert isinstance(pilot.app.screen, ConfirmModal)
+        assert "now PETG in AMS A1" in _text(modal.query_one("#confirm-status", Static))
+        assert job.calls == []
+
+        # Go back to PrepareScreen -> automatically refreshes AMS, invalidates stale result, updates A1 to PETG.
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert isinstance(pilot.app.screen, PrepareScreen)
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert "PETG" in str(screen.query_one("#feed-slot-0", RadioButton).label)
+        assert "(detected in AMS)" in str(screen.query_one("#material-petg", RadioButton).label)
+        assert "(detected in AMS)" not in str(screen.query_one("#material-pla", RadioButton).label)
+        assert screen.selected_ams_slot() == 0
+        assert screen.selected_material() == "PETG"
+
+        # Re-prepare and start print with fresh PETG metadata.
+        screen.query_one("#source-input", Input).focus()
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert screen.result is not None
+        assert screen.result.state.selected_ams_slot == 0
+        assert screen.result.state.selected_ams_material == "PETG"
+
+        modal2 = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal2, "#confirm-print")
+
+    assert len(job.calls) == 1
+    assert job.calls[0].confirm is True
+    assert job.calls[0].use_ams is True
+    assert job.calls[0].ams_mapping == "0"
+
+
+async def test_dual_nozzle_confirm_modal_focuses_upload_and_disables_print(tmp_path):
+    from textual.widgets import Button, Static
+
+    from bambu_cli.errors import BambuError
+
+    _install_ready_settings(tmp_path, printer_model="H2D")
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    attempts = {"n": 0}
+    job = Recorder()
+
+    def flaky_job(ns):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise BambuError("FTPS timeout")
+        return job(ns)
+
+    steps = GoSteps(download=Recorder(), slice=Recorder(), job=flaky_job)
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, presliced)
+        modal = await _open_modal(pilot, screen)
+
+        print_btn = modal.query_one("#confirm-print", Button)
+        upload_btn = modal.query_one("#confirm-upload", Button)
+        notice = modal.query_one("#confirm-notice", Static)
+
+        assert print_btn.disabled is True
+        assert upload_btn.variant == "primary"
+        assert modal.focused is upload_btn
+        assert "H2D" in _text(notice)
+        assert "printer's screen" in _text(notice)
+
+        # Failed upload keeps #confirm-print disabled while re-enabling #confirm-upload.
+        await _press_button(pilot, modal, "#confirm-upload")
+        assert app.screen is modal
+        assert print_btn.disabled is True
+        assert upload_btn.disabled is False
+        assert "FTPS timeout" in _text(modal.query_one("#confirm-status", Static))
+
+        # Second attempt succeeds with confirm=False and upload-only message.
+        await _press_button(pilot, modal, "#confirm-upload")
+        assert app.screen is screen
+        assert len(job.calls) == 1
+        assert job.calls[0].confirm is False
+        status = _text(screen.query_one("#prepare-status", Static))
+        assert "printer's screen" in status
+        assert "plate print" not in status
+
+

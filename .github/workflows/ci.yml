@@ -5,363 +5,243 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/PULL_REQUEST_TEMPLATE.md'
-      - 'docs/plan/**'
   # ready_for_review is listed because draft PRs skip the test matrix: it runs
   # once, when the PR is marked ready, not on every push while it is a draft.
-  # Lint still runs on drafts (see the lint job). Adding the `full-ci` label
-  # forces the full cross-OS matrix and full test suite on a PR.
+  # Lint still runs on drafts (see the lint job).
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
-    paths-ignore:
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/PULL_REQUEST_TEMPLATE.md'
-      - 'docs/plan/**'
-  merge_group:
+    types: [opened, synchronize, reopened, ready_for_review]
   # Weekly drift detector: firmware, the Printables GraphQL API, OrcaSlicer
   # flags and new CVEs (pip-audit) all move without a commit in this repo.
   schedule:
-    # 07:00 UTC Mondays (mutation.yml owns 06:15 Sundays).
+    # 07:00 UTC Mondays (mutation.yml already owns 06:15 daily).
     - cron: "0 7 * * 1"
   # Called by release.yml so a tag cannot publish unless this matrix is green
   # on the tagged commit. Keep this trigger — release.yml depends on it.
   workflow_call:
-  workflow_dispatch:
 
 concurrency:
-  group: >-
-    ${{ github.workflow }}-${{
-      github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)
-      || github.event_name == 'workflow_call' && format('release-{0}', github.ref)
-      || github.ref
-    }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_call' && github.event_name != 'schedule' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  # Fast gate (~5s): skips identical squash-merge trees on main, classifies the
-  # diff into docs / affected / full, and flags whether deps, packaging, or
-  # OS-sensitive modules changed.
-  changes:
-    name: Detect changes
+  # A squash merge whose tree is byte-identical to the PR head it came from
+  # was already tested: the ruleset only lets a PR merge once all six required
+  # checks passed on that head. Re-running the matrix on main would test the
+  # same files again. Any other push (a merge onto a main that moved, a commit
+  # without "(#N)") is tested. Only branch pushes are checked; release.yml
+  # calls this workflow from a tag push, and the release gate always runs.
+  # Uses git alone (contents: read), since release.yml grants nothing more.
+  merged:
+    name: Skip if this merge was already tested
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
-      already_tested: ${{ steps.detect.outputs.already_tested }}
-      run_full_matrix: ${{ steps.detect.outputs.run_full_matrix }}
-      mode: ${{ steps.detect.outputs.mode }}
-      code_changed: ${{ steps.detect.outputs.code_changed }}
-      deps_changed: ${{ steps.detect.outputs.deps_changed }}
-      packaging_changed: ${{ steps.detect.outputs.packaging_changed }}
-      cross_os_changed: ${{ steps.detect.outputs.cross_os_changed }}
-      test_files: ${{ steps.detect.outputs.test_files }}
+      already-tested: ${{ steps.compare.outputs.already-tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - id: detect
+      - id: compare
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF: ${{ github.ref }}
           MESSAGE: ${{ github.event.head_commit.message }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          HAS_FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
         run: |
-          if [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
-            pr=$(printf '%s\n' "$MESSAGE" | head -n 1 | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')
-            if [ -n "$pr" ] && git fetch --no-tags --depth=1 origin "refs/pull/$pr/head"; then
-              merged_tree=$(git rev-parse 'HEAD^{tree}') || merged_tree=""
-              tested_tree=$(git rev-parse 'FETCH_HEAD^{tree}') || tested_tree=""
-              if [ -n "$merged_tree" ] && [ "$merged_tree" = "$tested_tree" ]; then
-                echo "Same tree as PR #$pr's head, which passed checks: skipping."
-                echo "already_tested=true" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-            fi
-          fi
-
-          if [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_call" ] || [ "$EVENT_NAME" = "workflow_dispatch" ] || [ "$EVENT_NAME" = "merge_group" ] || [ "$HAS_FULL_LABEL" = "true" ]; then
-            {
-              echo "already_tested=false"
-              echo "run_full_matrix=true"
-              echo "mode=full"
-              echo "code_changed=true"
-              echo "deps_changed=true"
-              echo "packaging_changed=true"
-              echo "cross_os_changed=true"
-              echo "test_files="
-            } >> "$GITHUB_OUTPUT"
+          pr=$(printf '%s\n' "$MESSAGE" | head -n 1 | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')
+          if [ -z "$pr" ]; then
+            echo "No (#N) in the commit subject: testing."
             exit 0
           fi
-
-          echo "already_tested=false" >> "$GITHUB_OUTPUT"
-          echo "run_full_matrix=false" >> "$GITHUB_OUTPUT"
-
-          BASE_SHA="$PR_BASE_SHA"
-          if [ -z "$BASE_SHA" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
-            BASE_SHA="$PUSH_BEFORE"
+          if ! git fetch --no-tags --depth=1 origin "refs/pull/$pr/head"; then
+            echo "Could not fetch PR #$pr: testing."
+            exit 0
           fi
-
-          if [ -n "$BASE_SHA" ] && git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
-            if [ "$EVENT_NAME" = "push" ]; then
-              # Main moved under a PR: keep full Linux coverage, only run cross-OS if OS-sensitive files changed.
-              tmp_out=$(mktemp)
-              python3 scripts/select_tests.py --base "$BASE_SHA" --head HEAD --github-output "$tmp_out"
-              sed -e 's/^mode=.*/mode=full/' -e 's/^test_files=.*/test_files=/' "$tmp_out" >> "$GITHUB_OUTPUT"
-              rm -f "$tmp_out"
-            else
-              python3 scripts/select_tests.py --base "$BASE_SHA" --head HEAD --github-output "$GITHUB_OUTPUT"
-            fi
+          merged_tree=$(git rev-parse 'HEAD^{tree}') || merged_tree=""
+          tested_tree=$(git rev-parse 'FETCH_HEAD^{tree}') || tested_tree=""
+          if [ -n "$merged_tree" ] && [ "$merged_tree" = "$tested_tree" ]; then
+            echo "Same tree as PR #$pr's head, which passed the required checks: skipping."
+            echo "already-tested=true" >> "$GITHUB_OUTPUT"
           else
-            {
-              echo "mode=full"
-              echo "code_changed=true"
-              echo "deps_changed=true"
-              echo "packaging_changed=true"
-              echo "cross_os_changed=true"
-              echo "test_files="
-            } >> "$GITHUB_OUTPUT"
+            echo "Tree differs from PR #$pr's head (main moved under it): testing."
           fi
+
+  test:
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    needs: merged
+    # Runs unless the PR is a draft or the merge was already tested. A failed
+    # or skipped "merged" job leaves the output empty, which means test. A
+    # skipped matrix job reports its unexpanded name, so a draft never shows
+    # the six required check names as passed.
+    if: >-
+      ${{ !cancelled()
+          && !(github.event_name == 'pull_request' && github.event.pull_request.draft)
+          && needs.merged.outputs.already-tested != 'true' }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Full Python coverage on Linux; one job each on macOS and Windows at
+        # the newest Python. Those runners start slower (and bill at 10x / 2x
+        # if the repo is ever private; public-repo runners are free).
+        os: [ubuntu-latest]
+        python-version: ["3.10", "3.12", "3.14"]
+        include:
+          - os: macos-latest
+            python-version: "3.14"
+          - os: windows-latest
+            python-version: "3.14"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package
+        shell: bash
+        run: |
+          uv sync --frozen
+          # Seed pip into the uv-created venv: `uv sync` does not install pip, but
+          # the "Wheel install smoke" / "Source distribution smoke" steps invoke
+          # `python -m pip` and `python -m build`.
+          uv pip install pip
+          # Put the venv on PATH for later steps. uv places entry-point scripts in
+          # .venv/Scripts on Windows and .venv/bin elsewhere. The previous form only
+          # handled bin and, under the default Windows pwsh shell, silently no-op'd
+          # (`>> $GITHUB_PATH` is not `$env:GITHUB_PATH` in pwsh), leaving Windows on
+          # the base interpreter without the installed package. shell: bash + RUNNER_OS
+          # makes activation work on every runner.
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cygpath -w "$PWD/.venv/Scripts" >> "$GITHUB_PATH"
+          else
+            echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          fi
+
+
+      # Single runner: pytest (includes former unittest modules via collection).
+      - name: Pytest with coverage
+        run: |
+          uv pip install '.[test]'
+          python -W error::ResourceWarning -m pytest tests/ -m "not live" --cov=bambu_cli --cov-report=term-missing --cov-fail-under=92
+      - name: Syntax smoke
+        # Auto-discovers bambu_cli/**/*.py (see scripts/syntax_smoke.py).
+        run: python scripts/syntax_smoke.py
+
+      - name: CI workflow smoke
+        run: python tests/ci_workflow_smoke.py
+
+      - name: Clean generated artifacts before release readiness
+        run: |
+          # root.rglob('__pycache__')
+          # bambu_cli.egg-info
+          # 'build', 'dist', 'wheelhouse'
+          python scripts/clean_artifacts.py
+
+      - name: Release readiness smoke
+        run: python tests/release_readiness_smoke.py
+
+      - name: Python compatibility smoke
+        run: python tests/python_compat_smoke.py
+
+      - name: Dependency resolution smoke
+        run: python tests/dependency_resolution_smoke.py
+
+      - name: Privacy smoke
+        run: python tests/privacy_smoke.py
+
+      - name: CLI help smoke tests
+        # Subcommands derived from build_parser() (see scripts/cli_help_smoke.py).
+        run: |
+          python scripts/cli_help_smoke.py
+          plate --help
+          plate --version
+
+      - name: Installed CLI agent smoke
+        env:
+          BAMBU_CLI: plate
+        run: python tests/agent_cli_smoke.py
+
+      - name: Wheel install smoke
+        env:
+          BAMBU_CLI: plate
+        run: |
+          python -m pip wheel . -w wheelhouse
+          python -m pip install --force-reinstall --no-deps --no-index --find-links wheelhouse platecli
+          plate --help
+          python tests/agent_cli_smoke.py
+
+      - name: Source distribution smoke
+        run: |
+          python -m pip install build
+          python -m build --sdist --wheel --outdir dist
+          python tests/package_contents_smoke.py
+          python tests/python_compat_smoke.py
+          python tests/privacy_smoke.py --include-dist
 
   lint:
     name: Lint (ruff + bandit)
-    needs: changes
-    # Runs on drafts too so static feedback stays immediate.
-    if: >-
-      ${{ !cancelled()
-          && needs.changes.outputs.already_tested != 'true'
-          && needs.changes.outputs.mode != 'skip' }}
+    needs: merged
+    # Not skipped on drafts: a skipped job reports success under this fixed
+    # name, which is a required check, and could sit beside a real failure on
+    # the same commit. Lint is one quick Linux job; the matrix is the cost.
+    if: ${{ !cancelled() && needs.merged.outputs.already-tested != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-      - name: Cache ruff and mypy
-        if: needs.changes.outputs.code_changed == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/ruff
-            .mypy_cache
-          key: ${{ runner.os }}-lint-${{ hashFiles('pyproject.toml', 'bambu_cli/**/*.py') }}
-          restore-keys: |
-            ${{ runner.os }}-lint-
-      # Always cheap (<2s) and catch workflow/doc/privacy regressions on every PR.
-      - name: CI workflow smoke
-        run: python tests/ci_workflow_smoke.py
-      - name: Privacy smoke
-        run: python tests/privacy_smoke.py
-      - name: Release readiness smoke
-        run: python tests/release_readiness_smoke.py
       # Lint tool versions are pinned so a new upstream release cannot red a
       # contributor's unrelated PR. Bump deliberately (and fix the new findings
       # in that same PR). Keep AGENTS.md / CONTRIBUTING.md notes in sync.
       - name: ruff (blocking, correctness rules only)
-        if: needs.changes.outputs.code_changed == 'true'
         run: uvx ruff@0.16.0 check bambu_cli
       - name: ruff format (blocking, style consistency)
-        if: needs.changes.outputs.code_changed == 'true'
         run: uvx ruff@0.16.0 format --check bambu_cli
       - name: bandit (blocking medium+)
-        if: needs.changes.outputs.code_changed == 'true'
         run: uvx bandit@1.9.4 -c pyproject.toml -r bambu_cli -ll
       - name: pip-audit (blocking high+)
-        if: needs.changes.outputs.deps_changed == 'true' || needs.changes.outputs.run_full_matrix == 'true'
         run: |
           uv export --frozen --no-emit-project --format requirements-txt > audit-requirements.txt
           uvx pip-audit@2.10.1 -r audit-requirements.txt
       - name: mypy (blocking; full bambu_cli package, check_untyped_defs)
-        if: needs.changes.outputs.code_changed == 'true'
         run: uvx mypy@2.3.0 -p bambu_cli
       - name: no test-awareness in production code (blocking)
-        if: needs.changes.outputs.code_changed == 'true'
         run: |
           if grep -rnE 'isinstance\([^)]*\bMock\b|["'"'"']unittest["'"'"'] in sys\.modules|^\s*(import|from)\s+(unittest|pytest|mock)\b' bambu_cli/; then
             echo "::error::Test-awareness branch found in production code (see the Writing tests section of CONTRIBUTING.md)."
             exit 1
           fi
       - name: sys.exit only at CLI entry (blocking)
-        if: needs.changes.outputs.code_changed == 'true'
         run: |
           if grep -rnE 'sys\.exit\(' bambu_cli/ | grep -v 'bambu_cli/cli.py' | grep -v 'bambu_cli/errors.py'; then
             echo "::error::sys.exit found outside cli entry (domain code must raise BambuError/abort)."
             exit 1
           fi
       - name: no mockable decorator (blocking)
-        if: needs.changes.outputs.code_changed == 'true'
         run: |
           if grep -rnE '@mockable|def mockable' bambu_cli/; then
             echo "::error::@mockable/test indirection found in production code."
             exit 1
           fi
       - name: JSON schemas match their contracts (blocking)
-        if: needs.changes.outputs.code_changed == 'true'
+        # docs/schemas/*.json is generated from bambu_cli/contracts/. This is
+        # the anti-drift gate: edit a payload, regenerate, commit both.
+        #
+        # Pinned to 3.12 on purpose. The generator needs 3.10+ to evaluate the
+        # contracts' `X | None` annotations, and pydantic is only installed
+        # above that floor (see the marker in pyproject). The package requires
+        # Python >=3.10 — that floor is covered by the test matrix.
         run: uv run --python 3.12 --with pydantic python scripts/gen_schemas.py --check
       - name: layer boundaries (blocking)
-        if: needs.changes.outputs.code_changed == 'true'
+        # Directories alone never held: protocols/, slicer/ and download/ already
+        # existed as packages and still drifted (slicer imported a private FTPS
+        # helper). See the rank table in scripts/check_layers.py.
         run: python scripts/check_layers.py
-      - name: Syntax smoke
-        if: needs.changes.outputs.code_changed == 'true'
-        run: python scripts/syntax_smoke.py
-      - name: Python compatibility smoke
-        if: needs.changes.outputs.code_changed == 'true'
-        run: python tests/python_compat_smoke.py
-      - name: Dependency resolution smoke
-        if: needs.changes.outputs.code_changed == 'true'
-        run: python tests/dependency_resolution_smoke.py
-
-  test:
-    name: Python 3.14 on ubuntu-latest
-    needs: changes
-    if: >-
-      ${{ !cancelled()
-          && !(github.event_name == 'pull_request' && github.event.pull_request.draft)
-          && needs.changes.outputs.already_tested != 'true'
-          && needs.changes.outputs.mode != 'skip' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.14"
-      - name: Install package
-        shell: bash
+      - name: security + contract markers smoke
         run: |
-          uv sync --frozen --extra test
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Pytest (full suite with coverage)
-        if: needs.changes.outputs.mode == 'full' || needs.changes.outputs.run_full_matrix == 'true'
-        run: python -W error::ResourceWarning -m pytest -n auto --dist=worksteal tests/ -m "not live" --cov=bambu_cli --cov-report=term-missing --cov-fail-under=92
-      - name: Pytest (diff-affected tests)
-        if: needs.changes.outputs.mode != 'full' && needs.changes.outputs.run_full_matrix != 'true'
-        env:
-          TEST_FILES: ${{ needs.changes.outputs.test_files }}
-        run: |
-          read -r -a files <<< "$TEST_FILES"
-          python -W error::ResourceWarning -m pytest -n auto --dist=worksteal --no-cov -m "not live" "${files[@]}"
-      - name: CLI help smoke tests
-        if: needs.changes.outputs.code_changed == 'true'
-        run: |
-          python scripts/cli_help_smoke.py
-          plate --help
-          plate --version
-      - name: Clean generated artifacts before release readiness
-        if: needs.changes.outputs.packaging_changed == 'true' || needs.changes.outputs.run_full_matrix == 'true'
-        run: |
-          # root.rglob('__pycache__')
-          # bambu_cli.egg-info
-          # 'build', 'dist', 'wheelhouse'
-          python scripts/clean_artifacts.py
-      - name: Wheel install smoke
-        if: needs.changes.outputs.packaging_changed == 'true' || needs.changes.outputs.run_full_matrix == 'true'
-        env:
-          BAMBU_CLI: plate
-        run: |
-          uv pip install pip build
-          python -m pip wheel . -w wheelhouse
-          python -m pip install --force-reinstall --no-deps --no-index --find-links wheelhouse platecli
-          plate --help
-          python tests/agent_cli_smoke.py
-      - name: Source distribution smoke
-        if: needs.changes.outputs.packaging_changed == 'true' || needs.changes.outputs.run_full_matrix == 'true'
-        run: |
-          python -m build --sdist --wheel --outdir dist
-          python tests/package_contents_smoke.py
-          python tests/python_compat_smoke.py
-          python tests/privacy_smoke.py --include-dist
-
-  compat-py310:
-    name: Python 3.10 on ubuntu-latest
-    needs: changes
-    if: >-
-      ${{ !cancelled()
-          && !(github.event_name == 'pull_request' && github.event.pull_request.draft)
-          && needs.changes.outputs.already_tested != 'true'
-          && (needs.changes.outputs.code_changed == 'true' || needs.changes.outputs.run_full_matrix == 'true') }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.10"
-      - name: Install package
-        shell: bash
-        run: |
-          uv sync --frozen --extra test
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Pytest (full suite)
-        if: needs.changes.outputs.mode == 'full' || needs.changes.outputs.run_full_matrix == 'true'
-        run: python -W error::ResourceWarning -m pytest -n auto --dist=worksteal --no-cov tests/ -m "not live"
-      - name: Pytest (diff-affected tests)
-        if: needs.changes.outputs.mode != 'full' && needs.changes.outputs.run_full_matrix != 'true'
-        env:
-          TEST_FILES: ${{ needs.changes.outputs.test_files }}
-        run: |
-          read -r -a files <<< "$TEST_FILES"
-          python -W error::ResourceWarning -m pytest -n auto --dist=worksteal --no-cov -m "not live" "${files[@]}"
-
-  compat-os:
-    name: Python 3.14 on ${{ matrix.os }}
-    needs: changes
-    if: >-
-      ${{ !cancelled()
-          && !(github.event_name == 'pull_request' && github.event.pull_request.draft)
-          && needs.changes.outputs.already_tested != 'true'
-          && (needs.changes.outputs.cross_os_changed == 'true' || needs.changes.outputs.run_full_matrix == 'true') }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: ${{ github.event_name == 'pull_request' }}
-      matrix:
-        os: [windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: "3.14"
-      - name: Install package
-        shell: bash
-        run: |
-          uv sync --frozen --extra test
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cygpath -w "$PWD/.venv/Scripts" >> "$GITHUB_PATH"
-          else
-            echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          fi
-      - name: Pytest (full suite)
-        if: needs.changes.outputs.mode == 'full' || needs.changes.outputs.run_full_matrix == 'true'
-        run: python -W error::ResourceWarning -m pytest -n auto --dist=worksteal --no-cov tests/ -m "not live"
-      - name: Pytest (diff-affected tests)
-        if: needs.changes.outputs.mode != 'full' && needs.changes.outputs.run_full_matrix != 'true'
-        env:
-          TEST_FILES: ${{ needs.changes.outputs.test_files }}
-        run: |
-          read -r -a files <<< "$TEST_FILES"
-          python -W error::ResourceWarning -m pytest -n auto --dist=worksteal --no-cov -m "not live" "${files[@]}"
-      - name: Installed CLI agent smoke (full matrix)
-        if: needs.changes.outputs.run_full_matrix == 'true'
-        env:
-          BAMBU_CLI: plate
-        run: |
-          plate --help
-          plate --version
-          python tests/agent_cli_smoke.py
+          uv sync --frozen
+          uv pip install '.[test]'
+          uv run python -m pytest tests/ -q -m "security or contract" --tb=line

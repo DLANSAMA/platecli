@@ -18,6 +18,8 @@ if TYPE_CHECKING:
         _cmd_download,
         _response_header,
         _response_url,
+        emit_file_catalog,
+        inspect_source_catalog,
     )
     from bambu_cli.download.extract import (
         _archive_member_exceeded_limit_message,
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
         _is_archive_download,
         _is_zip_content_type,
         _select_zip_model_member,
+        list_zip_files,
     )
     from bambu_cli.download.html_links import (
         _is_html_content_type,
@@ -90,6 +93,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "_cmd_download": ("bambu_cli.download.downloader", "_cmd_download"),
     "_response_header": ("bambu_cli.download.downloader", "_response_header"),
     "_response_url": ("bambu_cli.download.downloader", "_response_url"),
+    "emit_file_catalog": ("bambu_cli.download.downloader", "emit_file_catalog"),
+    "inspect_source_catalog": ("bambu_cli.download.downloader", "inspect_source_catalog"),
     "_archive_member_exceeded_limit_message": (
         "bambu_cli.download.extract",
         "_archive_member_exceeded_limit_message",
@@ -99,6 +104,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "_is_archive_download": ("bambu_cli.download.extract", "_is_archive_download"),
     "_is_zip_content_type": ("bambu_cli.download.extract", "_is_zip_content_type"),
     "_select_zip_model_member": ("bambu_cli.download.extract", "_select_zip_model_member"),
+    "list_zip_files": ("bambu_cli.download.extract", "list_zip_files"),
     "_is_html_content_type": ("bambu_cli.download.html_links", "_is_html_content_type"),
     "_ModelLinkParser": ("bambu_cli.download.html_links", "_ModelLinkParser"),
     "_resolve_html_model_link": ("bambu_cli.download.html_links", "_resolve_html_model_link"),
@@ -203,7 +209,10 @@ __all__ = [
     "_validate_http_url_or_exit",
     "_validate_max_download_mb_or_exit",
     "build_safe_opener",
+    "emit_file_catalog",
+    "inspect_source_catalog",
     "is_printables_url",
+    "list_zip_files",
     "platecli_user_agent",
     "polite_open",
     "resolve_printables_url",

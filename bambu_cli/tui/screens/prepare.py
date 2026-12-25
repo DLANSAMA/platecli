@@ -38,7 +38,7 @@ from typing import Any
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal
 from textual.screen import Screen
 from textual.widgets import Button, Checkbox, Footer, Input, Label, RadioButton, RadioSet, Static
 
@@ -51,11 +51,16 @@ from bambu_cli.interactive.core import (
     AmsInventory,
     AmsTrayOption,
     SliceOverrides,
+    active_printer_capabilities,
+    ams_feed_slot,
     detect_ams_inventory,
     feed_line,
     make_workdir,
+    match_ams_tray_for_material,
+    needs_catalog_inspection,
     normalize_source_text,
     slicer_preflight_problem,
+    source_requires_slicing,
     state_matches_prepare_inputs,
     under_workdir,
     validate_source,
@@ -63,14 +68,17 @@ from bambu_cli.interactive.core import (
 from bambu_cli.mesh.render import RGB
 from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.paths import expand_path
+from bambu_cli.printer_models import PrinterCapabilities
 from bambu_cli.textsafe import display_safe
 from bambu_cli.tui.form_focus import (
     FormScroll,
+    ReadOnlyScroll,
     apply_form_errors,
     clear_field_error,
     focus_initial_control,
     restore_focus_to_enabled,
 )
+from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY, ORIENT_KEY, QUIT_KEY, REFRESH_KEY, SETTINGS_KEY
 from bambu_cli.tui.orient_model import DEFAULT_REQUEST, pose_line
 from bambu_cli.tui.services import PrepareResult, carry_fetched_model, needs_fetch
 from bambu_cli.tui.widgets.busy import BusyStatus
@@ -92,6 +100,15 @@ _RESULTS_PLACEHOLDER = (
 TWO_COLUMN_MIN_WIDTH = 100
 _PRESLICED_SETTINGS_CAVEAT = "Settings unavailable — pre-sliced file, material and slice settings are not applied."
 _PRESLICED_ORIENT_CAVEAT = "Pre-sliced file: its orientation is fixed in the G-code."
+_DUAL_NOZZLE_SETTINGS_CAVEAT = "Settings unavailable — dual-nozzle printer (upload-only mode)."
+_DUAL_NOZZLE_ORIENT_CAVEAT = "Orientation unavailable — dual-nozzle printer (upload-only mode)."
+_SLICE_ONLY_SELECTORS: tuple[str, ...] = (
+    "#material-set",
+    "#quality-set",
+    "#supports-check",
+    "#orient-button",
+    "#settings-button",
+)
 _TRACKED_ERROR_IDS: tuple[str, ...] = ("source-input",)
 _SLICER_MISSING_NOTICE = (
     "OrcaSlicer not found — pre-sliced .gcode and .gcode.3mf files still print; "
@@ -107,9 +124,9 @@ class PreflightErrorScreen(Screen):
     """
 
     BINDINGS = [
-        ("escape", "back", "Back"),
-        ("f1", "app.help", "Help"),
-        Binding("ctrl+q", "quit", "Quit", priority=True),
+        (BACK_KEY, "back", "Back"),
+        (HELP_KEY, "app.help", "Help"),
+        Binding(QUIT_KEY, "quit", "Quit", priority=True),
     ]
 
     def __init__(self, problem: str) -> None:
@@ -118,7 +135,7 @@ class PreflightErrorScreen(Screen):
 
     def compose(self) -> ComposeResult:
         yield TopBar("New print", id="topbar")
-        with VerticalScroll(id="preflight-body"):
+        with ReadOnlyScroll(id="preflight-body"):
             yield Static("Not ready to prepare a print", id="preflight-title")
             yield Static(self._problem, id="preflight-problem", markup=False)
             yield Static(_SETUP_HINT, id="preflight-hint")
@@ -140,10 +157,11 @@ class PrepareScreen(Screen):
     # F1 rather than "?" for help here: the source box has focus most of the
     # time and a text input rightly swallows a printable "?".
     BINDINGS = [
-        ("escape", "back", "Back"),
-        ("ctrl+s", "settings", "Settings"),
-        ("ctrl+o", "orient", "Orient"),
-        ("f1", "app.help", "Help"),
+        (BACK_KEY, "back", "Back"),
+        (REFRESH_KEY, "refresh", "Refresh AMS"),
+        (SETTINGS_KEY, "settings", "Settings"),
+        (ORIENT_KEY, "orient", "Orient"),
+        (HELP_KEY, "app.help", "Help"),
     ]
 
     def __init__(self, args: argparse.Namespace, deps: Any) -> None:
@@ -169,6 +187,7 @@ class PrepareScreen(Screen):
         self._feed_detection_button: RadioButton | None = None
         self._feed_options: list[AmsTrayOption | None] = []
         self._has_feed_inventory = False
+        self._external_spool_pinned = False
         # Set while the confirm modal owns the run, so a "back" outcome can put
         # the preview (and the workdir handle) back exactly as it was.
         self._handed_result: PrepareResult | None = None
@@ -179,10 +198,14 @@ class PrepareScreen(Screen):
         # is the default pose, as ``plate slice`` without flags.
         self.orientation: Any = None
         self._pose_draws = 0  # bumped per picture of the sliced pose; a stale one is dropped
-        # (source, model path, workdir) of the model the last fetch or prepare
-        # produced, so posing it or slicing it again needs no second download.
-        self._fetched: tuple[str, str, str | None] | None = None
+        # (source, selected_file, model path, workdir) of the model the last
+        # fetch or prepare produced, so posing it or slicing it again needs no
+        # second download.
+        self._fetched: tuple[str, str | None, str, str | None] | None = None
         self._fetching = False
+        self._inspecting = False
+        self._selected_file: str | None = None
+        self._selected_file_source: str | None = None
         # The source ``orientation`` was chosen for: a pose picked for one model
         # means nothing for another, so a new source starts on the default.
         self._orientation_source: str | None = None
@@ -191,6 +214,7 @@ class PrepareScreen(Screen):
         # from a cancelled worker is ignored and its workdir cleaned up safely.
         self._run_token = 0
         self._active_control: OperationControl | None = None
+        self._capabilities: PrinterCapabilities = active_printer_capabilities()
 
     # --- composition --------------------------------------------------------
 
@@ -254,7 +278,8 @@ class PrepareScreen(Screen):
                 # where it read as part of the preview.
                 yield Static("", id="settings-summary", markup=False)
                 yield Static("", id="orient-summary", markup=False)
-            with FormScroll(id="prepare-output"):
+                yield Static("", id="file-summary", markup=False)
+            with FormScroll(id="prepare-output", focus_when_overflowing=True):
                 yield BusyStatus(id="prepare-busy")
                 yield Static(_RESULTS_PLACEHOLDER, id="prepare-status", markup=False)
                 yield Button("Cancel", id="cancel-button", variant="error", compact=True, disabled=True)
@@ -292,7 +317,13 @@ class PrepareScreen(Screen):
         from bambu_cli.context import current_settings
 
         settings = current_settings()
+        self._capabilities = active_printer_capabilities(settings)
         focus_initial_control(self, "#source-input")
+        if not self._capabilities.can_start_print:
+            self.query_one("#print-button", Button).label = "Upload…"
+        if not self._capabilities.can_slice:
+            self._apply_upload_only_mode()
+            return
         # Slicer preflight probes the filesystem and can unpack OrcaSlicer's
         # packed .opc profile cache on first run; keep it off the UI thread so
         # the screen mounts and accepts input immediately.
@@ -305,13 +336,23 @@ class PrepareScreen(Screen):
         )
         # The AMS read blocks on MQTT; do it off the UI thread and apply the
         # pre-selection when (and only when) it comes back with a known material.
-        self.run_worker(
-            self._detect_worker,
-            thread=True,
-            exclusive=True,
-            group="ams-detect",
-            exit_on_error=False,
+        self.refresh_status()
+
+    def _apply_upload_only_mode(self) -> None:
+        """Show dual-nozzle upload-only notice and lock slice-only controls."""
+        notice = self.query_one("#slicer-notice", Static)
+        notice_text = self._capabilities.slice_refusal or (
+            "Upload-only mode: this dual-nozzle printer accepts pre-sliced .gcode and .gcode.3mf files only."
         )
+        notice.update(f"Upload-only mode — {notice_text}")
+        notice.set_class(True, "shown")
+        self._lock_slice_controls_for_capability()
+
+    def _lock_slice_controls_for_capability(self) -> None:
+        for selector in _SLICE_ONLY_SELECTORS:
+            self.query_one(selector).disabled = True
+        self.query_one("#settings-summary", Static).update(_DUAL_NOZZLE_SETTINGS_CAVEAT)
+        self.query_one("#orient-summary", Static).update(_DUAL_NOZZLE_ORIENT_CAVEAT)
 
     def on_unmount(self) -> None:
         # The prepare run owns a temp workdir; leaving the screen must not leak
@@ -338,10 +379,13 @@ class PrepareScreen(Screen):
             "#orient-button",
             "#settings-button",
         ):
-            self.query_one(selector).disabled = busy
+            disabled = busy or (not self._capabilities.can_slice and selector in _SLICE_ONLY_SELECTORS)
+            self.query_one(selector).disabled = disabled
         cancel_btn = self.query_one("#cancel-button", Button)
         cancel_btn.set_class(busy, "shown")
         cancel_btn.disabled = not busy
+        if busy:
+            restore_focus_to_enabled(self, "#cancel-button", scroll_visible=False)
 
     def _on_worker_progress(self, token: int, stage: str, percent: int | None, detail: str | None) -> None:
         try:
@@ -374,13 +418,14 @@ class PrepareScreen(Screen):
         self._discard_workdir()
         self.query_one("#print-button", Button).disabled = True
         self.query_one("#prepare-status", Static).update("Cancelled.")
+        restore_focus_to_enabled(self, "#prepare-button", "#source-input")
 
     def _discard_workdir(self) -> None:
         """Delete the temp workdir this screen created, if it still owns one."""
         workdir = self._workdir
         self._workdir = None
         self.result = None
-        if self._fetched is not None and self._fetched[2] is not None:
+        if self._fetched is not None and self._fetched[3] is not None:
             self._fetched = None  # it lived in the workdir going away
         if workdir:
             self._deps.get_pipeline().cleanup_workdir(workdir)
@@ -408,7 +453,7 @@ class PrepareScreen(Screen):
         status.update(message)
         self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
         if had_focus:
-            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input", scroll_visible=False)
 
     # --- slicer preflight ---------------------------------------------------
 
@@ -417,7 +462,7 @@ class PrepareScreen(Screen):
         self.app.call_from_thread(self._apply_slicer_preflight, problem)
 
     def _apply_slicer_preflight(self, problem: str | None) -> None:
-        if self._left_screen or not problem:
+        if self._left_screen or not problem or not self._capabilities.can_slice:
             return
         notice = self.query_one("#slicer-notice", Static)
         notice.update(_SLICER_MISSING_NOTICE)
@@ -425,16 +470,62 @@ class PrepareScreen(Screen):
 
     # --- AMS detection ------------------------------------------------------
 
+    def action_refresh(self) -> None:
+        """Re-read AMS trays on demand (``ctrl+r``)."""
+        self.refresh_status()
+
+    def refresh_status(self) -> None:
+        """Re-read AMS trays/material off the UI thread."""
+        if self._left_screen or self._preparing or self._fetching:
+            return
+        self.run_worker(
+            self._detect_worker,
+            thread=True,
+            exclusive=True,
+            group="ams-detect",
+            exit_on_error=False,
+        )
+
     def _detect_worker(self) -> None:
         detector = self._deps.get_ams_detector()
         inventory = detect_ams_inventory(detector, self._args, retries=0)
-        self.app.call_from_thread(self._apply_detection, inventory)
+        try:
+            self.app.call_from_thread(self._apply_detection, inventory)
+        except RuntimeError:
+            pass
 
-    def _apply_detection(self, inventory: AmsInventory) -> None:
+    def _result_ams_is_stale(self, inventory: AmsInventory) -> bool:
+        """True when a prepared AMS-fed result references a tray that disappeared or changed."""
+        if self.result is None:
+            return False
+        state = self.result.state
+        slot = ams_feed_slot(state)
+        if slot is None:
+            return False
+        expected = (state.selected_ams_material or state.detected_ams_material or state.material or "").strip().upper()
+        if inventory.from_inventory:
+            tray = next((item for item in inventory.trays if item.slot == slot), None)
+            if tray is None:
+                return True
+            return tray.material_type.strip().upper() != expected
+        return inventory.detected_slot != slot or (inventory.detected_material or "").strip().upper() != expected
+
+    async def _apply_detection(self, inventory: AmsInventory) -> None:
         if self._left_screen:
             return
+        had_feed_inventory = self._has_feed_inventory
+        previous_tray = self.selected_tray() if had_feed_inventory else None
+        previous_external = had_feed_inventory and previous_tray is None
+
         self._detected_material = inventory.detected_material
         self._detected_slot = inventory.detected_slot
+
+        for name in MATERIAL_CHOICES:
+            self.query_one(f"#material-{name.lower()}", RadioButton).label = _material_label(name, detected=False)
+
+        if self._result_ams_is_stale(inventory):
+            self._invalidate_result("AMS changed — prepare again for the loaded filament.")
+
         user_busy = (
             self._material_touched
             or self._feed_touched
@@ -442,11 +533,51 @@ class PrepareScreen(Screen):
             or self.result is not None
             or self._handed_result is not None
         )
+
+        selected_default_tray: AmsTrayOption | None = None
         if inventory.trays:
             self._has_feed_inventory = True
             self._feed_options = [*inventory.trays, None]
             active_tray = next((tray for tray in inventory.trays if tray.active), None)
-            default_slot = active_tray.slot if (active_tray is not None and not user_busy) else None
+            default_slot: int | None = None
+            if had_feed_inventory:
+                if previous_external:
+                    default_slot = None
+                elif previous_tray is not None:
+                    matching_prev = next(
+                        (
+                            tray
+                            for tray in inventory.trays
+                            if tray.slot == previous_tray.slot
+                            and tray.material_type.strip().upper() == previous_tray.material_type.strip().upper()
+                        ),
+                        None,
+                    )
+                    if matching_prev is not None:
+                        default_slot = matching_prev.slot
+                    else:
+                        reconciled = match_ams_tray_for_material(
+                            inventory.trays,
+                            self.selected_material(),
+                            preferred_slot=previous_tray.slot,
+                        )
+                        if reconciled is not None:
+                            default_slot = reconciled.slot
+                        elif not user_busy:
+                            selected_default_tray = (
+                                active_tray
+                                or match_ams_tray_for_material(inventory.trays, inventory.detected_material)
+                                or inventory.trays[0]
+                            )
+                            default_slot = selected_default_tray.slot
+            elif not user_busy:
+                selected_default_tray = (
+                    active_tray
+                    or match_ams_tray_for_material(inventory.trays, inventory.detected_material)
+                    or inventory.trays[0]
+                )
+                default_slot = selected_default_tray.slot
+
             buttons: list[RadioButton] = [
                 RadioButton(
                     _tray_radio_label(tray),
@@ -463,28 +594,51 @@ class PrepareScreen(Screen):
             )
             self._feed_detection_button = default_btn
             feed_set = self.query_one("#feed-set", RadioSet)
-            feed_set.remove_children()
-            feed_set.mount(*buttons)
+            await feed_set.remove_children()
+            if self._left_screen:
+                return
+            await feed_set.mount(*buttons)
+            if self._left_screen:
+                return
             default_btn.value = True
             self.query_one("#feed-label", Label).set_class(True, "shown")
             feed_set.set_class(True, "shown")
+        elif inventory.from_inventory and had_feed_inventory:
+            self._has_feed_inventory = False
+            self._feed_options = []
+            self._external_spool_pinned = False
+            feed_set = self.query_one("#feed-set", RadioSet)
+            await feed_set.remove_children()
+            if self._left_screen:
+                return
+            self.query_one("#feed-label", Label).set_class(False, "shown")
+            feed_set.set_class(False, "shown")
+
         material = inventory.detected_material
-        if material is None:
-            return
-        button = self.query_one(f"#material-{material.lower()}", RadioButton)
-        # Always tag what the AMS reports, even when we leave the choice alone.
-        button.label = _material_label(material, detected=True)
-        if user_busy:
-            # The user already chose, or a prepare has already started/finished,
-            # while the (blocking) AMS read was in flight — silently flipping
-            # their material would mismatch or slice the wrong filament profile.
-            return
-        # Remember the button we are about to press so the Changed message this
-        # produces is not mistaken for a user interaction (Textual delivers it
-        # asynchronously, so a transient flag around the assignment would be
-        # cleared long before the handler runs).
-        self._detection_button = button
-        button.value = True
+        if material is not None:
+            button = self.query_one(f"#material-{material.lower()}", RadioButton)
+            # Always tag what the AMS reports, even when we leave the choice alone.
+            button.label = _material_label(material, detected=True)
+            if user_busy:
+                # The user already chose, or a prepare has already started/finished,
+                # while the (blocking) AMS read was in flight — silently flipping
+                # their material would mismatch or slice the wrong filament profile.
+                return
+            # Remember the button we are about to press so the Changed message this
+            # produces is not mistaken for a user interaction (Textual delivers it
+            # asynchronously, so a transient flag around the assignment would be
+            # cleared long before the handler runs).
+            self._detection_button = button
+            button.value = True
+        elif (
+            not user_busy
+            and selected_default_tray is not None
+            and selected_default_tray.preset is not None
+            and self.selected_material() != selected_default_tray.preset
+        ):
+            button = self.query_one(f"#material-{selected_default_tray.preset.lower()}", RadioButton)
+            self._detection_button = button
+            button.value = True
 
     def _sync_feed_to_prepared_result(self, chosen: AmsTrayOption | None) -> None:
         """Update the prepared preview's Feed row in place when only the tray changed."""
@@ -520,6 +674,7 @@ class PrepareScreen(Screen):
             self._feed_detection_button = None
             self._feed_touched = True
             chosen = self.selected_tray()
+            self._external_spool_pinned = chosen is None
             if chosen is not None and chosen.preset is not None and self.selected_material() != chosen.preset:
                 button = self.query_one(f"#material-{chosen.preset.lower()}", RadioButton)
                 # Textual's RadioSet posts Changed from inside ``prevent(RadioButton.Changed)``,
@@ -539,11 +694,27 @@ class PrepareScreen(Screen):
                 return
             self._detection_button = None
             self._material_touched = True
-            if self._has_feed_inventory:
+            if self._has_feed_inventory and not self._external_spool_pinned:
+                trays = [tray for tray in self._feed_options if tray is not None]
                 chosen = self.selected_tray()
-                if chosen is not None and chosen.preset is not None and self.selected_material() != chosen.preset:
-                    external_btn = self.query_one("#feed-external", RadioButton)
-                    self.call_after_refresh(partial(self._select_synced_button, external_btn, is_feed=True))
+                preferred_slot = chosen.slot if chosen is not None else None
+                matched = match_ams_tray_for_material(
+                    trays,
+                    self.selected_material(),
+                    preferred_slot=preferred_slot,
+                )
+                target_id = f"#feed-slot-{matched.slot}" if matched is not None else "#feed-external"
+                current_id = f"#feed-slot-{chosen.slot}" if chosen is not None else "#feed-external"
+                if target_id != current_id:
+                    target_btn = self.query_one(target_id, RadioButton)
+                    self.call_after_refresh(partial(self._select_synced_button, target_btn, is_feed=True))
+                    if (
+                        not self._preparing
+                        and not self._fetching
+                        and self.result is not None
+                        and not getattr(self.result.state, "sliced", False)
+                    ):
+                        self._sync_feed_to_prepared_result(matched)
             if (
                 not self._preparing
                 and not self._fetching
@@ -610,9 +781,14 @@ class PrepareScreen(Screen):
         clear_field_error(event.input)
         if event.input.id == "source-input":
             self.query_one("#source-error", Static).update("")
+            if event.value.strip() != (self._selected_file_source or ""):
+                self._selected_file = None
+                self._selected_file_source = None
+                self.query_one("#file-summary", Static).update("")
             if (
                 not self._preparing
                 and not self._fetching
+                and not self._inspecting
                 and self.result is not None
                 and event.value.strip() != (getattr(self.result.state, "source", None) or "")
             ):
@@ -650,6 +826,8 @@ class PrepareScreen(Screen):
         """
         if self._preparing or self._fetching:
             return "Preparing — settings can be changed once it finishes."
+        if not self._capabilities.can_slice:
+            return _DUAL_NOZZLE_SETTINGS_CAVEAT
         if self.result is not None and not getattr(self.result.state, "sliced", False):
             return _PRESLICED_SETTINGS_CAVEAT
         return None
@@ -682,19 +860,82 @@ class PrepareScreen(Screen):
     # --- orientation ----------------------------------------------------------
 
     def _fetched_for(self, source: str) -> str | None:
-        """The model already fetched for ``source`` and still on disk, or None."""
+        """The model already fetched for ``(source, self._selected_file)`` and still on disk, or None."""
         fetched = self._fetched
-        if fetched is None or fetched[0] != source:
+        if fetched is None or fetched[0] != source or fetched[1] != self._selected_file:
             return None
-        _source, model_path, workdir = fetched
+        _source, _selected, model_path, workdir = fetched
         if workdir is not None and workdir != self._workdir:
             return None  # handed to the confirm modal, or deleted
         return model_path if os.path.isfile(model_path) else None
 
+    def _needs_file_pick(self, source: str) -> bool:
+        """True when *source* should be inspected for multiple selectable files before running."""
+        if self._selected_file_source == source:
+            return False
+        if not needs_catalog_inspection(source):
+            return False
+        return hasattr(self._deps.get_pipeline(), "inspect_files")
+
+    def _start_catalog_inspect(self, source: str, next_action: str) -> None:
+        self._inspecting = True
+        self.query_one("#prepare-button", Button).disabled = True
+        self.query_one("#prepare-status", Static).update("Checking files in source…")
+        self.run_worker(
+            partial(self._inspect_worker, source, next_action),
+            thread=True,
+            exclusive=True,
+            group="prepare",
+            exit_on_error=False,
+        )
+
+    def _inspect_worker(self, source: str, next_action: str) -> None:
+        catalog = self._deps.get_pipeline().inspect_files(source)
+        self.app.call_from_thread(self._catalog_inspected, source, next_action, catalog)
+
+    def _catalog_inspected(self, source: str, next_action: str, catalog: Any) -> None:
+        if self._left_screen:
+            return
+        self._inspecting = False
+        self.query_one("#prepare-button", Button).disabled = False
+        if catalog is not None and len(getattr(catalog, "entries", ())) > 1:
+            from bambu_cli.tui.screens.file_picker import FilePickerModal
+
+            self.query_one("#prepare-status", Static).update("Select a file to continue.")
+            self.app.push_screen(
+                FilePickerModal(catalog),
+                partial(self._file_picker_closed, source, next_action),
+            )
+            return
+        self._selected_file = None
+        self._selected_file_source = source
+        if next_action == "orient":
+            self._begin_orient(source)
+        else:
+            self._begin_prepare(source)
+
+    def _file_picker_closed(self, source: str, next_action: str, entry: Any) -> None:
+        if self._left_screen:
+            return
+        if entry is None:
+            self.query_one("#prepare-status", Static).update(_RESULTS_PLACEHOLDER)
+            return
+        self._selected_file = entry.selector_value()
+        self._selected_file_source = source
+        self.query_one("#file-summary", Static).update(f"File: {entry.display_name()}")
+        if next_action == "orient":
+            self._begin_orient(source)
+        else:
+            self._begin_prepare(source)
+
     def action_orient(self) -> None:
         """Open the orientation screen for the source in the box (fetching it first if needed)."""
-        if self._preparing or self._fetching:
+        if self._preparing or self._fetching or self._inspecting:
             self.app.notify("Preparing — orientation can be changed once it finishes.", severity="warning")
+            return
+        if not self._capabilities.can_slice:
+            self.query_one("#orient-summary", Static).update(_DUAL_NOZZLE_ORIENT_CAVEAT)
+            self.app.notify(_DUAL_NOZZLE_ORIENT_CAVEAT, severity="warning")
             return
         if self.result is not None and not getattr(self.result.state, "sliced", False):
             self.query_one("#orient-summary", Static).update(_PRESLICED_ORIENT_CAVEAT)
@@ -710,11 +951,17 @@ class PrepareScreen(Screen):
             )
             return
         apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
+        if self._needs_file_pick(source):
+            self._start_catalog_inspect(source, next_action="orient")
+            return
+        self._begin_orient(source)
+
+    def _begin_orient(self, source: str) -> None:
         self._forget_other_pose(source)
         model_path = self._fetched_for(source)
         if model_path is None and not needs_fetch(source):
             model_path = expand_path(source)
-            self._fetched = (source, model_path, None)
+            self._fetched = (source, self._selected_file, model_path, None)
         if model_path is not None:
             self._open_orient(source, model_path)
             return
@@ -734,27 +981,44 @@ class PrepareScreen(Screen):
         self.query_one("#prepare-status", Static).update("")
         self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
         self.run_worker(
-            partial(self._fetch_worker, token, self._workdir, source, control),
+            partial(self._fetch_worker, token, self._workdir, source, self._selected_file, control),
             thread=True,
             exclusive=True,
             group="prepare",
             exit_on_error=False,
         )
 
-    def _fetch_worker(self, token: int, workdir: str, source: str, control: OperationControl) -> None:
+    def _fetch_worker(
+        self,
+        token: int,
+        workdir: str,
+        source: str,
+        selected_file: str | None = None,
+        control: OperationControl | None = None,
+    ) -> None:
+        pipeline = self._deps.get_pipeline()
+        fetch_kwargs: dict[str, Any] = {"source": source, "workdir": workdir}
+        if selected_file is not None:
+            fetch_kwargs["selected_file"] = selected_file
         result = call_with_control(
-            self._deps.get_pipeline().fetch,
+            pipeline.fetch,
             self._args,
-            source=source,
-            workdir=workdir,
             control=control,
+            **fetch_kwargs,
         )
         try:
-            self.app.call_from_thread(self._fetched_result, token, workdir, source, result)
+            self.app.call_from_thread(self._fetched_result, token, workdir, source, selected_file, result)
         except RuntimeError:
             self._deps.get_pipeline().cleanup_workdir(workdir)
 
-    def _fetched_result(self, token: int, workdir: str, source: str, result: Any) -> None:
+    def _fetched_result(
+        self,
+        token: int,
+        workdir: str,
+        source: str,
+        selected_file: str | None,
+        result: Any,
+    ) -> None:
         if self._left_screen or token != self._run_token:
             self._deps.get_pipeline().cleanup_workdir(workdir)
             return
@@ -764,9 +1028,11 @@ class PrepareScreen(Screen):
         self._set_busy_controls(False)
         if not result.ok or workdir != self._workdir:
             self.query_one("#prepare-status", Static).update(result.error or "Fetching the model failed.")
+            restore_focus_to_enabled(self, "#orient-button", "#source-input")
             return
-        self._fetched = (source, result.model_path, workdir)
+        self._fetched = (source, selected_file, result.model_path, workdir)
         self.query_one("#prepare-status", Static).update(_RESULTS_PLACEHOLDER)
+        restore_focus_to_enabled(self, "#orient-button", "#source-input")
         self._open_orient(source, result.model_path)
 
     def _forget_other_pose(self, source: str) -> None:
@@ -804,6 +1070,9 @@ class PrepareScreen(Screen):
 
     def _unlock_slice_controls(self) -> None:
         """Re-enable slice-only controls (Settings and Orient) and restore their summaries."""
+        if not self._capabilities.can_slice:
+            self._lock_slice_controls_for_capability()
+            return
         self.query_one("#settings-button", Button).disabled = False
         self.query_one("#orient-button", Button).disabled = False
         self.query_one("#settings-summary", Static).update(
@@ -937,6 +1206,8 @@ class PrepareScreen(Screen):
             if handed is not None:
                 self.adopt_result(handed)
             self.query_one("#prepare-status", Static).update("Back at the preview — nothing has been sent.")
+            if getattr(outcome, "ams_mismatch", False):
+                self.refresh_status()
             return
         # The modal consumed the run: the preview no longer describes a file we
         # own, so the print action goes back to disabled.
@@ -946,14 +1217,16 @@ class PrepareScreen(Screen):
         if outcome.kind == PRINTED:
             self.app.open_monitor(expect_start=True)
         else:
-            restore_focus_to_enabled(self, "#prepare-button", "#source-input")
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input", scroll_visible=False)
             self.call_after_refresh(partial(self._scroll_result_into_view, "#prepare-status"))
+            if getattr(outcome, "ams_mismatch", False):
+                self.refresh_status()
 
     # --- prepare ------------------------------------------------------------
 
     def start_prepare(self) -> None:
-        """Validate the source, then run the pipeline in a thread worker."""
-        if self._preparing or self._fetching:
+        """Validate the source, check for multiple files if needed, then run the pipeline."""
+        if self._preparing or self._fetching or self._inspecting:
             return
         raw = self.query_one("#source-input", Input).value
         source, error = validate_source(raw)
@@ -966,6 +1239,22 @@ class PrepareScreen(Screen):
             )
             return
         apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
+        if not self._capabilities.can_slice and source_requires_slicing(source):
+            refusal = self._capabilities.slice_refusal or "Slicing is not supported for this printer model."
+            apply_form_errors(
+                self,
+                [("source-input", refusal)],
+                "#source-error",
+                _TRACKED_ERROR_IDS,
+            )
+            self._invalidate_result(refusal, discard_workdir=True)
+            return
+        if self._needs_file_pick(source):
+            self._start_catalog_inspect(source, next_action="prepare")
+            return
+        self._begin_prepare(source)
+
+    def _begin_prepare(self, source: str) -> None:
         self._forget_other_pose(source)
 
         # A model fetched for this source (to pose it, or by the last prepare)
@@ -1015,6 +1304,7 @@ class PrepareScreen(Screen):
                 self.overrides,
                 self.orientation,
                 fetched,
+                self._selected_file,
                 selected_slot,
                 selected_ams_material,
                 selected_external,
@@ -1037,28 +1327,35 @@ class PrepareScreen(Screen):
         overrides: SliceOverrides,
         orientation: Any = None,
         model_path: str | None = None,
+        selected_file: str | None = None,
         selected_ams_slot: int | None = None,
         selected_ams_material: str | None = None,
         selected_external_spool: bool = False,
         control: OperationControl | None = None,
     ) -> None:
+        pipeline = self._deps.get_pipeline()
+        kwargs: dict[str, Any] = {
+            "workdir": workdir,
+            "source": source,
+            "material": material,
+            "quality": quality,
+            "supports": supports,
+            "overrides": overrides,
+            "detected_material": self._detected_material,
+            "detected_slot": self._detected_slot,
+            "selected_ams_slot": selected_ams_slot,
+            "selected_ams_material": selected_ams_material,
+            "selected_external_spool": selected_external_spool,
+            "orientation": orientation,
+            "model_path": model_path,
+        }
+        if selected_file is not None:
+            kwargs["selected_file"] = selected_file
         result = call_with_control(
-            self._deps.get_pipeline().prepare,
+            pipeline.prepare,
             self._args,
-            workdir=workdir,
-            source=source,
-            material=material,
-            quality=quality,
-            supports=supports,
-            overrides=overrides,
-            detected_material=self._detected_material,
-            detected_slot=self._detected_slot,
-            selected_ams_slot=selected_ams_slot,
-            selected_ams_material=selected_ams_material,
-            selected_external_spool=selected_external_spool,
-            orientation=orientation,
-            model_path=model_path,
             control=control,
+            **kwargs,
         )
         try:
             self.app.call_from_thread(self._apply_result, token, workdir, result)
@@ -1081,13 +1378,14 @@ class PrepareScreen(Screen):
         preview = self.query_one("#preview", Static)
         if not result.ok:
             self.result = None
-            if self._fetched is not None and not os.path.isfile(self._fetched[1]):
+            if self._fetched is not None and not os.path.isfile(self._fetched[2]):
                 self._fetched = None
             self.query_one("#print-button", Button).disabled = True
             status.update(result.error or "Preparing the model failed.")
             preview.update("")
             self._clear_pose()
             self._unlock_slice_controls()
+            restore_focus_to_enabled(self, "#prepare-button", "#source-input", scroll_visible=False)
             # Stacked layout: the failure message lands below the fold exactly
             # like a success does, and a run that silently appears to do nothing
             # is the worse of the two.
@@ -1097,7 +1395,7 @@ class PrepareScreen(Screen):
         state = result.state
         if result.model_path and getattr(state, "source", None):
             fetched_workdir = state.workdir if under_workdir(result.model_path, state.workdir) else None
-            self._fetched = (state.source, result.model_path, fetched_workdir)
+            self._fetched = (state.source, getattr(state, "selected_file", None), result.model_path, fetched_workdir)
         self.query_one("#print-button", Button).disabled = False
         # A pre-sliced .3mf/.gcode is printed as-is: no slicer runs, so slice
         # overrides cannot apply and the pose is fixed. Disable the doors
@@ -1106,17 +1404,22 @@ class PrepareScreen(Screen):
         self.query_one("#settings-button", Button).disabled = presliced
         self.query_one("#orient-button", Button).disabled = presliced
         if presliced:
-            self.query_one("#settings-summary", Static).update(_PRESLICED_SETTINGS_CAVEAT)
-            self.query_one("#orient-summary", Static).update(_PRESLICED_ORIENT_CAVEAT)
+            if self._capabilities.can_slice:
+                self.query_one("#settings-summary", Static).update(_PRESLICED_SETTINGS_CAVEAT)
+                self.query_one("#orient-summary", Static).update(_PRESLICED_ORIENT_CAVEAT)
+            else:
+                self._lock_slice_controls_for_capability()
             self._clear_pose()
         else:
             self._show_orientation()
             self._show_pose(getattr(state, "orientation_summary", None), result.model_path)
-        status.update('Ready. Press "Start print…" to confirm.')
+        ready_action = "Start print…" if self._capabilities.can_start_print else "Upload…"
+        status.update(f'Ready. Press "{ready_action}" to confirm.')
         # A grid, not f"{label:<11}{value}": a wrapped value used to continue in
         # column 0 — inside the label column — so "Bambu Lab P1S, 0.4mm nozzle"
         # read as a "Printer" row plus a field called "nozzle".
         preview.update(summary_grid(result.rows))
+        restore_focus_to_enabled(self, "#print-button", "#prepare-button", "#source-input", scroll_visible=False)
         # Stacked (narrow) layout only: the results sit below the form, so the
         # estimate the user waited for would otherwise land off-screen. After a
         # refresh, because the preview only just grew and scrolling against its

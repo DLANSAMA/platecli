@@ -87,18 +87,13 @@ def _printer_model_check(cfg):
 def _slicing_support_check(cfg):
     """A warning when the configured printer is dual-nozzle, which platecli cannot slice for yet; else ``None``."""
     from bambu_cli.config import resolve_printer_model
-    from bambu_cli.printer_models import get_model
+    from bambu_cli.printer_models import capabilities_for_model
 
-    model = get_model(resolve_printer_model(cfg.get("model", cfg.get("printer_model", "P1P"))))
-    if model is None or not model.dual_nozzle:
+    resolved = resolve_printer_model(cfg.get("model", cfg.get("printer_model", "P1P")))
+    capabilities = capabilities_for_model(resolved)
+    if capabilities.can_slice or not capabilities.slice_refusal:
         return None
-    return _preflight_result(
-        "warning",
-        "slicing-support",
-        f"platecli can't slice for the {model.short_name} yet: it is a dual-nozzle printer and platecli only "
-        "builds single-nozzle jobs. Slice it in Bambu Studio or OrcaSlicer; plate status, plate upload and "
-        "plate snapshot still work.",
-    )
+    return _preflight_result("warning", "slicing-support", capabilities.slice_refusal)
 
 
 def _profiles_dir_check(profiles_dir, printer_model, nozzle_size):
@@ -400,6 +395,7 @@ def collect_preflight_checks(printer_name=None, *, all_profiles=False):
         )
 
     cfg = None
+    config_error = None
     profile_error = None
     try:
         if printer_name is not None:
@@ -414,6 +410,7 @@ def collect_preflight_checks(printer_name=None, *, all_profiles=False):
             cfg = read_config_json(_config_path())
         except (OSError, ValueError):
             cfg = None
+            config_error = str(exc)
 
     validated_profiles = []
     if cfg:
@@ -463,6 +460,8 @@ def collect_preflight_checks(printer_name=None, *, all_profiles=False):
                     checks.extend(_collect_profile_checks(effective_cfg))
         else:
             checks.extend(_collect_profile_checks(cfg))
+    elif config_error is not None:
+        checks.append(_preflight_result("error", "config", config_error))
     elif os.path.exists(_config_path()):
         # The file is right there — it just did not parse. Saying "not found"
         # here sends the user to `setup`, which would overwrite it.
@@ -486,84 +485,128 @@ def collect_preflight_checks(printer_name=None, *, all_profiles=False):
     cfg_for_paths = cfg or current_config() or {}
     from bambu_cli.config import detect_orca_slicer, detect_profiles_dir, orca_install_hint
     from bambu_cli.constants import DIRECT_CAMERA_MODELS as _DIRECT_CAMERA_MODELS
+    from bambu_cli.printer_models import capabilities_for_model
 
-    orca_path = _expand_path(cfg_for_paths.get("orca_slicer", settings.orca_slicer))
-    if not orca_path:
-        message = (
-            "OrcaSlicer path is not configured. Run `plate setup` to create a config, or add "
-            '"orca_slicer": "/path/to/OrcaSlicer" to config.json, then re-run `plate preflight` '
-            "(`plate config show` prints the config path in use)."
-        )
-        detected = detect_orca_slicer()
-        if detected:
-            message += (
-                f' Detected an OrcaSlicer at {_display_path(detected)} — set "orca_slicer" to this in config.json.'
-            )
-        else:
-            message += f" {orca_install_hint()}"
-        checks.append(_preflight_result("error", "orca-slicer", message))
+    if validated_profiles:
+        profile_caps = [
+            (pname, pcfg, Settings.from_config(pcfg), capabilities_for_model(Settings.from_config(pcfg).printer_model))
+            for pname, pcfg in validated_profiles
+        ]
+        any_can_slice = any(caps.can_slice for _, _, _, caps in profile_caps)
+    elif cfg and not profile_error:
+        profile_caps = []
+        any_can_slice = capabilities_for_model(settings.printer_model).can_slice
     else:
-        orca_problem = _slicer_executable_problem(orca_path)
-        if not orca_problem:
-            checks.append(_preflight_result("ok", "orca-slicer", f"OrcaSlicer found at {_display_path(orca_path)}."))
+        profile_caps = []
+        any_can_slice = True
+
+    if not any_can_slice:
+        if validated_profiles:
+            model_note = "the configured dual-nozzle printer profiles"
         else:
+            model_note = f"{settings.printer_model} (dual-nozzle)"
+        checks.append(
+            _preflight_result(
+                "ok",
+                "orca-slicer",
+                f"OrcaSlicer is not required for {model_note}: slicing is not supported on dual-nozzle models.",
+            )
+        )
+        checks.append(
+            _preflight_result(
+                "ok",
+                "profiles-dir",
+                f"OrcaSlicer profiles are not required for {model_note}: slicing is not supported on dual-nozzle models.",
+            )
+        )
+    else:
+        orca_path = _expand_path(cfg_for_paths.get("orca_slicer", settings.orca_slicer))
+        if not orca_path:
+            message = (
+                "OrcaSlicer path is not configured. Run `plate setup` to create a config, or add "
+                '"orca_slicer": "/path/to/OrcaSlicer" to config.json, then re-run `plate preflight` '
+                "(`plate config show` prints the config path in use)."
+            )
             detected = detect_orca_slicer()
-            if detected and detected != orca_path:
-                orca_problem += (
+            if detected:
+                message += (
                     f' Detected an OrcaSlicer at {_display_path(detected)} — set "orca_slicer" to this in config.json.'
                 )
-            # When nothing is detected, _slicer_executable_problem already
-            # appended the install hint.
-            checks.append(_preflight_result("error", "orca-slicer", orca_problem))
+            else:
+                message += f" {orca_install_hint()}"
+            checks.append(_preflight_result("error", "orca-slicer", message))
+        else:
+            orca_problem = _slicer_executable_problem(orca_path)
+            if not orca_problem:
+                checks.append(
+                    _preflight_result("ok", "orca-slicer", f"OrcaSlicer found at {_display_path(orca_path)}.")
+                )
+            else:
+                detected = detect_orca_slicer()
+                if detected and detected != orca_path:
+                    orca_problem += f' Detected an OrcaSlicer at {_display_path(detected)} — set "orca_slicer" to this in config.json.'
+                # When nothing is detected, _slicer_executable_problem already
+                # appended the install hint.
+                checks.append(_preflight_result("error", "orca-slicer", orca_problem))
 
-    profiles_dir = _expand_path(cfg_for_paths.get("profiles_dir", settings.profiles_dir))
-    if not profiles_dir:
-        message = (
-            "OrcaSlicer profile directory is not configured. Run `plate setup` to create a config, or add "
-            '"profiles_dir": "/path/to/OrcaSlicer/resources/profiles/BBL" to config.json, then re-run '
-            "`plate preflight`."
-        )
-        detected_profiles = detect_profiles_dir()
-        if detected_profiles:
-            message += (
-                f' Detected profiles at {_display_path(detected_profiles)} — set "profiles_dir" to this in config.json.'
+        profiles_dir = _expand_path(cfg_for_paths.get("profiles_dir", settings.profiles_dir))
+        if not profiles_dir:
+            message = (
+                "OrcaSlicer profile directory is not configured. Run `plate setup` to create a config, or add "
+                '"profiles_dir": "/path/to/OrcaSlicer/resources/profiles/BBL" to config.json, then re-run '
+                "`plate preflight`."
             )
-        else:
-            message += f" {orca_install_hint()}"
-        checks.append(_preflight_result("error", "profiles-dir", message))
-    elif os.path.isdir(profiles_dir):
-        if validated_profiles:
-            for pname, pcfg in validated_profiles:
-                psettings = Settings.from_config(pcfg)
-                pdir = _expand_path(pcfg.get("profiles_dir", profiles_dir))
-                if os.path.isdir(pdir):
-                    checks.append(
-                        _tag_check(
-                            _profiles_dir_check(pdir, psettings.printer_model, psettings.nozzle_size),
-                            pname,
+            detected_profiles = detect_profiles_dir()
+            if detected_profiles:
+                message += f' Detected profiles at {_display_path(detected_profiles)} — set "profiles_dir" to this in config.json.'
+            else:
+                message += f" {orca_install_hint()}"
+            checks.append(_preflight_result("error", "profiles-dir", message))
+        elif os.path.isdir(profiles_dir):
+            if profile_caps:
+                for pname, pcfg, psettings, caps in profile_caps:
+                    if not caps.can_slice:
+                        checks.append(
+                            _tag_check(
+                                _preflight_result(
+                                    "ok",
+                                    "profiles-dir",
+                                    f"OrcaSlicer profiles are not required for {psettings.printer_model}: "
+                                    "slicing is not supported on dual-nozzle models.",
+                                ),
+                                pname,
+                            )
                         )
-                    )
-                else:
-                    checks.append(
-                        _tag_check(
-                            _preflight_result(
-                                "error", "profiles-dir", f"OrcaSlicer BBL profiles not found at {_display_path(pdir)}."
-                            ),
-                            pname,
+                        continue
+                    pdir = _expand_path(pcfg.get("profiles_dir", profiles_dir))
+                    if os.path.isdir(pdir):
+                        checks.append(
+                            _tag_check(
+                                _profiles_dir_check(pdir, psettings.printer_model, psettings.nozzle_size),
+                                pname,
+                            )
                         )
-                    )
+                    else:
+                        checks.append(
+                            _tag_check(
+                                _preflight_result(
+                                    "error",
+                                    "profiles-dir",
+                                    f"OrcaSlicer BBL profiles not found at {_display_path(pdir)}.",
+                                ),
+                                pname,
+                            )
+                        )
+            else:
+                checks.append(_profiles_dir_check(profiles_dir, settings.printer_model, settings.nozzle_size))
         else:
-            checks.append(_profiles_dir_check(profiles_dir, settings.printer_model, settings.nozzle_size))
-    else:
-        message = f"OrcaSlicer BBL profiles not found at {_display_path(profiles_dir)}."
-        detected_profiles = detect_profiles_dir()
-        if detected_profiles and detected_profiles != profiles_dir:
-            message += (
-                f' Detected profiles at {_display_path(detected_profiles)} — set "profiles_dir" to this in config.json.'
-            )
-        elif not detected_profiles:
-            message += f" {orca_install_hint()}"
-        checks.append(_preflight_result("error", "profiles-dir", message))
+            message = f"OrcaSlicer BBL profiles not found at {_display_path(profiles_dir)}."
+            detected_profiles = detect_profiles_dir()
+            if detected_profiles and detected_profiles != profiles_dir:
+                message += f' Detected profiles at {_display_path(detected_profiles)} — set "profiles_dir" to this in config.json.'
+            elif not detected_profiles:
+                message += f" {orca_install_hint()}"
+            checks.append(_preflight_result("error", "profiles-dir", message))
 
     if shutil.which("gmsh"):
         checks.append(_preflight_result("ok", "gmsh", "gmsh is available for STEP/STP conversion."))

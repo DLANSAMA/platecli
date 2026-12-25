@@ -362,3 +362,106 @@ def test_noninteractive_setup_accepts_h2d_pro_and_p2s(tmp_path, monkeypatch):
         )
         _cmd_setup_noninteractive(args)
         assert json.loads(cfg_path.read_text(encoding="utf-8"))["model"] == key
+
+
+def test_preflight_and_config_validate_pass_for_dual_nozzle_without_orca(tmp_path, monkeypatch):
+    from bambu_cli import config as config_mod
+    from bambu_cli.setup_cmd import common as common_mod
+    from bambu_cli.setup_cmd.config_cmd import CONFIG_CHECK_NAMES, _cmd_config_validate
+    from bambu_cli.setup_cmd.preflight import collect_preflight_checks
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "printer_ip": "192.0.2.10",
+                "serial": "01S00A000000000",
+                "model": "H2D",
+                "access_code": "12345678",
+                "cert_fingerprint": "aa" * 32,
+                "orca_slicer": "",
+                "profiles_dir": "",
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(cfg_path, 0o600)
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", str(cfg_path))
+    monkeypatch.setattr(common_mod, "_config_path", lambda: str(cfg_path))
+
+    assert "slicing-support" in CONFIG_CHECK_NAMES
+    checks = {check["name"]: check for check in collect_preflight_checks()}
+    assert checks["slicing-support"]["status"] == "warning"
+    assert checks["orca-slicer"]["status"] == "ok"
+    assert checks["profiles-dir"]["status"] == "ok"
+    assert "not supported" in checks["orca-slicer"]["message"]
+    assert "not supported" in checks["profiles-dir"]["message"]
+
+    # plate config validate exits cleanly (does not raise BambuError)
+    _cmd_config_validate(argparse.Namespace(json=False, strict=False, printer=None))
+
+
+def test_mixed_multi_printer_config_still_requires_orca_for_single_nozzle(tmp_path, monkeypatch):
+    from bambu_cli import config as config_mod
+    from bambu_cli.setup_cmd import common as common_mod
+    from bambu_cli.setup_cmd.config_cmd import _cmd_config_validate
+    from bambu_cli.setup_cmd.preflight import collect_preflight_checks
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "default_printer": "p1s",
+                "orca_slicer": "",
+                "profiles_dir": "",
+                "printers": {
+                    "p1s": {
+                        "printer_ip": "192.0.2.10",
+                        "serial": "01S00A000000001",
+                        "model": "P1S",
+                        "access_code": "12345678",
+                        "cert_fingerprint": "aa" * 32,
+                    },
+                    "h2d": {
+                        "printer_ip": "192.0.2.11",
+                        "serial": "01S00A000000002",
+                        "model": "H2D",
+                        "access_code": "12345678",
+                        "cert_fingerprint": "bb" * 32,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(cfg_path, 0o600)
+    monkeypatch.setattr(config_mod, "CONFIG_PATH", str(cfg_path))
+    monkeypatch.setattr(common_mod, "_config_path", lambda: str(cfg_path))
+
+    checks = collect_preflight_checks(all_profiles=True)
+    by_name = {c["name"]: c for c in checks}
+    assert by_name["orca-slicer"]["status"] == "error"
+    assert by_name["profiles-dir"]["status"] == "error"
+    slicing_checks = [c for c in checks if c["name"] == "slicing-support"]
+    assert len(slicing_checks) == 1
+    assert slicing_checks[0]["status"] == "warning"
+    assert "[h2d]" in slicing_checks[0]["message"]
+
+    with pytest.raises(BambuError) as caught:
+        _cmd_config_validate(argparse.Namespace(json=False, strict=False, printer=None))
+    assert caught.value.exit_code == EXIT_CONFIG_ERROR
+
+
+def test_setup_wizard_skips_orca_warning_for_dual_nozzle(monkeypatch):
+    from unittest import mock
+
+    from bambu_cli.setup_cmd import wizard as wizard_mod
+
+    with mock.patch.object(wizard_mod, "logger") as log:
+        wizard_mod._warn_if_slicer_missing("", "", printer_model="H2D")
+        log.warning.assert_not_called()
+        assert any("upload, status, and snapshot" in str(call) for call in log.info.call_args_list)
+
+    with mock.patch.object(wizard_mod, "logger") as log:
+        wizard_mod._warn_if_slicer_missing("", "", printer_model="P1S")
+        assert log.warning.called

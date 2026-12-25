@@ -28,10 +28,62 @@ class FormScroll(VerticalScroll):
     Prevents the scroll container itself from becoming an invisible keyboard
     tab stop (WCAG 2.2 SC 2.4.7 / SC 2.4.3) while allowing child controls to
     receive focus and scroll into view automatically.
+
+    When ``focus_when_overflowing=True``, the container becomes focusable only
+    while it overflows vertically and contains no displayed, focusable
+    descendant — preserving keyboard scroll access to overflowing read-only
+    content without adding an empty Tab stop.
     """
 
     can_focus = False
     can_focus_children = True
+
+    def __init__(
+        self,
+        *children: Widget,
+        focus_when_overflowing: bool = False,
+        name: str | None = None,
+        id: str | None = None,
+        classes: str | None = None,
+        disabled: bool = False,
+        can_focus: bool | None = None,
+        can_focus_children: bool | None = None,
+        can_maximize: bool | None = None,
+    ) -> None:
+        super().__init__(
+            *children,
+            name=name,
+            id=id,
+            classes=classes,
+            disabled=disabled,
+            can_focus=can_focus,
+            can_focus_children=can_focus_children,
+            can_maximize=can_maximize,
+        )
+        self._focus_when_overflowing = focus_when_overflowing
+
+    def allow_focus(self) -> bool:
+        if not self._focus_when_overflowing:
+            return super().allow_focus()
+        if self.max_scroll_y <= 0:
+            return False
+        return not any(child.display and child.focusable for child in self.walk_children(Widget, with_self=False))
+
+    def watch_show_vertical_scrollbar(self, show: bool) -> None:
+        if not self._focus_when_overflowing or show or not self.has_focus or not self.is_mounted:
+            return
+        self.screen.focus_next()
+
+
+class ReadOnlyScroll(VerticalScroll):
+    """Scrollable container for read-only TUI screens and overlays.
+
+    Keeps the scroll container keyboard-focusable so arrow/page keys scroll
+    content (WCAG 2.2 SC 2.1.1 / G202), paired with high-contrast ``:focus``
+    styles in ``styles.tcss`` (WCAG 2.2 SC 2.4.7 / SC 1.4.11).
+    """
+
+    can_focus = True
 
 
 class ErrorBannerScroll(VerticalScroll):
@@ -65,8 +117,17 @@ def _selector(widget_id: str) -> str:
     return widget_id if widget_id.startswith("#") else f"#{widget_id}"
 
 
-def restore_focus_to_enabled(screen: Screen[Any], *selectors: str) -> bool:
+def restore_focus_to_enabled(
+    screen: Screen[Any],
+    *selectors: str,
+    scroll_visible: bool = True,
+) -> bool:
     """Move focus to the first mounted, enabled, visible control matching ``selectors``.
+
+    Pass ``scroll_visible=False`` when the caller manages post-refresh scrolling
+    itself (for example via ``call_after_refresh`` after content resizes) so
+    Textual's deferred ``scroll_to_center`` animation cannot race with or
+    override the caller's scroll position.
 
     Returns ``True`` when focus was moved to a matching widget, ``False`` otherwise.
     """
@@ -80,7 +141,7 @@ def restore_focus_to_enabled(screen: Screen[Any], *selectors: str) -> bool:
             continue
         if widget.disabled or not widget.display or not widget.visible or not widget.focusable:
             continue
-        widget.focus()
+        widget.focus(scroll_visible=scroll_visible)
         return True
 
     return False

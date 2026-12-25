@@ -5,9 +5,8 @@ name: Mutation baseline
 on:
   workflow_dispatch:
   schedule:
-    # 06:15 UTC Sundays; the "changed" job skips the run unless safety modules
-    # or their focused tests changed since the last green baseline.
-    - cron: "15 6 * * 0"
+    # 06:15 UTC daily; the "changed" job skips the run when main has not moved.
+    - cron: "15 6 * * *"
 
 concurrency:
   group: mutation-${{ github.workflow }}-${{ github.ref }}
@@ -17,19 +16,18 @@ permissions:
   contents: read
 
 jobs:
-  # Re-tests main only when a mutation target or its tests changed since the
-  # last green baseline. A manual run always runs. A failed baseline keeps
-  # running on schedule until one passes.
+  # The nightly run re-tests main only when main changed since the last green
+  # baseline: the same commit gives the same score, so most nights there is
+  # nothing to do. A manual run always runs. A failed baseline keeps running
+  # nightly until one passes.
   changed:
-    name: Mutation targets changed since last green baseline
+    name: Main changed since the last green baseline
     runs-on: ubuntu-latest
     permissions:
       actions: read
-      contents: read
     outputs:
       run: ${{ steps.check.outputs.run }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: check
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,45 +40,11 @@ jobs:
             exit 0
           fi
           last=$(gh run list --workflow mutation.yml --branch main --status success --limit 1 --json headSha --jq '.[0].headSha // ""') || last=""
-          if [ -z "$last" ]; then
-            echo "No prior green baseline found: running."
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "$last" = "$SHA" ]; then
+          if [ -n "$last" ] && [ "$last" = "$SHA" ]; then
             echo "main is still $SHA, which already has a green baseline: skipping."
             echo "run=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! git fetch --no-tags --depth=1 origin "$last"; then
-            echo "Could not fetch $last: running."
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if git diff --quiet "$last" "$SHA" -- \
-            bambu_cli/download/naming.py \
-            bambu_cli/download/validation.py \
-            bambu_cli/netsafety.py \
-            bambu_cli/slicer/options.py \
-            bambu_cli/slicer/output.py \
-            bambu_cli/job/payload.py \
-            bambu_cli/job/predict.py \
-            tests/test_naming_and_validation.py \
-            tests/test_download_validation_boundary.py \
-            tests/test_properties_safety.py \
-            tests/test_slicer_pure.py \
-            tests/test_job.py \
-            tests/test_netsafety.py \
-            tests/test_netsafety_handlers.py \
-            tests/test_download_hardening_p0.py \
-            tests/test_bambu_cli_regressions.py \
-            scripts/run_mutation_baseline.sh \
-            pyproject.toml \
-            uv.lock; then
-            echo "No mutation targets or tests changed since $last: skipping."
-            echo "run=false" >> "$GITHUB_OUTPUT"
           else
-            echo "Mutation targets changed since $last: running."
+            echo "main is $SHA; last green baseline was ${last:-unknown}: running."
             echo "run=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -96,9 +60,6 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -107,7 +68,8 @@ jobs:
 
       - name: Install package + test extras
         run: |
-          uv sync --frozen --extra test
+          uv sync --frozen
+          uv pip install '.[test]'
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Run mutation baseline (floor from docs/mutation-baseline.md)
