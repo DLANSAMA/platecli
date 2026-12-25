@@ -8,11 +8,11 @@ How to run the checks yourself is in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Current measurement
 
-Tests and coverage re-measured on Linux on 2026-12-24 (main at 946c8d1 plus the TUI confirm fix); the other rows were measured on 2026-12-02, on the branch that became 0.8.0:
+Tests and coverage re-measured on Linux on 2026-12-24 (main with the TUI confirm fix and the 0.8.0 prep; coverage is from just before the prep); the other rows were measured on 2026-12-02, on the branch that became 0.8.0:
 
 | Metric | Value |
 |--------|-------|
-| Tests | **4286** passing or skipped non-live tests (`pytest -m "not live"`: 4285 passed, 1 skipped; 4287 collected, the 1 live printer test deselected) |
+| Tests | **4291** passing or skipped non-live tests (`pytest -m "not live"`: 4290 passed, 1 skipped; 4292 collected, the 1 live printer test deselected) |
 | Coverage | **93.3%** line + branch (93.30% unrounded) over the whole `bambu_cli` package; CI coverage floor **92** (`--cov-fail-under=92`) |
 | Typing | Full-package `mypy` with `check_untyped_defs`, no excluded modules |
 | JSON schemas | 29 files in `docs/schemas/`, generated from `bambu_cli/contracts/`; every `--json` subcommand has one |
