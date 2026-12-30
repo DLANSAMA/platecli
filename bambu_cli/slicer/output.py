@@ -495,6 +495,20 @@ def _build_slice_result(
     )
 
 
+def _warn_copies_spilled(args: argparse.Namespace, validation: _Sliced3mfValidation | None) -> None:
+    """Say so when ``--copies`` did not fit on one plate and the result holds more than one."""
+    try:
+        copies = int(_namespace_get(args, "copies", 1) or 1)
+    except (TypeError, ValueError):
+        return
+    plates = validation.plates if validation is not None else ()
+    if copies > 1 and len(plates) > 1:
+        logger.warning(
+            f"⚠️  {copies} copies do not fit on one plate: the file has {len(plates)} plates, and a print runs "
+            "one plate at a time (--plate N). Use fewer copies, or a smaller model, to keep them on one plate."
+        )
+
+
 def _finalize_slice(
     result: subprocess.CompletedProcess[str] | None,
     outpath: str,
@@ -578,6 +592,7 @@ def _finalize_slice(
             "   OrcaSlicer exited non-zero on a headless GL/thumbnail step, but a valid .3mf was produced — continuing."
         )
     logger.info(f"✅ Sliced: {_path_for_message(outpath)} ({file_size // 1024}KB)")
+    _warn_copies_spilled(args, validation)
     if bool(_namespace_get(args, "json", False)):
         emit_json(
             _build_slice_contract(

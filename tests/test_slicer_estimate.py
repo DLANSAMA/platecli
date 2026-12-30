@@ -310,3 +310,26 @@ def test_format_grams_only():
     result = format_estimate(Estimate(None, 25.5))
     assert "~26 g" in result or "~25" in result
     assert "h" not in result
+
+
+def test_a_time_with_a_huge_number_does_not_raise_and_keeps_the_weight():
+    from bambu_cli.slicer.estimate import _parse_gcode_header, _parse_gcode_time
+
+    assert _parse_gcode_time("9" * 5000 + "s") is None
+    header = ("; model printing time: " + "9" * 5000 + "s\n; total filament weight [g] : 5.0\n").encode()
+    assert _parse_gcode_header(header) == (None, 5.0)
+
+
+def test_format_estimate_uses_days_and_never_shows_a_small_value_as_zero():
+    assert format_estimate(Estimate(90000, 12.5)) == "1d 1h 00m, ~12 g"
+    assert format_estimate(Estimate(86400 * 2 + 3 * 3600 + 5 * 60, None)) == "2d 3h 05m"
+    assert format_estimate(Estimate(45, 0.4)) == "<1m, <1 g"
+    assert format_estimate(Estimate(60, 0.6)) == "1m, ~1 g"
+    assert format_estimate(Estimate(None, None)) == "estimate unavailable"
+
+
+@pytest.mark.parametrize("weights", ["1.5,,2.5", "1.5,nan", "1.5,-1", ",", "0"])
+def test_a_missing_or_bad_weight_is_unknown_not_zero(weights):
+    from bambu_cli.slicer.estimate import _parse_gcode_header
+
+    assert _parse_gcode_header(f"; total filament weight [g] : {weights}\n".encode()) == (None, None)

@@ -375,13 +375,14 @@ def _override_safety_problem(args: argparse.Namespace) -> str | None:
             temps = _temperature_values(value)
             if temps is None:
                 return f"temperature override {key}={value!r} must be a number or a comma-separated list of numbers"
-            if _is_bed_temp_key(key):
+            if key.lower().endswith("_delta"):
+                # An offset is added to a temperature this check cannot see, so the only safe
+                # offset is one that lowers it (standby_temperature_delta is such a setting).
+                label, low, high = "nozzle", -MAX_NOZZLE_TEMP_C, 0
+            elif _is_bed_temp_key(key):
                 label, low, high = "bed", MIN_BED_TEMP_C, MAX_BED_TEMP_C
             elif _is_chamber_temp_key(key):
                 label, low, high = "chamber", MIN_CHAMBER_TEMP_C, MAX_CHAMBER_TEMP_C
-            elif key.lower().endswith("_delta"):
-                # standby_temperature_delta is an offset and legitimately negative.
-                label, low, high = "nozzle", -MAX_NOZZLE_TEMP_C, MAX_NOZZLE_TEMP_C
             else:
                 label, low, high = "nozzle", MIN_NOZZLE_TEMP_C, MAX_NOZZLE_TEMP_C
             for temp in temps:

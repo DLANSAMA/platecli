@@ -572,3 +572,34 @@ def test_a_reported_error_is_not_hidden_by_a_corrupt_file_over_an_old_output(orc
     with pytest.raises(SliceError) as ei:
         orca_env("corrupt_output", ORCA_STUB_STDERR="[error] Failed to slice plate 1")
     assert ei.value.extra["slicer_output"] == ["Failed to slice plate 1"]
+
+
+# --- --copies that spill onto more than one plate ------------------------------
+
+
+def test_copies_that_do_not_fit_one_plate_are_called_out(orca_env, caplog):
+    import logging
+
+    args = _slice_args(orca_env.model, orca_env.outdir, copies=6)
+    with caplog.at_level(logging.WARNING, logger="bambu"):
+        result = orca_env("two_plates", args=args)
+    assert os.path.exists(result)
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("6 copies do not fit on one plate" in m and "2 plates" in m for m in warned), warned
+
+
+def test_copies_on_one_plate_do_not_warn(orca_env, caplog):
+    import logging
+
+    args = _slice_args(orca_env.model, orca_env.outdir, copies=3)
+    with caplog.at_level(logging.WARNING, logger="bambu"):
+        orca_env("success", args=args)
+    assert not [r for r in caplog.records if "do not fit" in r.getMessage()]
+
+
+def test_one_copy_on_two_plates_is_left_alone(orca_env, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="bambu"):
+        orca_env("two_plates")
+    assert not [r for r in caplog.records if "do not fit" in r.getMessage()]

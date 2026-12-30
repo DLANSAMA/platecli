@@ -38,7 +38,7 @@ def _convert_step_to_stl(
     logger.info("🔄 Converting STEP → STL (OrcaSlicer CLI requires STL)...")
     success = False
     try:
-        cmd_args = ["gmsh", filepath, "-3", "-format", "stl", "-o", stl_path, "-clscale", GMSH_MESH_SCALE]
+        cmd_args = ["gmsh", filepath, "-2", "-format", "stl", "-o", stl_path, "-clscale", GMSH_MESH_SCALE]
         if sys.platform != "win32" and _which("nice"):
             cmd_args = ["nice", "-n", "10"] + cmd_args
         conv = _run(cmd_args, capture_output=True, text=True, timeout=60)
