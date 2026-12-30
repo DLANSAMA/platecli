@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from bambu_cli.commands import cmd_light, cmd_pause, cmd_resume, cmd_stop
+from bambu_cli.commands import cmd_gcode, cmd_light, cmd_pause, cmd_resume, cmd_stop
 from bambu_cli.commands import device
 from bambu_cli.constants import EXIT_TIMEOUT
 from bambu_cli.errors import BambuError, CommandUnconfirmed, NetworkError, PrinterStatusIncomplete, TLSError
@@ -126,3 +126,15 @@ def test_light_ignores_other_lamps():
     other = {"lights_report": [{"node": "work_light", "mode": "on"}, "junk", {}]}
     assert device._light_is("on")(other) is False
     assert device._light_is("on")({"lights_report": None}) is False
+
+
+def test_gcode_says_so_when_the_printer_ignores_lan_commands():
+    with pytest.raises(CommandUnconfirmed, match="Developer Mode is off") as caught:
+        _run(cmd_gcode, _Printer(DEVELOPER_MODE_OFF), code="G28")
+    assert caught.value.extra["sent"] is True
+
+
+@pytest.mark.parametrize("status", [{"gcode_state": "IDLE"}, NetworkError("down")])
+def test_gcode_is_reported_as_sent_not_as_run(status, capsys):
+    _run(cmd_gcode, _Printer(status), code="G28")
+    assert json.loads(capsys.readouterr().out)["status"] == "sent"

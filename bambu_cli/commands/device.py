@@ -19,6 +19,11 @@ from bambu_cli.utils import emit_json, get_sequence_id
 READ_BACK_INTERVAL = 1.0
 READ_BACK_ATTEMPTS = 8
 
+DEVELOPER_MODE_OFF_NOTE = (
+    " Developer Mode is off, so the printer ignores commands from LAN tools: turn on LAN Only Mode, "
+    "then Developer Mode, in the network (WLAN) settings on its screen."
+)
+
 _STOPPED_STATES = frozenset({"IDLE", "FINISH", "FAILED", "STOP"})
 _RUNNING_STATES = frozenset({"RUNNING", "PREPARE", "SLICING"})
 
@@ -130,10 +135,7 @@ def _send_and_confirm(
         seen = f"it still reports {display_safe(_state(last)) or 'no state'}"
     message = f"The {command} command was sent, but {seen}. Check the printer before sending it again."
     if last is not None and developer_mode(last) is False:
-        message += (
-            " Developer Mode is off, so the printer ignores commands from LAN tools: turn on LAN Only Mode, "
-            "then Developer Mode, in the network (WLAN) settings on its screen."
-        )
+        message += DEVELOPER_MODE_OFF_NOTE
     raise CommandUnconfirmed(
         message,
         failed_step=command,

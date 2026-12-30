@@ -4,13 +4,24 @@ import json
 
 from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
+from bambu_cli.commands.device import DEVELOPER_MODE_OFF_NOTE
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.context import RuntimeContext
 from bambu_cli.download.naming import _has_command_injection_chars
 from bambu_cli.errors import BambuError, CommandUnconfirmed, abort
 from bambu_cli.gcode_limits import heater_problem as _heater_problem
 from bambu_cli.logging_utils import logger
+from bambu_cli.report_compat import developer_mode
 from bambu_cli.utils import emit_json, get_sequence_id
+
+
+def _developer_mode_is_off(printer) -> bool:
+    """Whether the printer reports that it ignores commands from LAN tools."""
+    try:
+        data = printer.status(retries=0, require_complete=False, fresh=True)
+    except BambuError:
+        return False  # unknown: the line went out and nothing says it was dropped
+    return isinstance(data, dict) and developer_mode(data) is False
 
 
 def cmd_gcode(args, ctx=None):
@@ -77,6 +88,13 @@ def cmd_gcode(args, ctx=None):
             exit_code=EXIT_NETWORK_ERROR,
             failed_step="mqtt",
             extra={"gcode": gcode, "sent": False},
+        )
+    if printer.simulation_mode is not True and _developer_mode_is_off(printer):
+        raise CommandUnconfirmed(
+            f"The G-code was sent, but it has probably not run.{DEVELOPER_MODE_OFF_NOTE}",
+            failed_step="gcode",
+            next_command=build_next_command(["status", "--json"], args=args, ctx=ctx),
+            extra={"gcode": gcode, "sent": True, "confirmed": False},
         )
     # The printer acknowledges receiving the line, not running it, and no status
     # field shows that in general. So this claims only what is known.

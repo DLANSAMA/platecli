@@ -17,6 +17,7 @@ from bambu_cli.errors import BambuError
 
 
 class _RecordingPrinter:
+    simulation_mode = True
     def __init__(self):
         self.sent = []
 
