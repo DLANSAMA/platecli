@@ -491,27 +491,6 @@ def test_dry_run_direct_url(filename, would_slice, would_extract, capsys):
         assert payload["remote_name"] is not None
 
 
-def test_dry_run_printables_model_url_predicts_slice(capsys):
-    """Regression: a Printables model page dry-run must report would_slice=True.
-
-    The predictor cannot resolve the page offline, but the real run downloads a
-    model file (STL/STEP preferred) and slices it. The shared predicate now
-    falls back to ".stl" — the same fallback the downloader lands — so the
-    dry-run prediction matches the real run instead of defaulting to False.
-    """
-    url = "https://printables.com/model/12345-agent-smoke"
-    args = _parse(["job", url, "--dry-run", "--json"])
-    _run_job(_ctx(), args, default_steps())
-    payload = _read_json(capsys)
-    assert payload["status"] == "dry_run_url_skipped"
-    assert payload["would_download"] is True
-    assert payload["would_slice"] is True
-    assert payload["would_extract"] is False
-    assert payload["would_upload"] is True
-    # Remote name stays unpredictable offline for a Printables page; would_slice
-    # being True must not fabricate one.
-    assert payload["remote_name"] is None
-
 
 def test_predictor_and_doer_share_slice_predicate():
     """The dry-run URL prediction routes through the same predicate as the real run.
@@ -525,7 +504,6 @@ def test_predictor_and_doer_share_slice_predicate():
     from bambu_cli.job import _ext_would_slice, _predicted_download_slice_extension
 
     cases = {
-        "https://printables.com/model/12345-foo": True,
         "https://example.com/model.stl": True,
         "https://example.com/model.step": True,
         "https://example.com/model.obj": True,
@@ -1774,8 +1752,6 @@ def test_predicted_url_download_extension_cases(url, name, expected_ext):
 @pytest.mark.parametrize(
     ("url", "name", "copies", "expected_remote"),
     [
-        ("https://www.printables.com/model/12345-benchy-boat", None, 1, None),
-        ("https://www.printables.com/model/12345-benchy-boat", "override.stl", 2, None),
         ("https://example.com/bundle.zip?dl=1", None, 1, None),
         ("https://example.com/download?id=99", None, 1, None),
         ("https://example.com/download?id=99", "notes.txt", 1, None),
@@ -2155,7 +2131,7 @@ def test_cmd_job_forwards_operation_control_to_download_and_slice(tmp_path, monk
         ("https://example.com/notes.pdf", ".pdf"),
     ],
 )
-def test_list_files_rejects_unsupported_non_printables_url_before_streaming(url, expected_ext, capsys, monkeypatch):
+def test_list_files_rejects_unsupported_url_before_streaming(url, expected_ext, capsys, monkeypatch):
     from bambu_cli.job import orchestrate
 
     def _unexpected_stream(*_a, **_kw):

@@ -34,7 +34,6 @@ class _FakeResp:
 class TestBambuCmdDownload(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_cmd_download_invalid_output_dir(self, mock_logger):
-        from bambu_cli.commands import cmd_download
 
         args = MagicMock()
         args.url = "http://example.com/test.stl"
@@ -50,8 +49,6 @@ class TestBambuCmdDownload(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     @patch("builtins.open", new_callable=mock_open)
     def test_cmd_download_sanitization_fallback(self, mock_file, mock_logger, mock_req):
-        from bambu_cli.commands import cmd_download
-        import urllib.request
 
         args = MagicMock()
         # Create a URL where os.path.basename(unquote(path)) evaluates to something invalid
@@ -80,7 +77,6 @@ class TestBambuCmdDownload(unittest.TestCase):
         self.mock_makedirs = self.makedirs_patcher.start()
         self.getsize_patcher = patch("os.path.getsize", return_value=1024)
         self.mock_getsize = self.getsize_patcher.start()
-        self._resolve = MagicMock(return_value=(None, None))
         self._noncolliding = lambda p: p
 
     def tearDown(self):
@@ -88,59 +84,26 @@ class TestBambuCmdDownload(unittest.TestCase):
         self.makedirs_patcher.stop()
         self.getsize_patcher.stop()
 
-    def _run_download(self, args, opener=None, resolve=None, noncolliding=None):
+    def _run_download(self, args, opener=None, noncolliding=None):
         from bambu_cli.commands import cmd_download
 
         return cmd_download(
             args,
             opener_factory=lambda: opener if opener is not None else self.mock_safe_opener,
-            resolve_printables=resolve if resolve is not None else self._resolve,
             noncolliding_path=noncolliding if noncolliding is not None else self._noncolliding,
         )
 
     @patch("os.path.getsize")
     @patch("builtins.open", new_callable=unittest.mock.mock_open)
     @patch("bambu_cli.logging_utils._BACKEND")
-    def test_cmd_download_with_printables_url(self, mock_logger, mock_open, mock_getsize):
-        mock_urlopen = self.mock_safe_opener.open
-        from bambu_cli.commands import cmd_download
-
-        # Mock resolve to return a resolved URL and filename
-        self._resolve.return_value = ("https://download.example.com/part1.stl", "part1.stl")
-
-        args = MagicMock()
-        args.url = "https://www.printables.com/model/12345"
-        args.output = "."
-        args.name = None
-
-        mock_response = MagicMock()
-        mock_response.read.side_effect = [b"test data", b""]
-        self.mock_safe_opener.open.return_value.__enter__.return_value = mock_response
-        mock_urlopen.return_value.__enter__.return_value = mock_response
-
-        mock_getsize.return_value = 1024
-
-        self._run_download(args)
-
-        self._resolve.assert_called_once_with("https://www.printables.com/model/12345")
-        mock_urlopen.assert_called_once()
-
-        # Check success message
-        self.assertTrue(any("✅ Downloaded: ./part1.stl" in call[0][0] for call in mock_logger.info.call_args_list))
-
-    @patch("os.path.getsize")
-    @patch("builtins.open", new_callable=unittest.mock.mock_open)
-    @patch("bambu_cli.logging_utils._BACKEND")
     def test_cmd_download_direct_url_success(self, mock_logger, mock_open, mock_getsize):
         mock_urlopen = self.mock_safe_opener.open
-        from bambu_cli.commands import cmd_download
 
         args = MagicMock()
         args.url = "https://example.com/model.stl"
         args.output = "."
         args.name = None
 
-        self._resolve.return_value = (None, None)
 
         mock_response = MagicMock()
         mock_response.read.side_effect = [b"test data", b""]
@@ -151,7 +114,6 @@ class TestBambuCmdDownload(unittest.TestCase):
 
         self._run_download(args)
 
-        self._resolve.assert_called_once_with("https://example.com/model.stl")
         mock_urlopen.assert_called_once()
 
         # Check success message
@@ -164,14 +126,12 @@ class TestBambuCmdDownload(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_cmd_download_custom_name(self, mock_logger, mock_open, mock_getsize):
         mock_urlopen = self.mock_safe_opener.open
-        from bambu_cli.commands import cmd_download
 
         args = MagicMock()
         args.url = "https://example.com/model.stl"
         args.output = "."
         args.name = "custom.stl"
 
-        self._resolve.return_value = (None, None)
 
         mock_response = MagicMock()
         mock_response.read.side_effect = [b"test data", b""]
@@ -182,7 +142,6 @@ class TestBambuCmdDownload(unittest.TestCase):
 
         self._run_download(args)
 
-        self._resolve.assert_called_once_with("https://example.com/model.stl")
         mock_urlopen.assert_called_once()
 
         # Check success message
@@ -191,28 +150,8 @@ class TestBambuCmdDownload(unittest.TestCase):
         )
 
     @patch("bambu_cli.logging_utils._BACKEND")
-    def test_cmd_download_printables_fail(self, mock_logger):
-        mock_urlopen = self.mock_safe_opener.open
-        from bambu_cli.commands import cmd_download
-
-        args = MagicMock()
-        args.url = "https://www.printables.com/model/12345"
-        args.output = "."
-        args.name = None
-
-        self._resolve.return_value = (None, None)
-
-        with self.assertRaises((SystemExit, BambuError)) as cm:
-            self._run_download(args)
-        self.assertEqual(getattr(cm.exception, "exit_code", getattr(cm.exception, "code", None)), 5)
-
-        self._resolve.assert_called_once_with("https://www.printables.com/model/12345")
-        mock_urlopen.assert_not_called()
-
-    @patch("bambu_cli.logging_utils._BACKEND")
     def test_cmd_download_http_error(self, mock_logger):
         mock_urlopen = self.mock_safe_opener.open
-        from bambu_cli.commands import cmd_download
         import urllib.error
 
         args = MagicMock()
@@ -220,7 +159,6 @@ class TestBambuCmdDownload(unittest.TestCase):
         args.output = "."
         args.name = None
 
-        self._resolve.return_value = (None, None)
 
         mock_urlopen.side_effect = urllib.error.HTTPError(
             url="https://example.com/model.stl", code=404, msg="Not Found", hdrs={}, fp=None
@@ -230,7 +168,6 @@ class TestBambuCmdDownload(unittest.TestCase):
             self._run_download(args)
         self.assertEqual(getattr(cm.exception, "exit_code", getattr(cm.exception, "code", None)), 2)
 
-        self._resolve.assert_called_once_with("https://example.com/model.stl")
         mock_urlopen.assert_called_once()
 
         self.assertTrue(
@@ -240,14 +177,12 @@ class TestBambuCmdDownload(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_cmd_download_generic_error(self, mock_logger):
         mock_urlopen = self.mock_safe_opener.open
-        from bambu_cli.commands import cmd_download
 
         args = MagicMock()
         args.url = "https://example.com/model.stl"
         args.output = "."
         args.name = None
 
-        self._resolve.return_value = (None, None)
 
         mock_urlopen.side_effect = urllib.error.URLError("Connection refused")
 
@@ -255,7 +190,6 @@ class TestBambuCmdDownload(unittest.TestCase):
             self._run_download(args)
         self.assertEqual(getattr(cm.exception, "exit_code", getattr(cm.exception, "code", None)), 2)
 
-        self._resolve.assert_called_once_with("https://example.com/model.stl")
         mock_urlopen.assert_called_once()
 
         self.assertTrue(
@@ -270,14 +204,12 @@ class TestBambuCmdDownload(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_cmd_download_missing_extension(self, mock_logger, mock_open, mock_getsize):
         mock_urlopen = self.mock_safe_opener.open
-        from bambu_cli.commands import cmd_download
 
         args = MagicMock()
         args.url = "https://example.com/model"
         args.output = "."
         args.name = None
 
-        self._resolve.return_value = (None, None)
 
         mock_response = MagicMock()
         mock_response.read.side_effect = [b"test data", b""]
@@ -288,7 +220,6 @@ class TestBambuCmdDownload(unittest.TestCase):
 
         self._run_download(args)
 
-        self._resolve.assert_called_once_with("https://example.com/model")
         mock_urlopen.assert_called_once()
 
         # Check success message with .stl appended
@@ -299,14 +230,12 @@ class TestBambuCmdDownload(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_cmd_download_invalid_scheme(self, mock_logger):
         mock_urlopen = self.mock_safe_opener.open
-        from bambu_cli.commands import cmd_download
 
         args = MagicMock()
         args.url = "file:///etc/passwd"
         args.output = "."
         args.name = None
 
-        self._resolve.return_value = (None, None)
 
         with self.assertRaises((SystemExit, BambuError)) as cm:
             self._run_download(args)
@@ -323,7 +252,6 @@ class TestBambuCmdDownload(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_cmd_download_path_traversal_sanitization(self, mock_logger, mock_open, mock_getsize):
         mock_urlopen = self.mock_safe_opener.open
-        from bambu_cli.commands import cmd_download
 
         # A URL containing an encoded path traversal attempt
         args = MagicMock()
@@ -331,7 +259,6 @@ class TestBambuCmdDownload(unittest.TestCase):
         args.output = "/tmp"
         args.name = None
 
-        self._resolve.return_value = (None, None)
         mock_response = MagicMock()
         mock_response.read.side_effect = [b"test data", b""]
         self.mock_safe_opener.open.return_value.__enter__.return_value = mock_response
@@ -362,7 +289,6 @@ class TestDownloadLoopBranches(unittest.TestCase):
     def setUp(self):
         self.mock_safe_opener = MagicMock()
         self.mock_open = self.mock_safe_opener.open
-        self._resolve = MagicMock(return_value=(None, None))
         self.exists_patcher = patch("os.path.exists", return_value=False)
         self.exists_patcher.start()
         self.makedirs_patcher = patch("os.makedirs")
@@ -377,13 +303,12 @@ class TestDownloadLoopBranches(unittest.TestCase):
         for p in (self.file_patcher, self.getsize_patcher, self.makedirs_patcher, self.exists_patcher):
             p.stop()
 
-    def _run_download(self, args, opener=None, resolve=None, noncolliding=None):
+    def _run_download(self, args, opener=None, noncolliding=None):
         from bambu_cli.commands import cmd_download
 
         return cmd_download(
             args,
             opener_factory=lambda: opener if opener is not None else self.mock_safe_opener,
-            resolve_printables=resolve if resolve is not None else self._resolve,
             noncolliding_path=noncolliding if noncolliding is not None else self._noncolliding,
         )
 
@@ -401,7 +326,6 @@ class TestDownloadLoopBranches(unittest.TestCase):
 
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_content_length_over_limit_rejected(self, mock_logger):
-        from bambu_cli.commands import cmd_download
 
         self._respond(_FakeResp([b"", b""], headers={"Content-Length": str(5 * 1024 * 1024)}))
         with self.assertRaises((SystemExit, BambuError)) as cm:
@@ -411,7 +335,6 @@ class TestDownloadLoopBranches(unittest.TestCase):
 
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_streaming_over_limit_rejected(self, mock_logger):
-        from bambu_cli.commands import cmd_download
 
         # No Content-Length; a single chunk larger than the 1 MB cap trips the
         # in-loop guard.
@@ -423,7 +346,6 @@ class TestDownloadLoopBranches(unittest.TestCase):
 
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_empty_download_rejected(self, mock_logger):
-        from bambu_cli.commands import cmd_download
 
         self.mock_getsize.return_value = 0
         self._respond(_FakeResp([b"data", b""]))
@@ -434,7 +356,6 @@ class TestDownloadLoopBranches(unittest.TestCase):
 
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_truncated_download_rejected(self, mock_logger):
-        from bambu_cli.commands import cmd_download
 
         self._respond(_FakeResp([b"x" * 10, b""], headers={"Content-Length": "1000"}))
         with self.assertRaises((SystemExit, BambuError)) as cm:
@@ -445,7 +366,6 @@ class TestDownloadLoopBranches(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_ssrf_urlerror_reported_as_security_violation(self, mock_logger):
         import urllib.error
-        from bambu_cli.commands import cmd_download
 
         from bambu_cli.netsafety import BlockedAddressError
 
@@ -458,7 +378,6 @@ class TestDownloadLoopBranches(unittest.TestCase):
 
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_oserror_reported_as_local_file_error(self, mock_logger):
-        from bambu_cli.commands import cmd_download
 
         self.mock_open.side_effect = OSError("No space left on device")
         with self.assertRaises((SystemExit, BambuError)) as cm:
@@ -468,7 +387,6 @@ class TestDownloadLoopBranches(unittest.TestCase):
 
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_generic_exception_reported(self, mock_logger):
-        from bambu_cli.commands import cmd_download
 
         self.mock_open.side_effect = RuntimeError("kaboom")
         with self.assertRaises((SystemExit, BambuError)) as cm:
@@ -477,45 +395,7 @@ class TestDownloadLoopBranches(unittest.TestCase):
         self.assertTrue(any("Download failed: kaboom" in c[0][0] for c in mock_logger.error.call_args_list))
 
     @patch("bambu_cli.logging_utils._BACKEND")
-    def test_html_page_without_model_link_fails(self, mock_logger):
-        from bambu_cli.commands import cmd_download
-
-        self._respond(
-            _FakeResp(
-                [b"<html><body>no model links here</body></html>", b""],
-                headers={"Content-Type": "text/html"},
-            )
-        )
-        with self.assertRaises((SystemExit, BambuError)) as cm:
-            self._run_download(self._args(url="https://example.com/page"))
-        self.assertEqual(getattr(cm.exception, "exit_code", getattr(cm.exception, "code", None)), 3)
-        self.assertTrue(
-            any("did not contain a direct model file link" in c[0][0] for c in mock_logger.error.call_args_list)
-        )
-
-    @patch("bambu_cli.logging_utils._BACKEND")
-    def test_html_page_without_model_link_prints_once_with_a_next_step(self, mock_logger):
-        """One ERROR line (marked logged so cli.main does not repeat it) that names a good source."""
-        self._respond(
-            _FakeResp(
-                [b"<html><body>no model links here</body></html>", b""],
-                headers={"Content-Type": "text/html"},
-            )
-        )
-        with self.assertRaises(BambuError) as cm:
-            self._run_download(self._args(url="https://example.com/page"))
-        message = str(cm.exception)
-        self.assertIn("did not contain a direct model file link", message)
-        self.assertIn("https://example.com/model.stl", message)
-        self.assertIn("Printables model page", message)
-        self.assertIn("local file", message)
-        self.assertTrue(cm.exception.logged)
-        errors = [c[0][0] for c in mock_logger.error.call_args_list if "direct model file link" in c[0][0]]
-        self.assertEqual(errors, [message])
-
-    @patch("bambu_cli.logging_utils._BACKEND")
     def test_redirect_url_is_revalidated_and_used(self, mock_logger):
-        from bambu_cli.commands import cmd_download
 
         # geturl() reports a post-redirect URL; the loop must re-validate it and
         # recompute the output filename from the final URL.
@@ -527,18 +407,6 @@ class TestDownloadLoopBranches(unittest.TestCase):
         )
         self._run_download(self._args(url="https://example.com/start.stl"))
         self.assertTrue(any("final.stl" in c[0][0] for c in mock_logger.info.call_args_list))
-
-    @patch("bambu_cli.download.downloader._resolve_html_model_link")
-    @patch("bambu_cli.logging_utils._BACKEND")
-    def test_html_page_resolving_to_model_link_downloads_it(self, mock_logger, mock_resolve_html):
-        mock_resolve_html.return_value = ("https://example.com/found.stl", "found.stl")
-        html = _FakeResp([b"<html>link</html>", b""], headers={"Content-Type": "text/html"})
-        stl = _FakeResp([b"stl bytes", b""], headers={"Content-Type": "application/octet-stream"})
-        self.mock_open.side_effect = [html, stl]
-        self._run_download(self._args(url="https://example.com/page"))
-        # Second loop iteration fetches the resolved direct link.
-        self.assertTrue(any("Found model file link" in c[0][0] for c in mock_logger.info.call_args_list))
-        self.assertTrue(any("found.stl" in c[0][0] for c in mock_logger.info.call_args_list))
 
     def test_cmd_download_empty_downloaded_file(self):
         args = self._args(url="https://example.com/empty.stl")
@@ -559,11 +427,14 @@ class TestDownloadLoopBranches(unittest.TestCase):
         with self.assertRaises(BambuError) as cm:
             self._run_download(args)
         self.assertEqual(cm.exception.exit_code, 2)
-        self.assertTrue(any("Access is forbidden" in c[0][0] for c in mock_logger.info.call_args_list))
+        # A refusal is final: one request, a plain message, a stable cause.
+        self.assertEqual(self.mock_safe_opener.open.call_count, 1)
+        self.assertIn("The site refused the download (HTTP 403)", str(cm.exception))
+        self.assertEqual(cm.exception.extra["detail"], {"cause": "site_refused", "http_status": 403})
+        self.assertEqual(cm.exception.extra["http_status"], 403)
 
     def test_cmd_download_ssrf_security_violation(self):
         args = self._args(url="https://127.0.0.1/private.stl")
-        import urllib.error
         from bambu_cli.netsafety import BlockedAddressError
 
         self.mock_safe_opener.open.side_effect = BlockedAddressError("127.0.0.1", ["127.0.0.1"])
@@ -638,7 +509,6 @@ class TestDownloadWave5B1Regressions(unittest.TestCase):
         return cmd_download(
             args,
             opener_factory=lambda: opener,
-            resolve_printables=lambda _url, **_kw: (None, None),
             noncolliding_path=lambda p: p,
             control=control,
         )

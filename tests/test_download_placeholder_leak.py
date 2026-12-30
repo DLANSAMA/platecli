@@ -80,12 +80,8 @@ def _zip_bytes(member="model.stl", data=b"solid x\nendsolid x\n"):
     return buf.getvalue()
 
 
-def _run(args, opener, resolve):
-    return cmd_download(
-        args,
-        opener_factory=lambda: opener,
-        resolve_printables=lambda url: resolve,
-    )
+def _run(args, opener, resolve=None):
+    return cmd_download(args, opener_factory=lambda: opener)
 
 
 # --- Finding 1: Content-Disposition archive upgrade of a resolved-name download ---

@@ -10,7 +10,7 @@ import tempfile
 import urllib.error
 import zipfile
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlparse
 
 from bambu_cli.argutils import build_next_command
@@ -21,7 +21,6 @@ from bambu_cli.constants import (
     EXIT_COMMAND_ERROR,
     EXIT_CONFIG_ERROR,
     EXIT_FILE_ERROR,
-    EXIT_NETWORK_ERROR,
     PRINT_READY_EXTENSIONS,
     SLICEABLE_EXTENSIONS,
 )
@@ -45,6 +44,7 @@ from bambu_cli.download import (
     emit_file_catalog,
     inspect_source_catalog,
 )
+from bambu_cli.download.failures import http_failure, network_failure
 from bambu_cli.errors import BambuError
 from bambu_cli.gcode_limits import (
     FileFingerprint,
@@ -78,17 +78,15 @@ from bambu_cli.job.support import (
 from bambu_cli.jsonio import redact_url_credentials as _redact_url_credentials
 from bambu_cli.logging_utils import logger
 from bambu_cli.mesh import inspect_3mf
-from bambu_cli.netsafety import BlockedAddressError
+from bambu_cli.model_sites import refuse_model_site_url
 from bambu_cli.operation import OperationControl, call_with_control
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
-from bambu_cli.printables import is_printables_url
 from bambu_cli.printer_models import dual_nozzle_slice_refusal, get_model
 from bambu_cli.slicer import SliceResult, _directory_input_message, _is_directory_input, _validate_slice_options
 from bambu_cli.slicer.orientation import asks_to_turn, presliced_refusal
 from bambu_cli.slicer.profiles import validate_quality_choice
-from bambu_cli.textsafe import display_safe
 
 
 @dataclass(frozen=True)
@@ -313,9 +311,9 @@ def _validate_job_inputs(state: _JobState) -> None:
             "Predicted printer filename is unsafe",
         )
         # A URL whose own path names a model to slice is refused before the
-        # download. A .3mf, an archive, or a URL with no model extension (a
-        # Printables page, ``?id=`` links, a Content-Disposition name) is unknown
-        # until fetched, so the slice step decides after the download.
+        # download. A .3mf, an archive, or a URL with no model extension
+        # (``?id=`` links, a Content-Disposition name) is unknown until
+        # fetched, so the slice step decides after the download.
         slice_refusal = dual_nozzle_slice_refusal(state.ctx.settings.printer_model)
         url_ext = _file_extension(urlparse(state.source).path)
         if slice_refusal and _ext_would_slice(url_ext) and url_ext != ".3mf":
@@ -402,18 +400,17 @@ def _complete_dry_run(
 def _dry_run_url_source(state: _JobState) -> None:
     args = state.args
     summary = state.summary
-    if not is_printables_url(state.source):
-        unsupported_ext = _known_unsupported_download_extension(urlparse(state.source).path)
-        if unsupported_ext:
-            summary["extension"] = unsupported_ext
-            _job_fail(args, summary, "validate", EXIT_FILE_ERROR, _unsupported_download_message(unsupported_ext))
+    unsupported_ext = _known_unsupported_download_extension(urlparse(state.source).path)
+    if unsupported_ext:
+        summary["extension"] = unsupported_ext
+        _job_fail(args, summary, "validate", EXIT_FILE_ERROR, _unsupported_download_message(unsupported_ext))
     _ensure_workdir(state, allow_temp=False)
     summary["would_download"] = True
     # Predict the extension the download will actually hand to the pipeline, then
     # decide via the SAME predicate the real run uses (`_ext_would_slice`).
     # `_predicted_download_slice_extension` mirrors the downloader's own fallback
-    # to ".stl" for sources whose extension is unknowable offline (Printables
-    # pages, ?id= links), so would_slice matches what the real run does.
+    # to ".stl" for sources whose extension is unknowable offline (?id= links),
+    # so would_slice matches what the real run does.
     source_ext = _predicted_download_slice_extension(state.source, args)
     if source_ext in ARCHIVE_DOWNLOAD_EXTENSIONS:
         summary["would_extract"] = True
@@ -908,7 +905,7 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
 
 
 def _handle_list_files(state: _JobState) -> None:
-    """List supported files in a Printables URL or ZIP archive and exit without slicing/printing."""
+    """List supported files in a ZIP archive and exit without slicing/printing."""
     args = state.args
     summary = state.summary
     if state.source_arg.startswith("-"):
@@ -918,7 +915,7 @@ def _handle_list_files(state: _JobState) -> None:
         max_download_mb_error = _max_download_mb_error(args)
         if max_download_mb_error:
             _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, max_download_mb_error)
-        if _is_http_url(state.source) and not is_printables_url(state.source):
+        if _is_http_url(state.source):
             unsupported_ext = _known_unsupported_download_extension(urlparse(state.source).path)
             if unsupported_ext:
                 summary["extension"] = unsupported_ext
@@ -938,39 +935,38 @@ def _handle_list_files(state: _JobState) -> None:
         )
         raise
     except urllib.error.HTTPError as exc:
-        message = f"Download failed: HTTP Error {exc.code} ({display_safe(exc.reason)})"
-        if exc.code == 404:
-            logger.info("   The requested file or model does not exist. Check that the URL is correct.")
-        elif exc.code == 403:
-            logger.info("   Access is forbidden. Printables or the host may be blocking automated requests.")
-        try:
-            exc.close()
-        except Exception:
-            pass
-        summary["http_status"] = exc.code
-        _job_fail(args, summary, "download", EXIT_NETWORK_ERROR, message)
+        failure = http_failure(exc)
+        _fail_job_with_failure(args, summary, failure)
     except (urllib.error.URLError, http.client.HTTPException) as exc:
-        blocked = exc if isinstance(exc, BlockedAddressError) else getattr(exc, "reason", None)
-        if isinstance(blocked, BlockedAddressError):
-            message = (
-                f"Refusing to download from {blocked.host}: it resolves only to private or local addresses "
-                f"({', '.join(blocked.addresses)})."
-            )
-            if not state.ctx.settings.allow_private_ips:
-                message += " Pass --allow-private-ips to allow a LAN download."
-            summary["blocked_addresses"] = blocked.addresses
-            _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, message)
-        message = f"Network error during download: {exc}"
-        logger.info("   Please check your internet connection or verify the domain name resolves correctly.")
-        _job_fail(args, summary, "download", EXIT_NETWORK_ERROR, message)
+        failure = network_failure(exc, allow_private_ips=state.ctx.settings.allow_private_ips)
+        _fail_job_with_failure(args, summary, failure)
     except (ValueError, OSError) as exc:
         _job_fail(args, summary, "extract", EXIT_FILE_ERROR, _exception_for_message(exc))
     emit_file_catalog(args, summary["command"], catalog)
 
 
+def _fail_job_with_failure(args, summary, failure) -> NoReturn:
+    """Fail the job with a shared download failure report (see ``download.failures``)."""
+    if failure.hint:
+        logger.info(f"   {failure.hint}")
+    summary.update(failure.extra)
+    _job_fail(args, summary, failure.failed_step, failure.exit_code, failure.message)
+
+
+def _refuse_model_site_source(state: _JobState) -> None:
+    """A model-site link is never fetched: fail before any network access, dry run or not."""
+    try:
+        refuse_model_site_url(state.source, state.summary["command"])
+    except BambuError as exc:
+        state.summary["detail"] = exc.detail
+        _emit_job_failure(state.args, state.summary, "validate", exc.exit_code, str(exc))
+        raise
+
+
 def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
     """Agent-friendly one-shot workflow: URL/local file -> slice if needed -> upload -> optional print."""
     state = _init_job_state(ctx, args, steps, control=control)
+    _refuse_model_site_source(state)
     if _namespace_get(args, "list_files", False):
         _handle_list_files(state)
         return None

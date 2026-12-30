@@ -271,12 +271,12 @@ def _add_job_arguments(parser):
         "--file",
         metavar="FILE_OR_INDEX",
         default=None,
-        help="Select a specific file by name, archive path, or 1-based index from a Printables page or ZIP archive",
+        help="Select a specific file by name, archive path, or 1-based index from a ZIP archive",
     )
     parser.add_argument(
         "--list-files",
         action="store_true",
-        help="List supported model/print files in a Printables page or ZIP archive and exit without slicing or printing",
+        help="List supported model/print files in a ZIP archive and exit without slicing or printing",
     )
     parser.add_argument(
         "--output",
@@ -676,18 +676,21 @@ def _configure_gcode(p_gc: argparse.ArgumentParser) -> None:
 
 
 def _configure_download(p_dl: argparse.ArgumentParser) -> None:
-    p_dl.add_argument("url", help="Printables page, simple HTML page, direct model/print URL, or ZIP URL")
+    p_dl.add_argument(
+        "url",
+        help="Direct link to a model/print file or ZIP (links to model-sharing sites are not fetched; download those in a browser)",
+    )
     p_dl.add_argument("--name", help="Save as filename (default: from URL)")
     p_dl.add_argument(
         "--file",
         metavar="FILE_OR_INDEX",
         default=None,
-        help="Select a specific file by name, archive path, or 1-based index from a Printables page or ZIP archive",
+        help="Select a specific file by name, archive path, or 1-based index from a ZIP archive",
     )
     p_dl.add_argument(
         "--list-files",
         action="store_true",
-        help="List supported model/print files in a Printables page or ZIP archive and exit without saving",
+        help="List supported model/print files in a ZIP archive and exit without saving",
     )
     p_dl.add_argument("--output", help="Output directory (default: system temp dir)")
     p_dl.add_argument(

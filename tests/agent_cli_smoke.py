@@ -235,8 +235,8 @@ def smoke_help_surface(root):
             assert False, f"{command} --help does not advertise the ZIP extraction size guard"
         if command in ("job", "send", "print") and "zero-or-positive indexes" not in normalized:
             assert False, f"{command} --help does not describe AMS mapping index validation"
-        if command == "download" and ("simple HTML page" not in normalized or "ZIP URL" not in normalized):
-            assert False, "download --help does not advertise HTML/ZIP URL support"
+        if command == "download" and ("Direct link" not in normalized or "not fetched" not in normalized):
+            assert False, "download --help does not describe direct links and the model-site hand-off"
     print("help-surface smoke ok")
 
 
@@ -418,23 +418,22 @@ def smoke_local_job_dry_run_json(root):
 def smoke_url_job_dry_run_json(root):
     env = isolated_env(root)
 
-    result = run_cli(["job", "printables.com/model/12345-agent-smoke", "--confirm", "--dry-run", "--json"], env)
+    result = run_cli(["job", "example.com/files/agent-smoke.stl", "--confirm", "--dry-run", "--json"], env)
     payload = json_stdout(result)
     if payload.get("status") != "dry_run_url_skipped":
         assert False, f"unexpected URL dry-run payload: {payload}"
     if payload.get("command") != "job":
         assert False, f"URL dry-run payload did not include command: {payload}"
-    if payload.get("normalized_source") != "https://printables.com/model/12345-agent-smoke":
+    if payload.get("normalized_source") != "https://example.com/files/agent-smoke.stl":
         assert False, f"URL dry-run did not normalize scheme-less input: {payload}"
     if payload.get("would_download") is not True or payload.get("would_upload") is not True:
         assert False, f"URL dry-run payload did not report planned download/upload: {payload}"
     if payload.get("would_print") is not True:
         assert False, f"URL dry-run payload did not report planned print: {payload}"
-    # A Printables model page cannot be resolved offline, but the real run
-    # downloads a model file (STL/STEP preferred) and slices it, so the dry-run
-    # prediction must report would_slice=True rather than defaulting to False.
+    # A direct STL link is downloaded and sliced, so the dry-run must report
+    # would_slice=True rather than defaulting to False.
     if payload.get("would_slice") is not True or payload.get("would_extract") is not False:
-        assert False, f"Printables model URL dry-run did not predict slicing: {payload}"
+        assert False, f"URL dry-run did not predict slicing: {payload}"
     if payload.get("downloaded_path") or payload.get("uploaded") or payload.get("printed"):
         assert False, f"URL dry-run payload reported side effects: {payload}"
     print("url-job-dry-run-json smoke ok")

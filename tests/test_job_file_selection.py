@@ -13,14 +13,12 @@ from unittest.mock import patch
 import pytest
 
 from bambu_cli import utils
-from bambu_cli.catalog import CatalogEntry, FileCatalog
 from bambu_cli.cli import build_parser, main
 from bambu_cli.commands import cmd_download, cmd_job
 from bambu_cli.context import RuntimeContext, Settings
 from bambu_cli.errors import BambuError
 from bambu_cli.job.orchestrate import JobSteps, _run_job
 from bambu_cli.job.plan import plan_fingerprint
-from bambu_cli.printables import PrintablesCatalogResult, PrintablesResolution
 from tests.contracts.test_schema_validation import _load_schema, _validate
 
 
@@ -101,36 +99,6 @@ def test_send_list_files_local_zip_text_output(tmp_path, monkeypatch, caplog):
     assert "[default]" in caplog.text
 
 
-def test_job_list_files_printables_url_json(tmp_path, monkeypatch, capsys):
-    catalog = FileCatalog(
-        source="https://www.printables.com/model/123-demo",
-        source_kind="printables",
-        title="Demo",
-        entries=(
-            CatalogEntry(index=1, name="body.stl", format="stl", size_bytes=2000, is_default=True, file_id="1"),
-            CatalogEntry(index=2, name="lid.stl", format="stl", size_bytes=500, is_default=False, file_id="2"),
-        ),
-    )
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["plate", "job", "https://www.printables.com/model/123-demo", "--list-files", "--json"],
-    )
-    monkeypatch.setattr("bambu_cli.config.CONFIG_PATH", str(tmp_path / "no" / "config.json"))
-    monkeypatch.setattr("bambu_cli.cli.setup_logging", lambda *a, **k: None)
-
-    with patch(
-        "bambu_cli.printables.PrintablesAdapter.list_files",
-        return_value=PrintablesCatalogResult(ok=True, catalog=catalog),
-    ):
-        main()
-
-    payload = json.loads(capsys.readouterr().out)
-    _validate(payload, _load_schema("file_list.json"))
-    assert payload["source_kind"] == "printables"
-    assert payload["count"] == 2
-    assert payload["title"] == "Demo"
-
 
 def test_job_local_zip_with_file_selector_selects_non_default_part(tmp_path):
     zpath = _make_multi_zip(tmp_path / "box.zip")
@@ -168,34 +136,6 @@ def test_job_local_zip_with_unknown_file_selector_fails_listing_valid_files(tmp_
     assert "parts/body.stl" in caplog.text
     assert "parts/lid.stl" in caplog.text
 
-
-def test_job_printables_url_forwards_file_selector(tmp_path):
-    parser = build_parser()
-    args = parser.parse_args(["job", "https://www.printables.com/model/123-demo", "--file", "lid.stl", "--upload-only"])
-    seen_selectors: list[str | None] = []
-
-    def _fake_resolve(self, url, *, file_selector=None):
-        seen_selectors.append(file_selector)
-        return PrintablesResolution(
-            ok=True,
-            url="https://files.example.com/lid.stl",
-            filename="lid.stl",
-        )
-
-    def _fake_slice(slice_args):
-        out = Path(slice_args.output) / "lid.gcode.3mf"
-        out.write_bytes(b"sliced")
-        return str(out)
-
-    ctx = RuntimeContext(settings=Settings(printer_ip="192.168.1.23", serial="01S00A000000001", printer_model="P1S"))
-    steps = JobSteps(download=cmd_download, slice=_fake_slice, upload=lambda _a: None)
-    with (
-        patch("bambu_cli.printables.PrintablesAdapter.resolve", new=_fake_resolve),
-        patch("bambu_cli.download.downloader.polite_open", return_value=_FakeResp(b"solid lid\nendsolid lid\n")),
-    ):
-        _run_job(ctx, args, steps=steps)
-
-    assert seen_selectors == ["lid.stl"]
 
 
 def test_job_multi_model_zip_url_ephemeral_workdir_never_logs_preserved_temp_path():

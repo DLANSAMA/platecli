@@ -8,9 +8,12 @@ from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import (
     ARCHIVE_DOWNLOAD_EXTENSIONS,
     DEFAULT_MAX_DOWNLOAD_MB,
+    DOWNLOAD_MIN_RATE_BYTES_PER_S,
+    DOWNLOAD_TIMEOUT,
     DOWNLOADABLE_EXTENSIONS,
     EXIT_COMMAND_ERROR,
     EXIT_FILE_ERROR,
+    EXIT_NETWORK_ERROR,
     KNOWN_UNSUPPORTED_CONTENT_TYPES,
     KNOWN_UNSUPPORTED_DOWNLOAD_EXTENSIONS,
 )
@@ -164,7 +167,7 @@ def _unsupported_download_message(ext):
     supported = ", ".join(DOWNLOADABLE_EXTENSIONS + ARCHIVE_DOWNLOAD_EXTENSIONS)
     return (
         f"Unsupported download file type '{ext}'. Supported types: {supported}. "
-        "Use a direct model/print file, a ZIP containing a model/print file, a Printables model page, or a page with a direct model-file link."
+        "Use a link that serves a model or print file directly, a ZIP containing one, or a local file."
     )
 
 
@@ -250,6 +253,60 @@ def _validate_max_download_mb_or_exit(args, command="download"):
         )
     max_download_mb = int(_namespace_get(args, "max_download_mb", DEFAULT_MAX_DOWNLOAD_MB))
     return max_download_mb * 1024 * 1024
+
+
+def _is_html_content_type(content_type):
+    return (content_type or "").split(";", 1)[0].strip().lower() in ("text/html", "application/xhtml+xml")
+
+
+def _reject_html_page(source_url, normalized_source, url, content_type):
+    """Fail when the address answered with a web page instead of a file."""
+    media_type = (content_type or "").split(";", 1)[0].strip().lower()
+    abort(
+        "This address is a web page, not a file. platecli only downloads a link that serves the file itself "
+        "(for example https://example.com/model.stl or a .zip). Open the page in your browser, "
+        "download the file there, and give platecli the downloaded file.",
+        exit_code=EXIT_FILE_ERROR,
+        failed_step="download",
+        extra={
+            "source": _redact_url_credentials(source_url),
+            "normalized_source": _redact_url_credentials(normalized_source),
+            "download_url": _redact_url_credentials(url),
+            "content_type": media_type,
+        },
+        detail={"cause": "not_a_file"},
+    )
+
+
+def download_deadline_seconds(max_bytes, timeout=DOWNLOAD_TIMEOUT):
+    """Most seconds a whole download may take.
+
+    The network timeout plus the time the size limit needs at the minimum
+    allowed speed (``DOWNLOAD_MIN_RATE_BYTES_PER_S``). A server that keeps the
+    connection alive by sending a few bytes now and then runs into this.
+    """
+    return float(timeout) + float(max_bytes) / DOWNLOAD_MIN_RATE_BYTES_PER_S
+
+
+def check_download_deadline(started, deadline_seconds, clock, received_bytes=0):
+    """Raise a clear network error when the download has used up its time."""
+    elapsed = clock() - started
+    if elapsed <= deadline_seconds:
+        return
+    minutes = max(1, int(deadline_seconds // 60))
+    message = (
+        f"Download stopped: it took longer than {minutes} minute(s) overall and the server was too slow. "
+        "Try again later or download the file in a browser."
+    )
+    safe_log_error(message)
+    abort(
+        message,
+        exit_code=EXIT_NETWORK_ERROR,
+        failed_step="download",
+        extra={"received_bytes": received_bytes},
+        detail={"cause": "download_deadline", "deadline_seconds": int(deadline_seconds)},
+        logged=True,
+    )
 
 
 def _reject_oversized_download(

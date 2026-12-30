@@ -247,7 +247,7 @@ def test_names_a_model_file_accepts_supported_extensions(url):
     [
         "",
         None,
-        "https://printables.com/model/123",
+        "https://example.com/model/123",
         "https://example.com/",
         "https://example.com/?id=42",
         "https://example.com/download?file=cube.stl",  # query param, not path

@@ -1139,10 +1139,10 @@ def test_state_matches_prepare_inputs_pure():
     )
 
     # Scheme-less URLs normalize the same way validate_source normalizes them.
-    url_state = WizardState(source="https://www.printables.com/model/123", sliced=True)
+    url_state = WizardState(source="https://www.example.com/models/123.stl", sliced=True)
     assert state_matches_prepare_inputs(
         url_state,
-        source="  www.printables.com/model/123  ",
+        source="  www.example.com/models/123.stl  ",
         material="PLA",
         quality="standard",
         supports=False,
@@ -2374,7 +2374,7 @@ async def test_catalog_inspect_disables_source_input_and_recovers_from_worker_er
         async with app.run_test(size=(120, 36)) as pilot:
             await _settle(pilot)
             screen = await _open_prepare(pilot)
-            screen.query_one("#source-input", Input).value = "https://www.printables.com/model/123-demo"
+            screen.query_one("#source-input", Input).value = "https://example.com/demo.zip"
             screen.start_prepare()
 
             await _wait_for(started.is_set, pilot)
@@ -2808,11 +2808,10 @@ async def test_catalog_inspect_and_file_picker_orient_and_cancel_branches(tmp_pa
     _install_ready_settings(tmp_path)
     stl = _make_stl(tmp_path)
     sliced = _sliced_3mf(tmp_path)
-    url = "https://www.printables.com/model/456-multi"
+    url = "https://example.com/multi.zip"
     catalog = FileCatalog(
         source=url,
-        source_kind="printables",
-        title="Multi Demo",
+        source_kind="zip",
         entries=(
             CatalogEntry(index=1, name="part1.stl", format="stl", size_bytes=120, is_default=True),
             CatalogEntry(index=2, name="part2.stl", format="stl", size_bytes=240, is_default=False),
@@ -3040,3 +3039,63 @@ async def test_pose_worker_left_screen_and_missing_fetched_on_failed_reprepare(t
         screen._start_pose_draw(screen._pose_draws, stl, [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
         screen._scroll_result_into_view("#prepare-status")
         screen._left_screen = False
+
+
+async def test_model_site_link_offers_the_browser_and_opens_it_only_on_yes(tmp_path):
+    from bambu_cli.tui.screens.open_page import OpenPageModal
+
+    _install_ready_settings(tmp_path)
+    opened: list[str] = []
+    deps = _deps(GoSteps(open_url=opened.append))
+    app = PlateApp(_args(), deps)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        source_input = screen.query_one("#source-input", Input)
+
+        # "Not now": nothing is opened, the box is cleared and asks for the file.
+        source_input.value = "https://www.printables.com/model/1-x"
+        screen.start_prepare()
+        await _settle(pilot)
+        assert isinstance(app.screen, OpenPageModal)
+        assert opened == []
+        app.screen.query_one("#open-page-cancel", Button).press()
+        await _settle(pilot)
+        assert app.screen is screen
+        assert opened == []
+        assert source_input.value == ""
+        assert "Download the file in your browser" in _text(screen.query_one("#prepare-status", Static))
+
+        # "Open in browser": opened once, with the page address.
+        source_input.value = "https://makerworld.com/en/models/1"
+        screen.start_prepare()
+        await _settle(pilot)
+        assert isinstance(app.screen, OpenPageModal)
+        app.screen.query_one("#open-page-open", Button).press()
+        await _settle(pilot)
+        assert opened == ["https://makerworld.com/en/models/1"]
+        assert app.screen is screen
+        assert source_input.value == ""
+
+
+async def test_model_site_link_on_orient_never_fetches_and_never_opens_without_a_yes(tmp_path):
+    from bambu_cli.tui.screens.open_page import OpenPageModal
+
+    _install_ready_settings(tmp_path)
+    opened: list[str] = []
+    deps = _deps(GoSteps(open_url=opened.append))
+    pipeline = deps.get_pipeline()
+    pipeline.fetch = lambda *a, **k: pytest.fail("a model-site link must not be fetched")
+    pipeline.inspect_files = lambda *a, **k: pytest.fail("a model-site link must not be inspected")
+    app = PlateApp(_args(), deps)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = "https://www.thingiverse.com/thing:1"
+        screen.action_orient()
+        await _settle(pilot)
+        assert isinstance(app.screen, OpenPageModal)
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert app.screen is screen
+        assert opened == []

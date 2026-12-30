@@ -24,7 +24,6 @@ from bambu_cli import download, utils
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.download import extract as download_extract
 from bambu_cli.errors import BambuError
-from bambu_cli.printables import PrintablesResolution
 
 
 def _args(tmp_path, url, **overrides):
@@ -134,7 +133,6 @@ def test_redirected_url_with_a_non_http_scheme_is_rejected_before_any_write(tmp_
     """The final (post-redirect) URL is re-validated like the original one. This
     line went green with the validation replaced by a no-op, so pin it: a
     response whose final URL is not http(s) must abort as a command error."""
-    from bambu_cli.constants import EXIT_COMMAND_ERROR
 
     original_url = "https://example.com/model.stl"
     resp = _base_resp("ftp://example.com/model.stl")
@@ -264,26 +262,10 @@ def test_content_disposition_disallowed_extension_not_smuggled(tmp_path):
     assert os.path.splitext(outpath)[1].lower() in DOWNLOADABLE_EXTENSIONS
 
 
-def test_html_link_extractor_ignores_malformed_ipv6_url_and_finds_valid_stl():
-    """A malformed IPv6 href causing urlparse() ValueError must not abort finding a later valid .stl link."""
-    html_bytes = (
-        b"<html><body>"
-        b'<a href="http://[::1/foo">broken</a>'
-        b'<a href="https://example.com/files/bracket.stl">valid</a>'
-        b"</body></html>"
-    )
-    resolved_url, resolved_name = download._resolve_html_model_link(html_bytes, "https://example.com/page")
-    assert resolved_url == "https://example.com/files/bracket.stl"
-    assert resolved_name == "bracket.stl"
-
-
-def test_html_link_extractor_returns_none_when_only_malformed_ipv6_url_present():
-    html_bytes = b'<html><body><a href="http://[::1/foo">broken</a></body></html>'
-    assert download._resolve_html_model_link(html_bytes, "https://example.com/page") == (None, None)
 
 
 # ---------------------------------------------------------------------------
-# Redirect / Printables / HTML / Content-Disposition / Progress hardening
+# Redirect / HTML / Content-Disposition / Progress hardening
 # ---------------------------------------------------------------------------
 
 
@@ -350,17 +332,6 @@ def test_zip_url_redirecting_to_stl_path_with_zip_content_type_still_extracts(tm
         assert fh.read() == b"3mf-content"
 
 
-def test_printables_resolved_malformed_url_fails_validate_not_network(tmp_path):
-    """A malformed Printables-resolved URL must be rejected in validate, not fail in urlparse() as network."""
-    args = _args(tmp_path, "https://www.printables.com/model/123-box", json=True)
-    bad_res = PrintablesResolution(ok=True, url="https://[::1/model.stl", filename="model.stl")
-
-    with pytest.raises(BambuError) as excinfo:
-        download._cmd_download(args, resolve_printables=lambda _u: bad_res)
-
-    assert excinfo.value.exit_code == EXIT_COMMAND_ERROR
-    assert excinfo.value.failed_step == "validate"
-
 
 def test_progress_stop_called_when_add_task_raises(tmp_path):
     """If rich.progress.Progress.start() succeeds and add_task() raises, progress.stop() must still run."""
@@ -410,18 +381,22 @@ def test_non_zip_url_with_zip_content_type_upgrades_and_extracts(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["part.stl"]
 
 
-def test_zip_url_returning_html_resolves_linked_model(tmp_path):
+def test_zip_url_returning_html_is_refused_as_a_web_page_and_its_links_are_not_followed(tmp_path):
+    """Only an address that serves a file is accepted: a page is never scraped for links."""
     html = b'<html><body><a href="https://cdn.example.com/real.stl">Download STL</a></body></html>'
     html_resp = _base_resp("https://example.com/pack.zip", body=html, content_type="text/html; charset=utf-8")
-    stl_resp = _base_resp("https://cdn.example.com/real.stl", body=b"solid real\n", content_type="model/stl")
     opener = MagicMock()
-    opener.open.return_value.__enter__.side_effect = [html_resp, stl_resp]
-    args = _args(tmp_path, "https://example.com/pack.zip", max_download_mb=10)
+    opener.open.return_value.__enter__.side_effect = [html_resp]
+    args = _args(tmp_path, "https://example.com/pack.zip", max_download_mb=10, json=True)
 
-    outpath = download._cmd_download(args, opener_factory=lambda: opener)
+    with pytest.raises(BambuError) as excinfo:
+        download._cmd_download(args, opener_factory=lambda: opener)
 
-    assert os.path.basename(outpath) == "real.stl"
-    assert [p.name for p in tmp_path.iterdir()] == ["real.stl"]
+    assert excinfo.value.exit_code == EXIT_FILE_ERROR
+    assert "web page, not a file" in str(excinfo.value)
+    assert excinfo.value.detail == {"cause": "not_a_file"}
+    assert opener.open.call_count == 1  # the page's link was not fetched
+    assert list(tmp_path.iterdir()) == []  # no placeholder or partial file is left behind
 
 
 def test_content_disposition_rename_with_and_without_name_flag(tmp_path):
@@ -455,35 +430,6 @@ def test_content_disposition_rename_with_and_without_name_flag(tmp_path):
     assert os.path.basename(out_named) == "my_custom.step"
     assert [p.name for p in dir_named.iterdir()] == ["my_custom.step"]
 
-
-def test_html_three_hop_exhaustion_fails_resolve(tmp_path):
-    html_pages = [
-        _base_resp(
-            "https://example.com/p1",
-            body=b'<a href="https://example.com/p2.stl">next</a>',
-            content_type="text/html",
-        ),
-        _base_resp(
-            "https://example.com/p2.stl",
-            body=b'<a href="https://example.com/p3.stl">next</a>',
-            content_type="text/html",
-        ),
-        _base_resp(
-            "https://example.com/p3.stl",
-            body=b'<a href="https://example.com/p4.stl">next</a>',
-            content_type="text/html",
-        ),
-    ]
-    opener = MagicMock()
-    opener.open.return_value.__enter__.side_effect = html_pages
-    args = _args(tmp_path, "https://example.com/p1", json=True)
-
-    with pytest.raises(BambuError) as excinfo:
-        download._cmd_download(args, opener_factory=lambda: opener)
-
-    assert excinfo.value.exit_code == EXIT_FILE_ERROR
-    assert excinfo.value.failed_step == "resolve"
-    assert list(tmp_path.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------
@@ -629,7 +575,6 @@ def test_extract_zip_model_ignores_junk_entries_without_promoting_to_model_stl(t
 @pytest.mark.parametrize(
     "content_type",
     [
-        "text/html; charset=utf-8",
         "video/mp4",
         "image/png",
         "application/pdf",
@@ -654,6 +599,20 @@ def test_stream_url_to_temp_for_catalog_refuses_unsupported_content_type_before_
 
     resp.read.assert_not_called()
     opener.open.return_value.__exit__.assert_called_once()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_stream_url_to_temp_for_catalog_refuses_html_as_a_web_page_before_streaming(tmp_path):
+    from bambu_cli.download import downloader as D
+
+    resp = _base_resp("https://example.com/bundle.zip", body=b"not-streamed", content_type="text/html; charset=utf-8")
+    resp.read.side_effect = AssertionError("response body must not be read when content-type is rejected")
+    opener = _mock_opener(resp)
+
+    with pytest.raises(BambuError, match="web page, not a file"):
+        D._stream_url_to_temp_for_catalog("https://example.com/bundle.zip", max_download_mb=1, opener_factory=lambda: opener)
+
+    resp.read.assert_not_called()
     assert list(tmp_path.iterdir()) == []
 
 
@@ -705,8 +664,8 @@ def test_stream_url_to_temp_for_catalog_allows_text_plain_for_zip_archive_and_st
     assert '"name": "cube.stl"' in out
     assert list(tmp_path.iterdir()) == []
 
-    # 3) .zip URL served as text/html or video/mp4 is still rejected before streaming
-    for rejected_ct in ("text/html", "video/mp4"):
+    # 3) .zip URL served as video/mp4 is still rejected before streaming
+    for rejected_ct in ("video/mp4",):
         bad_resp = _base_resp("https://example.com/archive.zip", body=b"ignored", content_type=rejected_ct)
         bad_resp.read.side_effect = AssertionError("must not read body")
         with (
@@ -722,8 +681,8 @@ def test_stream_url_to_temp_for_catalog_allows_text_plain_for_zip_archive_and_st
         assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("content_type", ["text/html", "video/mp4"])
-def test_cmd_download_list_files_rejects_html_and_video_without_streaming(tmp_path, content_type):
+@pytest.mark.parametrize(("content_type", "failed_step"), [("text/html", "download"), ("video/mp4", "extract")])
+def test_cmd_download_list_files_rejects_html_and_video_without_streaming(tmp_path, content_type, failed_step):
     resp = _base_resp("https://example.com/archive.zip", body=b"ignored", content_type=content_type)
     resp.read.side_effect = AssertionError("must not read body")
     opener = _mock_opener(resp)
@@ -733,7 +692,7 @@ def test_cmd_download_list_files_rejects_html_and_video_without_streaming(tmp_pa
         download._cmd_download(args, opener_factory=lambda: opener)
 
     assert excinfo.value.exit_code == EXIT_FILE_ERROR
-    assert excinfo.value.failed_step == "extract"
+    assert excinfo.value.failed_step == failed_step
     resp.read.assert_not_called()
 
 
@@ -803,7 +762,8 @@ def test_list_files_http_error_404_and_403_with_close_failure(mock_log, tmp_path
             opener_factory=lambda: opener_403,
         )
     assert exc_403.value.exit_code == EXIT_NETWORK_ERROR
-    assert any("Access is forbidden" in c.args[0] for c in mock_log.info.call_args_list if c.args)
+    assert "The site refused the download (HTTP 403)" in str(exc_403.value)
+    assert exc_403.value.extra["detail"]["cause"] == "site_refused"
 
 
 def test_download_defaults_to_tempdir_when_output_is_none(tmp_path):
@@ -815,32 +775,6 @@ def test_download_defaults_to_tempdir_when_output_is_none(tmp_path):
     assert (tmp_path / "cube.stl").is_file()
 
 
-def test_printables_file_not_found_exits_with_file_error(tmp_path):
-    args = _args(tmp_path, "https://www.printables.com/model/123-box", json=True)
-    failure = PrintablesResolution(
-        ok=False,
-        reason="printables_file_not_found",
-        error="File 'missing.stl' was not found.",
-        remedy="Check --file.",
-    )
-    with pytest.raises(BambuError) as excinfo:
-        download._cmd_download(args, resolve_printables=lambda _u: failure)
-    assert excinfo.value.exit_code == EXIT_FILE_ERROR
-    assert excinfo.value.failed_step == "resolve"
-
-
-def test_printables_zip_redirecting_to_direct_stl_clears_stl_name_and_saves_stl(tmp_path):
-    args = _args(tmp_path, "https://www.printables.com/model/123-box")
-    resolution = PrintablesResolution(ok=True, url="https://example.com/archive.zip", filename="pack.zip")
-    resp = _base_resp("https://cdn.example.com/actual.stl", body=b"solid actual\n", content_type="model/stl")
-
-    outpath = download._cmd_download(
-        args,
-        opener_factory=lambda: _mock_opener(resp),
-        resolve_printables=lambda _u: resolution,
-    )
-    assert os.path.basename(outpath) == "actual.stl"
-    assert [p.name for p in tmp_path.iterdir()] == ["actual.stl"]
 
 
 def test_invalid_content_length_ignored_and_download_succeeds(tmp_path):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import NoReturn
 
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
@@ -83,7 +84,7 @@ def _emit_job_failure(args, summary, failed_step, exit_code, error=None, detail=
     emit_json(_contract_from_mapping(JobError, payload))
 
 
-def _job_fail(args, summary, failed_step, exit_code, message):
+def _job_fail(args, summary, failed_step, exit_code, message) -> NoReturn:
     logger.error(message)
     _emit_job_failure(args, summary, failed_step, exit_code, message)
     abort("", exit_code=exit_code)

@@ -55,6 +55,8 @@ from bambu_cli.interactive.core import detect_ams_material as _detect_ams_materi
 from bambu_cli.interactive.core import inspect_source_files as _inspect_source_files
 from bambu_cli.interactive.core import make_workdir as _make_workdir
 from bambu_cli.interactive.core import match_material_preset as _match_material_preset
+from bambu_cli.interactive.core import model_site_for_source as _model_site_for_source
+from bambu_cli.interactive.core import open_page_in_browser as _open_page_in_browser
 from bambu_cli.interactive.core import preserve_printable as _preserve_printable  # noqa: F401
 from bambu_cli.interactive.core import preview_rows as _preview_rows
 from bambu_cli.interactive.core import read_loaded_ams_material as _read_loaded_ams_material  # noqa: F401
@@ -65,6 +67,7 @@ from bambu_cli.interactive.core import under_workdir as _under_workdir
 from bambu_cli.interactive.core import validate_source as _validate_source
 from bambu_cli.interactive.prompts import Prompts, is_cancelled
 from bambu_cli.mesh import MAX_FACES, OrientRequest
+from bambu_cli.model_sites import manual_download_prompt
 from bambu_cli.textsafe import display_safe
 
 __all__ = [
@@ -192,6 +195,18 @@ def _check_local_source_slicer(state: WizardState) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _hand_off_to_browser(deps: GoDeps, site: Any, raw: str) -> str:
+    """A model-site link is never downloaded: offer the page, then ask for the downloaded file's path."""
+    from bambu_cli.download import _normalize_url_input
+
+    prompts = deps.get_prompts()
+    prompts.print(display_safe(manual_download_prompt(site)))
+    opened = _check(prompts.confirm(f"Open the {site.name} page in your browser?", default=True))
+    if opened and not _open_page_in_browser(deps.get_steps(), _normalize_url_input(raw.strip())):
+        prompts.print("Could not open a browser. Open the page yourself.")
+    return str(_check(prompts.text("Path of the downloaded file")))
+
+
 def _step_source(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
     prompts = deps.get_prompts()
     positional = getattr(args, "source", None)
@@ -201,9 +216,10 @@ def _step_source(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> 
             raw: Any = positional
             positional = None  # only use the positional once; re-prompt on failure
         else:
-            raw = _check(
-                prompts.text("Paste a model URL (Printables page, direct STL/3MF/ZIP link) or a local file path")
-            )
+            raw = _check(prompts.text("Paste a direct STL/3MF/ZIP link or a local file path"))
+        site = _model_site_for_source(str(raw))
+        if site is not None:
+            raw = _hand_off_to_browser(deps, site, str(raw))
         source, error = _validate_source(str(raw))
         if source is not None:
             state.source = source
@@ -227,8 +243,7 @@ def _step_select_file(args: argparse.Namespace, deps: GoDeps, state: WizardState
         return
 
     prompts = deps.get_prompts()
-    title = f" ({display_safe(catalog.title)})" if catalog.title else ""
-    prompts.print(f"Found {len(catalog.entries)} supported files{title}:")
+    prompts.print(f"Found {len(catalog.entries)} supported files:")
     for entry in catalog.entries:
         prompts.print(f"  {entry.index}. {display_safe(_format_catalog_entry(entry))}")
     default_entry = catalog.default_entry or catalog.entries[0]

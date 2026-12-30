@@ -21,14 +21,12 @@ from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR, EXIT_NETWOR
 from bambu_cli.download import downloader as D
 from bambu_cli.download import extract as E
 from bambu_cli.errors import BambuError
-from bambu_cli.printables import PrintablesResolution
 
 
 def _sample_catalog() -> FileCatalog:
     return FileCatalog(
-        source="https://www.printables.com/model/123-box",
-        source_kind="printables",
-        title="Storage Box",
+        source="https://example.com/box.zip",
+        source_kind="zip",
         entries=(
             CatalogEntry(index=1, name="body.stl", format="stl", size_bytes=2048, is_default=True, file_id="1"),
             CatalogEntry(index=2, name="lid.stl", format="stl", size_bytes=512, is_default=False, file_id="2"),
@@ -326,48 +324,35 @@ def test_inspect_source_catalog_local_and_printables_errors(tmp_path):
     assert cat.entries[0].name == "box.stl"
     assert cat.entries[0].size_bytes == len(b"solid box\n")
 
-    failed_res = PrintablesResolution(
-        ok=False,
-        error="Model not found",
-        reason="printables_not_found",
-        remedy="Check URL",
-    )
-    with pytest.raises(BambuError, match="Model not found") as excinfo:
-        D.inspect_source_catalog(
-            "https://www.printables.com/model/999-missing",
-            list_printables=lambda _url: failed_res,
-        )
+    with pytest.raises(BambuError) as excinfo:
+        D.inspect_source_catalog("https://www.printables.com/model/999-missing", opener_factory=_no_network_opener)
     assert excinfo.value.exit_code == EXIT_COMMAND_ERROR
-    assert excinfo.value.failed_step == "resolve"
-    assert excinfo.value.extra["reason"] == "printables_not_found"
-    assert excinfo.value.extra["remedy"] == "Check URL"
+    assert excinfo.value.detail["cause"] == "manual_download_required"
+    assert excinfo.value.detail["site"] == "Printables"
+
+
+def _no_network_opener():
+    raise AssertionError("a model-site link must be refused before any network access")
 
 
 def test_cmd_download_list_files_json_envelopes(capsys, tmp_path):
     utils._JSON_EMITTED = False
     utils._LAST_ERROR_PAYLOAD = None
 
-    # 1) BambuError (Printables failure with reason/remedy)
-    args_printables = types.SimpleNamespace(
+    # 1) BambuError (model-site link: hand-off, nothing fetched)
+    args_site = types.SimpleNamespace(
         url="https://www.printables.com/model/123-box",
         output=str(tmp_path),
         max_download_mb=1,
         list_files=True,
         json=True,
     )
-    failed_res = PrintablesResolution(
-        ok=False,
-        error="API changed",
-        reason="printables_contract_changed",
-        remedy="Retry later",
-    )
     with pytest.raises(BambuError) as exc_p:
-        D._cmd_download(args_printables, list_printables=lambda _url: failed_res)
+        D._cmd_download(args_site, opener_factory=_no_network_opener)
     assert exc_p.value.exit_code == EXIT_COMMAND_ERROR
     payload_p = exc_p.value.to_error_payload("download")
-    assert payload_p["failed_step"] == "resolve"
-    assert payload_p["reason"] == "printables_contract_changed"
-    assert payload_p["remedy"] == "Retry later"
+    assert payload_p["failed_step"] == "validate"
+    assert payload_p["detail"]["cause"] == "manual_download_required"
     assert capsys.readouterr().out == ""
 
     # 2) Truncated remote stream under --list-files -> EXIT_NETWORK_ERROR

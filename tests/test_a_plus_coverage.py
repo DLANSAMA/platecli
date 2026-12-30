@@ -359,7 +359,6 @@ def test_implicit_ftps_connect_cleanup_on_wrap_failure():
 
 def test_implicit_ftps_data_channel_pin_mismatch_closes():
     from bambu_cli.protocols.ftps import ImplicitFTPS
-    from bambu_cli.errors import BambuError
 
     ftp = ImplicitFTPS()
     ftp.host = "192.168.1.1"
@@ -788,7 +787,7 @@ def test_download_html_page_has_no_model_link(tmp_path):
         patch("bambu_cli.download.downloader._reject_unsupported_download_extension"),
         pytest.raises(BambuError),
     ):
-        _cmd_download(args, opener_factory=lambda: Opener(), resolve_printables=lambda u: (u, None))
+        _cmd_download(args, opener_factory=lambda: Opener())
 
 
 def test_mqtt_facade_all_is_frozen():
