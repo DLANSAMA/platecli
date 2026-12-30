@@ -78,7 +78,6 @@ def test_allow_private_ips_permits_private_connection():
 # (settings_ctx alone is not enough — the flag was previously dead).
 # ---------------------------------------------------------------------------
 def test_main_allow_private_ips_flag_enables_settings(monkeypatch, tmp_path):
-    import bambu_cli.bambu as bambu
     from bambu_cli.cli import main
     from bambu_cli.context import current_settings
 
@@ -95,7 +94,6 @@ def test_main_allow_private_ips_flag_enables_settings(monkeypatch, tmp_path):
     assert seen.get("allow") is True
 
 def test_main_default_denies_private_ips(monkeypatch, tmp_path):
-    import bambu_cli.bambu as bambu
     from bambu_cli.cli import main
     from bambu_cli.context import current_settings
 
@@ -113,7 +111,6 @@ def test_main_default_denies_private_ips(monkeypatch, tmp_path):
 
 def test_main_allow_private_ips_reaches_get_safe_connection(monkeypatch, tmp_path):
     """End-to-end: flag → Settings → netsafety permits a private resolved IP."""
-    import bambu_cli.bambu as bambu
     from bambu_cli.cli import main
 
     sentinel = object()
@@ -311,10 +308,10 @@ def test_redirect_hop_cap_rejects_over_limit():
         handler.redirect_request(req, None, 302, "Found", {}, "https://example.com/next")
 
 
-def test_redirect_same_host_https_to_http_downgrade_strips_credentials():
+def test_redirect_same_host_http_to_https_scheme_change_strips_credentials():
     handler = SafeHTTPRedirectHandler()
     req = urllib.request.Request(
-        "https://example.com/a",
+        "http://example.com/a",
         headers={
             "Authorization": "Bearer SECRET",
             "Proxy-Authorization": "Basic c2VjcmV0",
@@ -322,7 +319,7 @@ def test_redirect_same_host_https_to_http_downgrade_strips_credentials():
             "X-Custom": "kept",
         },
     )
-    new_req = handler.redirect_request(req, None, 302, "Found", {}, "http://example.com/b")
+    new_req = handler.redirect_request(req, None, 302, "Found", {}, "https://example.com/b")
     assert new_req is not None
     assert not new_req.has_header("Authorization")
     assert not new_req.has_header("Proxy-authorization")
@@ -401,20 +398,20 @@ def _http_error(code, retry_after=None):
     hdrs = email.message.Message()
     if retry_after is not None:
         hdrs["Retry-After"] = retry_after
-    return urllib.error.HTTPError("https://api.printables.com/graphql/", code, "rate limited", hdrs, None)
+    return urllib.error.HTTPError("https://api.example.com/graphql/", code, "rate limited", hdrs, None)
 
-def _fake_req(url="https://api.printables.com/graphql/"):
+def _fake_req(url="https://api.example.com/graphql/"):
     req = MagicMock()
     req.full_url = url
     return req
 
-def test_polite_open_retries_on_429_and_honors_retry_after(monkeypatch):
+def test_polite_open_retries_on_503_and_honors_retry_after(monkeypatch):
     monkeypatch.setattr(netsafety, "MIN_HOST_REQUEST_INTERVAL", 1.0)
     sentinel = object()
     slept = []
 
     opener = MagicMock()
-    opener.open.side_effect = [_http_error(429, "2"), sentinel]
+    opener.open.side_effect = [_http_error(503, "2"), sentinel]
     assert netsafety.polite_open(opener, _fake_req(), timeout=5, sleep=slept.append) is sentinel
     assert 2.0 in slept
 
@@ -422,7 +419,7 @@ def test_polite_open_retries_on_429_and_honors_retry_after(monkeypatch):
     netsafety._last_request_at.clear()
     slept.clear()
     opener = MagicMock()
-    opener.open.side_effect = [_http_error(429, "999"), sentinel]
+    opener.open.side_effect = [_http_error(503, "999"), sentinel]
     assert netsafety.polite_open(opener, _fake_req(), timeout=5, sleep=slept.append) is sentinel
     assert 30.0 in slept
 
@@ -431,19 +428,25 @@ def test_polite_open_retries_on_429_and_honors_retry_after(monkeypatch):
     # hdrs={} (a plain dict, as some tests construct) also falls back.
     assert netsafety._retry_after_seconds(urllib.error.HTTPError("u", 429, "m", {}, None)) == 1.0
 
-    # 503 also retries.
+    # A permanent 503 re-raises after exactly 1 + MAX_BUSY_RETRIES calls.
     netsafety._last_request_at.clear()
     opener = MagicMock()
-    opener.open.side_effect = [_http_error(503, "1"), sentinel]
-    assert netsafety.polite_open(opener, _fake_req(), timeout=5, sleep=slept.append) is sentinel
-
-    # A permanent 429 re-raises after exactly 1 + MAX_RATE_LIMIT_RETRIES calls.
-    netsafety._last_request_at.clear()
-    opener = MagicMock()
-    opener.open.side_effect = _http_error(429, "1")
+    opener.open.side_effect = _http_error(503, "1")
     with pytest.raises(urllib.error.HTTPError):
         netsafety.polite_open(opener, _fake_req(), timeout=5, sleep=slept.append)
     assert opener.open.call_count == 3
+
+    # 401, 403 and 429 are refusals: raised at once, never retried, never waited out.
+    for refusal in (401, 403, 429):
+        netsafety._last_request_at.clear()
+        opener = MagicMock()
+        opener.open.side_effect = _http_error(refusal, "5")
+        slept.clear()
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            netsafety.polite_open(opener, _fake_req(), timeout=5, sleep=slept.append)
+        assert refused.value.code == refusal
+        assert opener.open.call_count == 1
+        assert slept == []
 
     # A non-rate-limit status re-raises immediately.
     netsafety._last_request_at.clear()
@@ -458,8 +461,8 @@ def test_polite_open_closes_retried_errors_and_leaves_reraised_open(monkeypatch)
     monkeypatch.setattr(netsafety, "MIN_HOST_REQUEST_INTERVAL", 0.0)
     sentinel = object()
 
-    # Retried 429 and 503 responses are closed before sleeping.
-    for code in (429, 503):
+    # A retried 503 response is closed before sleeping.
+    for code in (503,):
         netsafety._last_request_at.clear()
         err = _http_error(code, "0")
         err.close = MagicMock(wraps=err.close)
@@ -478,9 +481,9 @@ def test_polite_open_closes_retried_errors_and_leaves_reraised_open(monkeypatch)
         netsafety.polite_open(opener, _fake_req(), timeout=5, sleep=lambda _: None)
     err_404.close.assert_not_called()
 
-    # Exhausted 429 retries close earlier attempts but leave the final raised error open.
+    # Exhausted 503 retries close earlier attempts but leave the final raised error open.
     netsafety._last_request_at.clear()
-    errs = [_http_error(429, "0") for _ in range(1 + netsafety.MAX_RATE_LIMIT_RETRIES)]
+    errs = [_http_error(503, "0") for _ in range(1 + netsafety.MAX_BUSY_RETRIES)]
     for err in errs:
         err.close = MagicMock(wraps=err.close)
     opener = MagicMock()
@@ -497,16 +500,16 @@ def test_throttle_host_enforces_min_interval_per_host(monkeypatch):
     netsafety._last_request_at.clear()
     slept = []
 
-    netsafety._throttle_host("api.printables.com", sleep=slept.append)
+    netsafety._throttle_host("api.example.com", sleep=slept.append)
     assert slept == []
 
-    netsafety._throttle_host("api.printables.com", sleep=slept.append)
+    netsafety._throttle_host("api.example.com", sleep=slept.append)
     assert len(slept) == 1
     assert 0 < slept[0] <= 1.0
 
     # A different host is throttled independently.
     slept.clear()
-    netsafety._throttle_host("files.printables.com", sleep=slept.append)
+    netsafety._throttle_host("files.example.com", sleep=slept.append)
     assert slept == []
 
     # No host means no policy and no throttling.
@@ -519,8 +522,8 @@ def test_throttle_host_enforces_min_interval_per_host(monkeypatch):
     monkeypatch.setattr(netsafety, "MIN_HOST_REQUEST_INTERVAL", 0.0)
     netsafety._last_request_at.clear()
     slept.clear()
-    netsafety._throttle_host("api.printables.com", sleep=slept.append)
-    netsafety._throttle_host("api.printables.com", sleep=slept.append)
+    netsafety._throttle_host("api.example.com", sleep=slept.append)
+    netsafety._throttle_host("api.example.com", sleep=slept.append)
     assert slept == []
 
 def test_polite_open_tolerates_non_string_full_url():
@@ -533,19 +536,6 @@ def test_polite_open_tolerates_non_string_full_url():
     assert slept == []
     assert netsafety._host_of(MagicMock().full_url) == ""
 
-
-def test_browser_like_user_agent_darwin_and_windows():
-    netsafety._default_user_agent.cache_clear()
-    with patch("bambu_cli.netsafety.platform.system", return_value="Darwin"):
-        ua = netsafety._default_user_agent()
-        assert "Macintosh; Intel Mac OS X 10_15_7" in ua
-
-    netsafety._default_user_agent.cache_clear()
-    with patch("bambu_cli.netsafety.platform.system", return_value="Windows"):
-        ua = netsafety._default_user_agent()
-        assert "Windows NT 10.0; Win64; x64" in ua
-
-    netsafety._default_user_agent.cache_clear()
 
 
 def test_safe_https_connection_wrap_socket_failure_closes_sock():
@@ -648,7 +638,7 @@ def test_throttle_queued_callers_sleep_the_full_backlog_not_one_interval(monkeyp
     netsafety._last_request_at.clear()
     slept = []
     for _ in range(3):
-        netsafety._throttle_host("api.printables.com", sleep=slept.append)
+        netsafety._throttle_host("api.example.com", sleep=slept.append)
     assert len(slept) == 2
     assert slept[1] > netsafety.MIN_HOST_REQUEST_INTERVAL * 1.5, slept
     assert slept[1] <= netsafety.MAX_RETRY_AFTER_WAIT
@@ -659,7 +649,7 @@ def test_throttle_backlog_is_capped_at_max_retry_after_wait(monkeypatch):
     netsafety._last_request_at.clear()
     slept = []
     for _ in range(6):
-        netsafety._throttle_host("api.printables.com", sleep=slept.append)
+        netsafety._throttle_host("api.example.com", sleep=slept.append)
     assert max(slept) <= netsafety.MAX_RETRY_AFTER_WAIT
 
 

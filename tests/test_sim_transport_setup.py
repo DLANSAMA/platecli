@@ -140,10 +140,10 @@ def test_get_ftp_simulation():
 def test_safe_http_handler_open_methods():
     opener = netsafety.build_safe_opener()
     assert any(isinstance(h, netsafety.SafeHTTPSHandler) for h in opener.handlers)
-    ua = netsafety._default_user_agent()
-    assert ua.startswith("Mozilla/5.0")
-    # Even the CDN-compatibility UA must carry an honest, attributable token.
-    assert "platecli/" in ua
+    ua = netsafety.platecli_user_agent()
+    # One honest, attributable User-Agent; nothing pretends to be a browser.
+    assert ua.startswith("platecli/")
+    assert "Mozilla" not in ua and "Chrome" not in ua
 
 def test_link_local_refused():
     with (
