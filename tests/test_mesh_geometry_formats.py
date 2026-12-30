@@ -468,6 +468,16 @@ def test_file_size_limit(tmp_path, monkeypatch):
         load_obj(str(o))
 
 
+def test_obj_face_line_length_is_bounded(tmp_path, monkeypatch):
+    from bambu_cli.mesh import formats
+
+    monkeypatch.setattr(formats, "_MAX_OBJ_FACE_LINE", 40)
+    p = tmp_path / "long.obj"
+    p.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf " + "1 2 3 " * 20 + "\n")
+    with pytest.raises(MeshError, match="face line is too long"):
+        load_obj(str(p))
+
+
 def test_obj_quads_negative_indices_and_slash_tokens(tmp_path):
     p = tmp_path / "q.obj"
     p.write_text(

@@ -165,9 +165,10 @@ and is retried. This is not a hang.
 
 Uploads go to a temporary name (`plate-upload-<hex>.part`) next to the target
 and are renamed onto it once the size matches, so a failed upload leaves an
-existing file untouched. If the printer refuses that name or the rename,
-`plate` uploads under the final name instead. `plate files` does not list the
-temporary names.
+existing file untouched. During the rename the old file is moved aside as
+`plate-replaced-<hex>…`, and put back if the rename fails. If the printer refuses the
+temporary name or the rename, `plate` uploads under the final name instead; only then
+can a lost connection cost the old file. `plate files` does not list the temporary names.
 
 ## FTPS connection failed, or uploads hang at 0%
 

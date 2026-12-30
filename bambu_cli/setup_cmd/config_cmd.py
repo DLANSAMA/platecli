@@ -353,30 +353,38 @@ def _write_config_preserving_secret_hygiene(config_path, old_config, new_config)
         _scrub_config_backup(config_path)
 
 
-def _own_secret_file_to_delete(config_path, removed_profile, remaining):
+def _is_same_file(first, second):
+    try:
+        return os.path.samefile(first, second)  # sees through links and letter case
+    except OSError:
+        return os.path.abspath(first) == os.path.abspath(second)
+
+
+def _own_secret_file_to_delete(config_path, profile_name, removed_profile, remaining):
     """The secret file of a removed profile, when platecli made it and nothing else uses it, else ``None``.
 
     platecli's own secret files sit next to config.json and are named
-    ``access_code`` or ``access_code_<profile>``. A file anywhere else, or with
-    another name, was chosen by the user and is never deleted. A file that
-    another profile (or the top level) still names stays too.
+    ``access_code_<profile>`` (``access_code`` for the unnamed first printer,
+    which becomes ``default``). A file anywhere else, or with another name, was
+    chosen by the user and is never deleted. A file that another profile (or the
+    top level) still names stays too.
     """
-    from bambu_cli.config import resolve_access_code_path
+    from bambu_cli.config import resolve_access_code_path, sanitize_profile_filename
 
     raw = removed_profile.get("access_code_file") if isinstance(removed_profile, dict) else None
     if not isinstance(raw, str) or not raw.strip():
         return None
     target = os.path.abspath(resolve_access_code_path(raw, config_path))
     config_dir = os.path.abspath(os.path.dirname(os.path.abspath(config_path)))
-    name = os.path.basename(target)
-    if os.path.dirname(target) != config_dir or not (name == "access_code" or name.startswith("access_code_")):
+    own_names = {f"access_code_{sanitize_profile_filename(profile_name)}", "access_code"}
+    if os.path.dirname(target) != config_dir or os.path.basename(target) not in own_names:
         return None
     for other in remaining:
         other_raw = other.get("access_code_file") if isinstance(other, dict) else None
         if (
             isinstance(other_raw, str)
             and other_raw.strip()
-            and os.path.abspath(resolve_access_code_path(other_raw, config_path)) == target
+            and _is_same_file(resolve_access_code_path(other_raw, config_path), target)
         ):
             return None
     if not os.path.isfile(target) or os.path.islink(target):
@@ -504,7 +512,7 @@ def _cmd_config_remove(args):
         new_default = None
         updated.pop("default_printer", None)
 
-    secret_file = _own_secret_file_to_delete(config_path, printers.get(target), new_printers.values())
+    secret_file = _own_secret_file_to_delete(config_path, target, printers.get(target), new_printers.values())
     try:
         _write_config_preserving_secret_hygiene(config_path, config, updated)
     except OSError as exc:

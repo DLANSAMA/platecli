@@ -41,6 +41,8 @@ PAGES = [
     ("https://cults3d.com/en/3d-model/x/y", "Cults"),
     ("https://www.myminifactory.com/object/3d-print-x", "MyMiniFactory"),
     ("https://www.crealitycloud.com/model-detail/1", "Creality Cloud"),
+    ("https://makerworld.com.cn/zh/models/1", "MakerWorld"),
+    ("https://www.prusaprinters.org/prints/1-x", "Printables"),
 ]
 
 
@@ -48,7 +50,7 @@ PAGES = [
 
 
 def test_every_listed_site_and_its_subdomains_match():
-    assert len(MODEL_SITES) == 7
+    assert len(MODEL_SITES) == 9
     for site in MODEL_SITES:
         assert model_site_for_host(site.domain) is site
         assert model_site_for_host("files." + site.domain) is site
@@ -184,8 +186,20 @@ def test_default_open_url_is_the_standard_browser_opener(monkeypatch):
 
     seen: list[str] = []
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: seen.append(url) or True)
-    GoSteps().get_open_url()("https://example.com/page")
+    monkeypatch.setenv("DISPLAY", ":0")
+    assert GoSteps().get_open_url()("https://example.com/page") is True
     assert seen == ["https://example.com/page"]
+
+
+def test_without_a_desktop_no_browser_is_started(monkeypatch):
+    # webbrowser would run a text browser inside this terminal.
+    import webbrowser
+
+    monkeypatch.setattr(interactive_core.sys, "platform", "linux")
+    monkeypatch.setattr(webbrowser, "open", lambda *_a, **_k: pytest.fail("a browser was started"))
+    for name in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER"):
+        monkeypatch.delenv(name, raising=False)
+    assert interactive_core.open_page_in_browser(GoSteps(), "https://example.com") is False
 
 
 def test_open_page_in_browser_reports_failure_instead_of_raising():

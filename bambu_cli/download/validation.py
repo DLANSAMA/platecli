@@ -290,9 +290,12 @@ def download_deadline_seconds(max_bytes, timeout=DOWNLOAD_TIMEOUT):
 
 def check_download_deadline(started, deadline_seconds, clock, received_bytes=0):
     """Raise a clear network error when the download has used up its time."""
-    elapsed = clock() - started
-    if elapsed <= deadline_seconds:
-        return
+    if clock() - started > deadline_seconds:
+        fail_download_deadline(deadline_seconds, received_bytes)
+
+
+def fail_download_deadline(deadline_seconds, received_bytes=0):
+    """Raise the network error for a download that used up its time."""
     minutes = max(1, int(deadline_seconds // 60))
     message = (
         f"Download stopped: it took longer than {minutes} minute(s) overall and the server was too slow. "

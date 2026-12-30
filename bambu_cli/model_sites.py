@@ -31,7 +31,9 @@ class ModelSite(NamedTuple):
 
 MODEL_SITES: tuple[ModelSite, ...] = (
     ModelSite("printables.com", "Printables"),
+    ModelSite("prusaprinters.org", "Printables"),  # its old address
     ModelSite("makerworld.com", "MakerWorld"),
+    ModelSite("makerworld.com.cn", "MakerWorld"),
     ModelSite("thingiverse.com", "Thingiverse"),
     ModelSite("thangs.com", "Thangs"),
     ModelSite("cults3d.com", "Cults"),

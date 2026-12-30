@@ -256,8 +256,9 @@ given 20 seconds for a print to start; if none does, the stream ends with
 
 | How it ended | Exit |
 |--------------|------|
-| `FINISH`, or `IDLE` | `0` |
-| `FAILED` or `STOP` (after the `terminal` event) | `4` |
+| `FINISH`; or `IDLE` with no print seen | `0` |
+| `FAILED` or `STOP` (after the `terminal` event); or a print that was seen running and then went `IDLE` without reporting that it finished | `4` |
+| Interrupted with Ctrl-C before a `terminal` event (`failed_step: "interrupted"`); the print may still be running | `5` |
 | Connection lost for 60 s, or no report for 3 minutes; no `terminal` event | `2` |
 
 Use `--sim` to exercise the shape without a printer.
@@ -515,6 +516,8 @@ that holds a model but no sliced plate is a project, not a printable: `job`
 slices it like an STL. A 3MF with neither is refused before upload (exit `3`,
 `failed_step: validate`), as is a `--plate` that is not sliced (exit `5`).
 `--plate` other than 1 is refused for a model that `job` slices itself.
+When `--copies` spill onto more than one plate, `job --confirm` uploads the file but
+starts nothing (exit `5`), because one start prints one plate; `plates` lists them.
 
 `job` takes the same `--orient`, `--face` and `--rotate` flags as `slice`; when it
 slices, the summary carries the same `orientation` object. On a printer-ready
@@ -590,7 +593,9 @@ Print-start errors worth branching on:
   waits up to about 2 seconds for the printer's answer first, so a success acknowledgement
   that follows the report within that time still counts as success; it does not wait out
   the acknowledgement timeout.
-- No acknowledgement in time: exit `6`; the message adds a Developer Mode hint
+- No acknowledgement in time, or the connection lost after sending: exit `6` with
+  `"sent": true` and `"confirmed": false`. The print may have started, so check the
+  printer before trying again. The message adds a Developer Mode hint
   unless the reports showed it on.
 
 Printers without `sdcard_url` in the model table (every 2025 model) are started
@@ -647,7 +652,7 @@ Three subcommands. `ams set` does not require `--confirm` (metadata only);
   `"unit"`, `"slot"`, `"tray_type"`, and `"set"` / `"applied"` — both true when
   the read-back saw every requested field (type, colour, temperatures) in the
   printer's report. AMS commands get no
-  MQTT acknowledgement, so `applied: false` means sent but not yet observed;
+  MQTT acknowledgement, so this read-back is the only confirmation;
   pass `--tray-info-idx` (the filament profile code, e.g. `GFA01` for Bambu
   PLA Matte) or the tested A1 firmware ignores the setting
 - [`ams_change.json`](schemas/ams_change.json): dual envelope —
@@ -664,6 +669,11 @@ Three subcommands. `ams set` does not require `--confirm` (metadata only);
   `"status": "confirmation_required"` with `"resumed": false` plus
   `next_command` when `--confirm` is absent. The spool choice is the
   firmware's; verified live on the A1 with a BMCU reporting as AMS Lite
+
+When the printer never shows the effect, all three exit `6` with `"sent": true`,
+`"confirmed": false`, `"applied": false`, `null` for `set` / `changed` / `resumed`, and
+`next_command: ["ams", "status", "--json"]`. `ams change` sends nothing and exits `4`
+when the printer does not report the tray it was asked for.
 
 ### `snapshot`
 

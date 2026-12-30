@@ -237,6 +237,23 @@ def _strip_inline_secrets(data):
     return cleaned
 
 
+def _require_readable_config(path):
+    """Stop when config.json exists but cannot be opened, so setup never replaces what it cannot see."""
+    expanded = _expand_path(path)
+    try:
+        with open(expanded, "rb"):
+            return
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        abort(
+            f"{_display_path(str(path))} exists but could not be read ({exc.strerror or type(exc).__name__}), so "
+            "nothing was changed. Fix its owner or permissions, or move it away, then run setup again.",
+            exit_code=EXIT_CONFIG_ERROR,
+            failed_step="config",
+        )
+
+
 def _backup_existing_config(path, new_data=None):
     """Save a dated copy (mode 0600) of the config on disk before it is replaced.
 
@@ -702,6 +719,7 @@ def _write_setup_config(config, access_code_file_secret=None, *, printer_name=No
     from bambu_cli.config import config_has_inline_secret, is_multi_printer_config
 
     config_path = _config_path()
+    _require_readable_config(config_path)
     if access_code_file_secret is not None:
         _secure_write_text(
             _config_mod.resolve_access_code_path(config["access_code_file"], config_path),

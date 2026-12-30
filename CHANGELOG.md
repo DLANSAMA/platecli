@@ -18,9 +18,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   `"sent": true`, `"confirmed": false` and `null` for `paused` / `resumed` / `stopped` /
   `changed`. `gcode` exits `6` when the printer reports Developer Mode off.
 - **`ams` results say what the printer reported.** `set`, `changed` and `resumed` now equal
-  `applied` instead of always being `true`. `ams change` refuses to feed cold: `--temp`, or the
+  `applied` instead of always being `true`, and an effect the printer never shows exits `6`
+  (`"sent": true`). `ams change` refuses to feed cold: `--temp`, or the
   nozzle's current target without it, must reach the tray's minimum (170 °C when it has none).
-- **`status --monitor` exits with the print's outcome:** `4` after `FAILED` or `STOP`, `2` when
+- **`status --monitor` exits with the print's outcome:** `4` after `FAILED` or `STOP`, or when a
+  running print goes idle without finishing, `5` when you stop it with Ctrl-C, `2` when
   the connection is lost for 60 seconds or the printer goes silent. An old finished job no longer
   ends the stream at once: it waits 20 seconds for a print, and `terminal` gains `job_seen`.
 - **`upload` and `delete` refuse when the printer's status cannot be read** (exit `4`), instead of
@@ -48,14 +50,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **Downloads identify themselves and take no for an answer.** Every request says
   `platecli/<version>` instead of naming a browser. 401, 403 and 429 are never retried, and a
   redirect from https to http is refused. A download also has an overall deadline: 60 seconds plus
-  the size limit at 128 KiB/s (exit `2`, `detail.cause: "download_deadline"`).
+  the size limit at 128 KiB/s (exit `2`, `detail.cause: "download_deadline"`), which also ends a
+  read that is blocked; so does cancelling. A lost connection exits `2`, no longer `3`.
 - **A heater line is accepted only in its plain form** (`M104 S220`, `M109 S250 T0`). Odd spellings,
   parentheses and a second command on a heater line are refused, and `plate gcode` refuses a line
   break inside one command.
 - **Sliced files are named after the source type.** `part.stl` still gives `part_sliced.3mf`;
   `part.step` now gives `part_step_sliced.3mf`, so the two no longer overwrite each other.
 - **`--filament` matches whole words.** `PET` no longer picks a PETG profile, and `PLA` or `PETG`
-  means Bambu's Basic profile. A name that fits several profiles is refused with the choices.
+  means Bambu's Basic profile; `PLA+` is its own word. A name that fits several profiles is refused with the choices.
 - **`--quality 0.125` is refused** instead of being rounded to 0.12 mm, and a `*_delta` temperature
   override must be between -350 and 0.
 - **`plate preview` does not overwrite a picture whose name it picked itself;** the new one gets `-1`,
@@ -63,6 +66,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **Plan fingerprints from earlier versions no longer match.** `plan_fingerprint` now also covers
   the nozzle size, the slicer and the profile folder. A local source is hashed again before the
   upload and before the print, and a source that cannot be read gets no fingerprint.
+- **`job --confirm` does not start a file that `--copies` spread over several plates.** It is
+  uploaded, `plates` lists them, and the command exits `5`.
+- **`setup` stops when `config.json` exists but cannot be opened** (exit `1`) instead of
+  replacing it, and `config remove` deletes only the secret file `setup` made for that profile.
 - **`job` does not start a print whose upload size it could not check** (exit `2`,
   `failed_step: "upload"`), and its summary gives `null` for files in a temporary folder that is
   already deleted. It gains `replaced`: whether the upload replaced a file of the same name.
@@ -286,7 +293,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 ### Fixed
 
 - **A slice counts as good only with real plate G-code and no slicer error.** An OrcaSlicer error is
-  now reported as itself instead of "stale output", and `--copies` that spill onto more plates warn.
+  now reported as itself instead of "stale output"; display messages from a machine without a
+  desktop are ignored. `--copies` that spill onto more plates warn.
 - **A small 3MF can no longer use a gigabyte of memory.** Vertices, objects and components are capped
   while the file is read, and a model part may be 256 MiB unpacked at most.
 - **Auto-orient ignores modifiers, negative volumes and support parts,** and STL or OBJ files that

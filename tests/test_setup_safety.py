@@ -122,6 +122,42 @@ def test_a_readable_config_is_backed_up_without_its_inline_code(env):
     assert "12345678" not in backups[0].read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("extra", [[], ["--printer", "garage"]], ids=["flat", "profile"])
+def test_a_config_that_cannot_be_opened_stops_setup_and_is_left_alone(env, monkeypatch, extra):
+    import builtins
+
+    from bambu_cli.errors import BambuError
+
+    env.write(_base())
+    before = env.cfg.read_bytes()
+    real_open = builtins.open
+
+    def locked(path, *a, **k):
+        if str(path) == str(env.cfg):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_open(path, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(builtins, "open", locked)
+        with pytest.raises(BambuError) as ei:
+            env.run(*NEW, *extra)
+        with pytest.raises(BambuError):  # the last writer checks for itself too
+            common_mod._write_setup_config(_base(), printer_name=extra[-1] if extra else None)
+    assert ei.value.exit_code == 1
+    assert "could not be read" in str(ei.value)
+    assert env.cfg.read_bytes() == before
+    assert sorted(p.name for p in env.dir.iterdir()) == ["config.json"]
+
+
+def test_setup_keeps_the_nozzle_written_as_nozzle_size(env):
+    data = _base(nozzle_size="0.6", access_code_file="access_code")
+    del data["nozzle"], data["access_code"]
+    (env.dir / "access_code").write_text("12345678\n", encoding="utf-8")
+    env.write(data)
+    env.run("--printer-ip", "192.0.2.20")
+    assert env.load()["nozzle"] == "0.6"
+
+
 def test_an_identical_config_makes_no_backup(env):
     env.run(*NEW)
     env.run("--printer-ip", "192.0.2.20")  # changes nothing
@@ -326,6 +362,36 @@ def test_a_secret_file_the_user_chose_is_kept(env, capsys):
 
     assert payload.get("removed_secret_file") is None
     assert elsewhere.exists()
+
+
+def test_a_secret_file_named_for_something_else_is_kept(env, capsys):
+    mine = env.dir / "access_code_shared"
+    mine.write_text("12345678\n", encoding="utf-8")
+    env.write({"printers": {"left": _base(access_code_file="access_code_shared")}})
+
+    assert _remove(env, "left", capsys).get("removed_secret_file") is None
+    assert mine.exists()
+
+
+def test_a_secret_file_another_profile_reaches_through_a_link_is_kept(env, capsys, tmp_path_factory):
+    secret = env.dir / "access_code_left"
+    secret.write_text("12345678\n", encoding="utf-8")
+    link = tmp_path_factory.mktemp("elsewhere") / "link"
+    try:
+        link.symlink_to(env.dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("no symlinks here")
+    env.write(
+        {
+            "printers": {
+                "left": _base(access_code_file="access_code_left"),
+                "right": _base(serial=PRINTER_B, access_code_file=str(link / "access_code_left")),
+            }
+        }
+    )
+
+    assert _remove(env, "left", capsys).get("removed_secret_file") is None
+    assert secret.exists()
 
 
 def test_a_secret_file_another_profile_uses_is_kept(env, capsys):

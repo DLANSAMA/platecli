@@ -436,11 +436,12 @@ plate status --monitor --json
 
 ```json
 {"event":"update","command":"status","gcode_state":"RUNNING","mc_percent":42,"layer_num":50,"total_layer_num":200,"mc_remaining_time":33,"nozzle_temper":220,"nozzle_target_temper":220,"bed_temper":60,"bed_target_temper":60,"gcode_file":"model.gcode"}
-{"event":"terminal","command":"status","gcode_state":"FINISH","mc_percent":100,"layer_num":200,"total_layer_num":200,"mc_remaining_time":0,"nozzle_temper":38,"nozzle_target_temper":0,"bed_temper":31,"bed_target_temper":0,"gcode_file":"model.gcode"}
+{"event":"terminal","command":"status","gcode_state":"FINISH","mc_percent":100,"layer_num":200,"total_layer_num":200,"mc_remaining_time":0,"nozzle_temper":38,"nozzle_target_temper":0,"bed_temper":31,"bed_target_temper":0,"gcode_file":"model.gcode","job_seen":true}
 ```
 
 The command's exit code is the print's outcome: `0` when it finished, `4` when it
-ended as `FAILED` or `STOP`, and `2` when the connection was lost for a minute. If
+ended as `FAILED` or `STOP` or went idle without finishing, `5` when you stop watching
+with Ctrl-C, and `2` when the connection was lost for a minute. If
 no print is running it waits 20 seconds for one to start, then ends with
 `"job_seen": false` in the `terminal` event.
 
@@ -543,12 +544,12 @@ the slot choice is the firmware's, not an argument. Verified live on the A1
 with a BMCU (a community AMS Lite clone; the printer reports it as an AMS
 Lite): a runout-paused print at 81% resumed on another slot's PLA and finished.
 The `--json` payload reports `"resumed"` and `"applied"`, both true when the
-read-back saw the print running again (feeding takes a while; `false` means
-sent but not yet observed, e.g. when no backup spool matches).
+read-back saw the print running again. If it does not, for example because no
+backup spool matches, the command exits `6`.
 
 AMS commands get no MQTT acknowledgement, so plate verifies them by reading
-the tray state back (`"applied": true` in the `--json` payload); `false` means
-sent but not yet seen in the printer's report — check `plate ams status`.
+the tray state back (`"applied": true` in the `--json` payload). When the change
+never shows, the command exits `6`: it was sent, but check `plate ams status`.
 
 These commands follow the shape Bambu Studio sends and are verified live on
 the A1 + BMCU (a community AMS Lite clone; the printer reports it as an AMS

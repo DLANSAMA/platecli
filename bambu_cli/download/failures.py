@@ -77,7 +77,7 @@ def http_failure(exc: urllib.error.HTTPError) -> Failure:
     )
 
 
-def network_failure(exc: urllib.error.URLError | http.client.HTTPException, *, allow_private_ips: bool) -> Failure:
+def network_failure(exc: OSError | http.client.HTTPException, *, allow_private_ips: bool) -> Failure:
     """Report a connection-level failure, or the guard's refusal of a private address."""
     # urllib wraps a connect-time error in a second URLError, so the guard's
     # refusal arrives either bare or as ``.reason``.

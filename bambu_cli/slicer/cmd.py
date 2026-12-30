@@ -120,7 +120,9 @@ class _AmbiguousFilament(Exception):
 
 
 _FILAMENT_TAG_RE = re.compile(r"\s+@(?:bbl\b.*|\d+(?:\.\d+)?\s+nozzle)$", re.IGNORECASE)
-_FILAMENT_WORD_RE = re.compile(r"[a-z0-9]+")
+_FILAMENT_WORD_RE = re.compile(r"[a-z0-9]+\+*")  # "PLA+" is not "PLA"
+# OrcaSlicer's internal parents ("fdm_filament_pet"): inherited from, never printed with.
+_FILAMENT_TEMPLATE_PREFIX = "fdm_"
 
 
 def _filament_words(text: str) -> list[str]:
@@ -166,6 +168,8 @@ def _resolve_filament_profile(
         return None, []
     for entry in entries:
         full = os.path.join(filament_dir, entry)
+        if entry.startswith(_FILAMENT_TEMPLATE_PREFIX):
+            continue
         if entry.endswith(".json"):
             if os.path.isfile(full):
                 all_json.append(entry)
@@ -175,6 +179,8 @@ def _resolve_filament_profile(
             except OSError:
                 continue
             for sub in sub_entries:
+                if sub.startswith(_FILAMENT_TEMPLATE_PREFIX):
+                    continue
                 if sub.endswith(".json") and os.path.isfile(os.path.join(full, sub)):
                     all_json.append(os.path.join(entry, sub))
 

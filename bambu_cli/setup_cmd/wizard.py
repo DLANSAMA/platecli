@@ -297,11 +297,15 @@ _ORIG_CONFIG_PATH = _config_path
 
 
 def _existing_setup_config():
-    """The current config.json as a dict, or {} when absent, unreadable or not an object."""
+    """The current config.json as a dict, or {} when absent or not a JSON object.
+
+    One that exists but cannot be opened stops setup (see ``_require_readable_config``).
+    """
     from bambu_cli.config import read_config_json
     from bambu_cli.setup_cmd import common as _common
 
     path = _config_path() if _config_path is not _ORIG_CONFIG_PATH else _common._config_path()
+    _common._require_readable_config(path)
     try:
         data = read_config_json(path)
     except (OSError, ValueError):
@@ -364,6 +368,8 @@ def _resolve_existing_profile(existing, printer_name=None):
             existing_profile = printers[resolved_name]
     elif resolved_name is None or resolved_name == "default":
         existing_profile = existing
+    if existing_profile.get("nozzle") is None and existing_profile.get("nozzle_size") is not None:
+        existing_profile = {**existing_profile, "nozzle": existing_profile["nozzle_size"]}  # documented alias
     return resolved_name, existing_profile
 
 

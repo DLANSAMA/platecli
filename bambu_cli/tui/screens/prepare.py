@@ -1343,7 +1343,13 @@ class PrepareScreen(Screen):
             from bambu_cli.download import _normalize_url_input
 
             if not open_page_in_browser(self._deps.get_steps(), _normalize_url_input(raw.strip())):
+                # The address stays in the box so it can be copied.
                 self.app.notify("Could not open a browser. Open the page yourself.", severity="warning")
+                self.query_one("#prepare-status", Static).update(
+                    'Open the address in "Model source" in a browser yourself, download the file there, '
+                    "then put its path in the box instead."
+                )
+                return
         source_input = self.query_one("#source-input", Input)
         source_input.value = ""
         self.query_one("#prepare-status", Static).update(

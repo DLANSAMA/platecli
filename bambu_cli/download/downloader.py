@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import http.client
 import os
+import ssl
 import tempfile
 import time
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, NoReturn, cast
 from urllib.parse import unquote, urlparse
@@ -61,13 +64,14 @@ from bambu_cli.download.validation import (
     _validate_max_download_mb_or_exit,
     check_download_deadline,
     download_deadline_seconds,
+    fail_download_deadline,
 )
 from bambu_cli.errors import BambuError
 from bambu_cli.fsutil import _download_partial_path, _noncolliding_path, _portable_basename, _remove_partial_file
 from bambu_cli.jsonio import redact_url_credentials as _redact_url_credentials
 from bambu_cli.logging_utils import logger
 from bambu_cli.model_sites import refuse_model_site_url
-from bambu_cli.netsafety import build_safe_opener, platecli_user_agent, polite_open, redirect_refusal
+from bambu_cli.netsafety import TransferWatchdog, build_safe_opener, platecli_user_agent, polite_open, redirect_refusal
 from bambu_cli.operation import OperationCancelled, OperationControl
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
@@ -76,6 +80,15 @@ from bambu_cli.utils import _ensure_output_dir, _record_download_success, emit_j
 
 _ARCHIVE_TEMP_PREFIX = ".bambu-download-"
 _CHUNK_SIZE = 65536  # 64KB chunks
+# Everything the network can raise. The last three are OSErrors, so these are
+# caught before a plain OSError, which means the local disk.
+_NETWORK_ERRORS = (
+    urllib.error.URLError,
+    http.client.HTTPException,
+    TimeoutError,
+    ConnectionError,
+    ssl.SSLError,
+)
 
 
 class DownloadResult(str):
@@ -167,6 +180,27 @@ def _read_chunk(resp, size: int) -> bytes:
     return resp.read(size)
 
 
+def _raise_if_stopped(dog: TransferWatchdog, deadline: float, received: int = 0) -> None:
+    """Report why the watchdog cut the connection, if it did."""
+    if dog.fired == "cancelled":
+        raise OperationCancelled("Download cancelled.")
+    if dog.fired:
+        fail_download_deadline(deadline, received)
+
+
+@contextmanager
+def _watched(deadline: float, control: OperationControl | None = None) -> Iterator[TransferWatchdog]:
+    """Run a request under a deadline and cancel that also work while a read is blocked."""
+    is_cancelled = (lambda: control.is_cancelled) if control is not None else None
+    with TransferWatchdog(deadline, is_cancelled) as dog:
+        try:
+            yield dog
+        except (OSError, http.client.HTTPException, ValueError):
+            # A cut connection surfaces as whatever the reader made of it.
+            _raise_if_stopped(dog, deadline)
+            raise
+
+
 def _stream_url_to_temp_for_catalog(
     url: str,
     *,
@@ -190,7 +224,7 @@ def _stream_url_to_temp_for_catalog(
     tmp_path: str | None = None
     started = _clock()
     try:
-        with polite_open(safe_opener, req, timeout=DOWNLOAD_TIMEOUT) as resp:
+        with _watched(deadline) as dog, polite_open(safe_opener, req, timeout=DOWNLOAD_TIMEOUT) as resp:
             final_url = _response_url(resp) or url
             if final_url != url:
                 _validate_http_url_or_exit(final_url)
@@ -235,6 +269,7 @@ def _stream_url_to_temp_for_catalog(
                 while True:
                     chunk = _read_chunk(resp, _CHUNK_SIZE)
                     if not chunk:
+                        _raise_if_stopped(dog, deadline, downloaded)
                         break
                     check_download_deadline(started, deadline, _clock, downloaded)
                     downloaded += len(chunk)
@@ -392,7 +427,7 @@ def _list_files(args, source: _Source, *, opener_factory, clock) -> None:
         raise
     except urllib.error.HTTPError as exc:
         _fail_with_failure(args, source, http_failure(exc), download_url=_redact_url_credentials(url))
-    except (urllib.error.URLError, http.client.HTTPException) as exc:
+    except _NETWORK_ERRORS as exc:
         failure = network_failure(exc, allow_private_ips=_allow_private_ips())
         _fail_with_failure(args, source, failure, download_url=_redact_url_credentials(url))
     except (ValueError, OSError) as exc:
@@ -536,7 +571,7 @@ class _DownloadRun:
         except urllib.error.HTTPError as exc:
             self._cleanup()
             self._fail_with_failure(http_failure(exc))
-        except (urllib.error.URLError, http.client.HTTPException) as exc:
+        except _NETWORK_ERRORS as exc:
             self._cleanup()
             self._fail_with_failure(network_failure(exc, allow_private_ips=_allow_private_ips()))
         except OSError as exc:
@@ -566,12 +601,15 @@ class _DownloadRun:
             _iri_to_uri(self.url), headers={"Accept": "*/*", "User-Agent": platecli_user_agent()}
         )
         started = self.clock()
-        with polite_open(self.opener, req, timeout=DOWNLOAD_TIMEOUT) as resp:
+        with (
+            _watched(self.deadline_seconds, self.control) as dog,
+            polite_open(self.opener, req, timeout=DOWNLOAD_TIMEOUT) as resp,
+        ):
             self._follow_redirect(resp)
             content_type = _response_header(resp, "Content-Type")
             self._settle_target(resp, content_type)
             total_size = self._announce(resp)
-            self._transfer(resp, total_size, started)
+            self._transfer(resp, total_size, started, dog)
         return self._finish()
 
     # --- failures ------------------------------------------------------------
@@ -796,7 +834,7 @@ class _DownloadRun:
             progress.stop()
             raise
 
-    def _transfer(self, resp, total_size, started) -> None:
+    def _transfer(self, resp, total_size, started, dog) -> None:
         """Stream the body to the partial file, enforcing size, cancel and deadline."""
         control = self.control
         downloaded = 0
@@ -822,6 +860,7 @@ class _DownloadRun:
                         break
                     chunk = _read_chunk(resp, _CHUNK_SIZE)
                     if not chunk:
+                        _raise_if_stopped(dog, self.deadline_seconds, downloaded)
                         break
                     if control is not None and control.is_cancelled:
                         cancelled = True

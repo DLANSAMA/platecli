@@ -123,7 +123,7 @@ _HEATERS = {
 _PLAIN_HEATER_CODES = frozenset(str(code) for code in _HEATERS)
 # Parameter letters a heater line may carry (the BBL/Orca profiles use S T R C W A B H P).
 # G, M and N are words of their own, not parameters.
-_PARAM_LETTERS = frozenset("ABCDEFHIJKLPQRSTUVWXYZ")
+_PARAM_LETTERS = frozenset("ABCDEFHIJKLPQRSTUVWXYZ")  # not G, M or N
 # M117/M118 take the rest of the line as a message; text in it is not a command.
 _MESSAGE_CODES = frozenset({"117", "118"})
 
@@ -307,7 +307,11 @@ def _strict_heater_line(code: str) -> tuple[tuple[str, int, str] | None, str | N
             if letter != "M" and after and not after.isspace():
                 return None, "A heater command must be one plain M code such as M104 S220."
         else:
-            if letter in ("G", "M", "N") or letter not in _PARAM_LETTERS:
+            if letter == "N" and value == "0" and (not after or after.isspace()):
+                # OrcaSlicer's two-nozzle files: "M104 T1 S124 N0 ;Multi extruder pre cooling".
+                pos = end
+                continue
+            if letter not in _PARAM_LETTERS:
                 return heater, "A heater command must be one plain M code such as M104 S220."
             if letter in heater[2]:
                 if not _PLAIN_TEMPERATURE.fullmatch(value) or (after and not after.isspace()):
@@ -344,7 +348,7 @@ def heater_problem(gcode):
     ``gcode`` is one line. A line that could be a heater command (``M104``,
     ``M109``, ``M140``, ``M141``, ``M190``, ``M191``, found loosely: split
     digits, signs, zeros, dots, parentheses between the letters) is accepted
-    only when it is exactly the plain form ``[N<n>] [T<n>] M104 S220 [T0]``
+    only when it is exactly the plain form ``[N<n>] [T<n>] M104 S220 [T0] [N0]``
     with plain decimal numbers; anything else on such a line is refused,
     because firmware parsers read the odd forms differently. A temperature
     that is not a plain decimal (``S2e3``, ``S0x3E8``, ``S250T0``) is refused

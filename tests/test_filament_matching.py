@@ -99,3 +99,17 @@ def test_slice_reports_an_unclear_name_as_an_error_with_suggestions(orca_env, tm
     assert payload["failed_step"] == "validate"
     assert payload["suggestions"] == ["Bambu TPU 95A", "Generic TPU"]
     assert "fits several profiles" in payload["error"]
+
+
+def test_a_plus_belongs_to_the_word(fil_dir):
+    assert _pick(fil_dir, "PLA+") == "eSUN PLA+ @base.json"
+    assert _pick(fil_dir, "eSUN PLA+") == "eSUN PLA+ @base.json"
+    assert _pick(fil_dir, "PLA").startswith("Bambu PLA Basic @")
+
+
+def test_internal_parent_profiles_are_never_a_choice(fil_dir):
+    for name in ("fdm_filament_hips", "fdm_filament_pet", "Generic HIPS @base"):
+        with open(os.path.join(fil_dir, f"{name}.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+    assert _pick(fil_dir, "HIPS") == "Generic HIPS @base.json"
+    assert _pick(fil_dir, "PET") == "Bambu PET-CF @base.json"

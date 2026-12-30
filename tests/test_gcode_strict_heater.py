@@ -91,6 +91,8 @@ REFUSED = [
     "N5 N6 M104 S200",
     "T0 T1 M104 S200",
     "M104 S200 N5",
+    "M104 S200 N00",
+    "M104 S200 N0X",
     "M104 S250T0",
     "M104 S2e3",
     "M104 S0x3E8",
@@ -109,6 +111,11 @@ REFUSED = [
     "M190 S 6 0",
     "N1 T0 M 1 4 0 S50",
 ]
+
+
+def test_the_two_nozzle_pre_cooling_line_passes_and_keeps_its_temperature():
+    assert heater_problem("M104 T1 S124 N0 ;Multi extruder pre cooling") is None
+    assert heater_problem("M104 T1 S999 N0 ;Multi extruder pre cooling") is not None
 
 
 @pytest.mark.parametrize("gcode", REAL_OK + NOT_HEATER_OK)

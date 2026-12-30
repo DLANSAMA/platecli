@@ -52,6 +52,7 @@ def _too_many_vertices(name: str) -> MeshError:
 
 
 _UTF8_BOM = b"\xef\xbb\xbf"
+_MAX_OBJ_FACE_LINE = 1 << 20  # characters
 
 
 def _check_size(path: str) -> int:
@@ -222,6 +223,9 @@ def load_obj(path: str) -> Mesh:
                 zs_append(z)
                 vert_count += 1
             elif prefix == "f ":
+                if len(line) > _MAX_OBJ_FACE_LINE:
+                    # Splitting it would take many times its size in memory.
+                    raise MeshError(f"{name}:{lineno}: face line is too long ({len(line)} characters).")
                 parts = line.split()
                 if len(parts) == 4 and "/" not in line:
                     try:

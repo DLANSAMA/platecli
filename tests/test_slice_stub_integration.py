@@ -521,7 +521,17 @@ REAL_ORCA_NOISE_A1 = REAL_ORCA_NOISE_P1P.replace(
 )
 
 
-@pytest.mark.parametrize("noise", [REAL_ORCA_NOISE_P1P, REAL_ORCA_NOISE_A1], ids=["p1p", "a1"])
+REAL_ORCA_NOISE_NO_WAYLAND = REAL_ORCA_NOISE_P1P.replace(
+    "error_code 65542, description: OSMesa: Library not found",
+    "error_code 65544, description: Wayland: Failed to connect to display",
+)
+
+
+@pytest.mark.parametrize(
+    "noise",
+    [REAL_ORCA_NOISE_P1P, REAL_ORCA_NOISE_A1, REAL_ORCA_NOISE_NO_WAYLAND],
+    ids=["p1p", "a1", "no-wayland"],
+)
 def test_real_orca_headless_noise_does_not_fail_a_good_slice(orca_env, noise):
     result = orca_env("success", ORCA_STUB_STDERR=noise)
     assert os.path.isfile(str(result))

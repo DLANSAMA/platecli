@@ -113,6 +113,82 @@ class BlockedAddressError(urllib.error.URLError):
         )
 
 
+class TransferWatchdog:
+    """Cuts this thread's connections when time runs out or the user cancels.
+
+    A socket timeout limits one silence, not the whole request: a server that
+    sends a byte now and then can keep a header or chunk-size line going for
+    days, and nothing in between hands control back to the caller. So a helper
+    thread shuts the connection down, which ends the blocked read at once.
+    ``fired`` then says why: ``"deadline"`` or ``"cancelled"``.
+    """
+
+    _current = threading.local()
+    _CANCEL_POLL_S = 0.2
+
+    def __init__(self, seconds, is_cancelled=None):
+        self._ends = time.monotonic() + seconds
+        self._is_cancelled = is_cancelled
+        self._lock = threading.Lock()
+        self._sockets: list = []
+        self._done = threading.Event()
+        self.fired: str | None = None
+
+    @classmethod
+    def adopt_socket(cls, sock) -> None:
+        """Put a new connection under the watchdog running in this thread, if any."""
+        dog = getattr(cls._current, "dog", None)
+        if dog is not None:
+            dog._adopt(sock)
+
+    def _adopt(self, sock) -> None:
+        # A duplicate, because TLS takes the original over; shutting it down
+        # closes the connection itself, whoever holds it.
+        try:
+            twin = sock.dup()
+        except (AttributeError, OSError):
+            return
+        with self._lock:
+            self._sockets.append(twin)
+            if self.fired:
+                self._shut(twin)
+
+    @staticmethod
+    def _shut(sock) -> None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _watch(self) -> None:
+        while True:
+            left = self._ends - time.monotonic()
+            reason = "deadline" if left <= 0 else None
+            if self._is_cancelled is not None and self._is_cancelled():
+                reason = "cancelled"
+            if reason:
+                with self._lock:
+                    self.fired = reason
+                    for sock in self._sockets:
+                        self._shut(sock)
+                return
+            if self._done.wait(left if self._is_cancelled is None else min(left, self._CANCEL_POLL_S)):
+                return
+
+    def __enter__(self):
+        self._current.dog = self
+        self._thread = threading.Thread(target=self._watch, name="platecli-download-watchdog", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self._current.dog = None
+        self._done.set()
+        self._thread.join()
+        for sock in self._sockets:
+            sock.close()
+
+
 def _get_safe_connection(host, port, timeout, source_address):
     """Perform DNS resolution and validate IP is not internal/reserved."""
     from bambu_cli.constants import DNS_CACHE_TTL
@@ -159,9 +235,11 @@ def _get_safe_connection(host, port, timeout, source_address):
         # Connect directly to the validated IP to prevent TOCTOU/DNS rebinding
         try:
             connect_port = int(port) if port is not None else 0
-            return socket.create_connection((str(ip), connect_port), timeout, source_address)
+            sock = socket.create_connection((str(ip), connect_port), timeout, source_address)
         except OSError:
             continue
+        TransferWatchdog.adopt_socket(sock)
+        return sock
 
     # If all IPs fail, invalidate cache so next attempt resolves DNS again
     with _dns_cache_lock:

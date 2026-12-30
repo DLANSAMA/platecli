@@ -3052,7 +3052,7 @@ async def test_model_site_link_offers_the_browser_and_opens_it_only_on_yes(tmp_p
     monkeypatch.setattr(socket, "getaddrinfo", _no_network)
     _install_ready_settings(tmp_path)
     opened: list[str] = []
-    deps = _deps(GoSteps(open_url=opened.append))
+    deps = _deps(GoSteps(open_url=lambda url: opened.append(url) or True))
     pipeline = deps.get_pipeline()
     pipeline.fetch = lambda *a, **k: pytest.fail("a model-site link must not be fetched")
     pipeline.inspect_files = lambda *a, **k: pytest.fail("a model-site link must not be inspected")
@@ -3086,6 +3086,22 @@ async def test_model_site_link_offers_the_browser_and_opens_it_only_on_yes(tmp_p
         assert opened == ["https://makerworld.com/en/models/1"]
         assert app.screen is screen
         assert source_input.value == ""
+
+
+async def test_model_site_link_stays_on_screen_when_no_browser_opens(tmp_path):
+    _install_ready_settings(tmp_path)
+    app = PlateApp(_args(), _deps(GoSteps(open_url=lambda _url: False)))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        source_input = screen.query_one("#source-input", Input)
+        source_input.value = "https://makerworld.com/en/models/1"
+        screen.start_prepare()
+        await _settle(pilot)
+        app.screen.query_one("#open-page-open", Button).press()
+        await _settle(pilot)
+        assert source_input.value == "https://makerworld.com/en/models/1"
+        assert "in a browser yourself" in _text(screen.query_one("#prepare-status", Static))
 
 
 async def test_model_site_link_on_orient_never_fetches_and_never_opens_without_a_yes(tmp_path):

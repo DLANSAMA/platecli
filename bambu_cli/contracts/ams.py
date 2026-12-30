@@ -74,8 +74,8 @@ class AmsChange(Contract):
     command: Literal["ams"]
     changed: bool
     #: True when the printer's report confirmed the effect; AMS commands carry
-    #: no MQTT ack, so read-back is the verification. False means sent but not
-    #: yet observed (feeding can take a while).
+    #: no MQTT ack, so read-back is the verification. An effect that is never
+    #: seen is an error envelope (exit 6, `sent: true`), not `false` here.
     applied: bool = False
     next_command: list[str] | None = None
 

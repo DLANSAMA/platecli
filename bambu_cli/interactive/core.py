@@ -18,6 +18,7 @@ import argparse
 import inspect
 import os
 import shutil
+import sys
 import tempfile
 import zipfile
 from collections.abc import Callable, Sequence
@@ -286,7 +287,15 @@ def _default_list_files() -> Callable[..., Any]:
 def _default_open_url() -> Callable[..., Any]:
     import webbrowser
 
-    return webbrowser.open
+    def open_url(url: str) -> bool:
+        desktop = sys.platform in ("darwin", "win32") or any(
+            os.environ.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER")
+        )
+        # Without a desktop, webbrowser falls back to a text browser such as lynx,
+        # which would take over the terminal platecli is running in.
+        return desktop and webbrowser.open(url)
+
+    return open_url
 
 
 @dataclass

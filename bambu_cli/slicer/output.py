@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import zipfile
 from dataclasses import dataclass, field
@@ -46,6 +47,9 @@ _HARMLESS_ERROR_MARKERS = (
     *_GL_NOISE_MARKERS,
     "calc_exclude_triangles:unable to create exclude triangles",  # A1: bed exclude area, cosmetic
 )
+# What OrcaSlicer's window library (GLFW) reports, whatever the display problem is:
+# "error_code 65544, description: Wayland: Failed to connect to display".
+_GLFW_ERROR_RE = re.compile(r"\berror_code \d+, description:")
 _ERROR_LEVEL_TAGS = ("[error]", "[fatal]")
 _ERROR_PHRASES = ("nothing to be sliced", "slicing error")
 _SLICER_DIAGNOSTIC_TAIL_LIMIT = 10
@@ -63,7 +67,8 @@ def _is_error_line(lower: str, *, loose: bool = False) -> bool:
     if any(p in lower for p in _ERROR_PHRASES):
         return True
     level = any(tag in lower for tag in _ERROR_LEVEL_TAGS) or (loose and "error:" in lower)
-    return level and not any(marker in lower for marker in _HARMLESS_ERROR_MARKERS)
+    harmless = any(marker in lower for marker in _HARMLESS_ERROR_MARKERS) or _GLFW_ERROR_RE.search(lower)
+    return level and not harmless
 
 
 def _slicer_error_lines(stdout_stderr: str) -> list[str]:
