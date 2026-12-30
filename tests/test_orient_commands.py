@@ -420,3 +420,34 @@ def test_orient_draws_the_pose_on_stderr_at_a_colour_terminal(tmp_path, capsys, 
     assert "\x1b[38;2;" in drawn and "\u2580" in drawn and "from the front" in drawn
     # stdout stays the ranking only, so it still pipes.
     assert "\x1b[" not in capsys.readouterr().out
+
+
+def test_preview_does_not_replace_a_file_that_is_already_there(tmp_path):
+    path = _stl(tmp_path / "plate.stl")
+    precious = tmp_path / "plate_preview.png"
+    precious.write_bytes(b"my own picture")
+    out = cmd_preview(_args(path))
+    assert out == os.path.join(str(tmp_path), "plate_preview-1.png")
+    assert precious.read_bytes() == b"my own picture"
+    with open(out, "rb") as fh:
+        assert fh.read(8) == _PNG_MAGIC
+    again = cmd_preview(_args(path))
+    assert again == os.path.join(str(tmp_path), "plate_preview-2.png")
+
+
+def test_preview_into_a_folder_does_not_replace_a_file_there_either(tmp_path):
+    outdir = tmp_path / "pics"
+    outdir.mkdir()
+    (outdir / "plate_preview.png").write_bytes(b"keep")
+    out = cmd_preview(_args(_stl(tmp_path / "plate.stl"), output=str(outdir)))
+    assert out == os.path.join(str(outdir), "plate_preview-1.png")
+    assert (outdir / "plate_preview.png").read_bytes() == b"keep"
+
+
+def test_preview_replaces_the_file_the_user_named(tmp_path):
+    target = tmp_path / "mine.png"
+    target.write_bytes(b"old")
+    out = cmd_preview(_args(_stl(tmp_path / "plate.stl"), output=str(target)))
+    assert out == str(target)
+    with open(out, "rb") as fh:
+        assert fh.read(8) == _PNG_MAGIC

@@ -384,7 +384,7 @@ ranked but not re-oriented (without flags its `selected` pose is `keep`).
 (from above and from the front) and every ranked face into one PNG, with
 down-facing surface that needs support tinted (schema:
 [`preview.json`](schemas/preview.json)). The default output is
-`<model>_preview.png` beside the model.
+`<model>_preview.png` beside the model. A name already taken gets `-1`, `-2`, and so on (`output` reports the file written); a file named with `--output` is written as named.
 
 ```json
 {"status": "ok", "command": "preview", "file": "~/models/bracket.stl", "output": "~/models/bracket_preview.png",

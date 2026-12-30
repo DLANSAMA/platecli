@@ -581,7 +581,9 @@ overhang, height, and whether it stands on its own), marks the face `auto`
 would pick and the pose as exported, and ends with the `plate slice` flags for
 the pose you are looking at. It takes the same flags, so you can try a pose
 before slicing it. `plate preview` draws it into a PNG, with support-needing
-surface tinted orange and a face that tips over labelled in red. Both speak
+surface tinted orange and a face that tips over labelled in red. It never replaces a file that is
+already there: unless you name the file with `--output`, a taken name gets `-1`,
+`-2`, and so on. Both speak
 `--json` ([`orient.json`](schemas/orient.json),
 [`preview.json`](schemas/preview.json)), and `slice`/`job` report the pose
 they used as an `orientation` object: `mode`, `face`, `turned` (e.g.
