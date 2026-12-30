@@ -348,26 +348,20 @@ def test_tlspin_valid_pin_unchanged():
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_cleans_up_temp_capabilities_file_on_abort(tmp_path):
+def test_doctor_cleans_up_temp_capabilities_file_on_abort(tmp_path, monkeypatch):
     from bambu_cli.commands import doctor
 
-    created_paths: list[str] = []
-    real_mkstemp = doctor.tempfile.mkstemp
+    import tempfile
 
-    def tracking_mkstemp(*args, **kwargs):
-        fd, path = real_mkstemp(*args, dir=str(tmp_path), **kwargs)
-        created_paths.append(path)
-        return fd, path
-
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     args = Namespace(output=None, json=False, verbose=False, network_timeout=1)
     with (
-        patch.object(doctor.tempfile, "mkstemp", side_effect=tracking_mkstemp),
         patch.object(doctor, "load_config", side_effect=ConfigError("bad config")),
         pytest.raises(ConfigError),
     ):
         doctor.cmd_doctor(args)
 
-    assert created_paths == []
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_doctor_mqtt_fail_shows_ip_when_verbose(tmp_path):

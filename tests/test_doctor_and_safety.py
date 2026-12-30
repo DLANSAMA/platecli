@@ -77,7 +77,7 @@ class TestBambuDoctor(unittest.TestCase):
         import tempfile
 
         args = MagicMock()
-        args.output = None  # let the command fall back to its system-temp default
+        args.output = None  # no --output: nothing is written
 
         import io
 
@@ -96,16 +96,12 @@ class TestBambuDoctor(unittest.TestCase):
         cmd_doctor(args)
 
         self.assertTrue(any("✅ All checks passed!" in call[0][0] for call in mock_logger.info.call_args_list))
-        # Check that a file starting with printer_capabilities_ and ending in .json in tmpdir was opened
+        # Without --output no capabilities file is written anywhere.
         any_caps_open = any(
-            os.path.basename(call[0][0]).startswith("printer_capabilities_")
-            and call[0][0].endswith(".json")
-            and call[0][1] == "w"
+            "printer_capabilities" in str(call[0][0]) and len(call[0]) > 1 and call[0][1] == "w"
             for call in mock_file_open.call_args_list
         )
-        self.assertTrue(
-            any_caps_open, "Expected a randomly generated printer_capabilities_*.json to be opened for writing"
-        )
+        self.assertFalse(any_caps_open, "doctor must not write a capabilities file unless --output is given")
 
     @patch("bambu_cli.config.detect_profiles_dir", return_value=None)
     @patch("bambu_cli.config.detect_orca_slicer", return_value=None)
@@ -972,43 +968,34 @@ class TestDoctorEdgeCases(unittest.TestCase):
     @patch("bambu_cli.printer.BambuPrinter.get_version", return_value=[{"name": "ota", "sw_ver": "01.05.00.00"}])
     @patch("bambu_cli.printer.BambuPrinter.status", return_value={"hw_ver": "P1P", "sw_ver": "01.05.00.00"})
     @patch("bambu_cli.printer.BambuPrinter.get_ftp_client")
-    def test_cmd_doctor_auto_temp_cap_path_cleaned_up_on_write_oserror(
+    def test_cmd_doctor_explicit_output_write_oserror_reports_output_failure(
         self, mock_get_ftp, mock_status, mock_get_ver, mock_probe, _mock_slicer
     ):
         import argparse
         import tempfile
 
         from bambu_cli.commands import cmd_doctor
-        from bambu_cli.commands import doctor as doctor_mod
 
         mock_get_ftp.return_value.__enter__.return_value = MagicMock()
-        created_paths = []
-        real_mkstemp = doctor_mod.tempfile.mkstemp
-
-        def tracking_mkstemp(*args, **kwargs):
-            fd, path = real_mkstemp(*args, **kwargs)
-            created_paths.append(path)
-            return fd, path
-
         orig_open = open
 
-        def failing_open(file, *args, **kwargs):
-            if str(file) in created_paths:
-                raise OSError("disk full")
-            return orig_open(file, *args, **kwargs)
-
         with tempfile.TemporaryDirectory() as td:
-            args = argparse.Namespace(json=True, output=None, verbose=False)
+            target = os.path.join(td, "caps.json")
+
+            def failing_open(file, *args, **kwargs):
+                if str(file) == target:
+                    raise OSError("disk full")
+                return orig_open(file, *args, **kwargs)
+
+            args = argparse.Namespace(json=True, output=target, verbose=False)
             with (
-                patch.object(doctor_mod.tempfile, "mkstemp", side_effect=lambda **kw: tracking_mkstemp(dir=td, **kw)),
                 patch("builtins.open", side_effect=failing_open),
                 patch("bambu_cli.utils.emit_json") as mock_emit,
                 self.assertRaises(BambuError) as cm,
             ):
                 cmd_doctor(args)
             self.assertEqual(cm.exception.exit_code, 3)
-            self.assertEqual(len(created_paths), 1)
-            self.assertFalse(os.path.exists(created_paths[0]))
+            self.assertFalse(os.path.exists(target))
             payload = mock_emit.call_args[0][0]
             self.assertEqual(payload["failed_step"], "output")
 

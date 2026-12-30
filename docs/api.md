@@ -250,7 +250,7 @@ Schema: [`doctor.json`](schemas/doctor.json). Serial and other secrets are redac
   "status": "ok",
   "command": "doctor",
   "ok": true,
-  "output": "/tmp/printer_capabilities.json",
+  "output": "/home/me/printer_capabilities.json",
   "printer_ip": "<redacted>",
   "certificate_fingerprint": "0123456789abcdef...",
   "developer_mode": null,
@@ -258,6 +258,8 @@ Schema: [`doctor.json`](schemas/doctor.json). Serial and other secrets are redac
   "capabilities": { }
 }
 ```
+
+`output` appears only when `--output` names a file to write; without it no file is written and the capabilities are in the JSON itself. `capabilities.chamber_light` is `true` or `false` when the printer's own report lists lights, and `null` when it does not say.
 
 `developer_mode` is the same tri-state as in `status` (`false` still exits `0`;
 doctor warns). `reported_model` is the model key the printer's `get_version`
