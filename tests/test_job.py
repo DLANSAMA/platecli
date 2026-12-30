@@ -1758,7 +1758,8 @@ def test_predicted_url_download_extension_cases(url, name, expected_ext):
         ("https://example.com/download?id=99", "notes.txt", 1, None),
         ("https://example.com/my%20cube.stl?raw=1#preview", None, 1, "my cube_sliced.3mf"),
         ("https://example.com/my%20cube.stl?raw=1#preview", None, 3, "my cube_x3_sliced.3mf"),
-        ("https://example.com/part.step?dl=1", "renamed.stl", 2, "renamed_x2_sliced.3mf"),
+        ("https://example.com/part.step?dl=1", "renamed.stl", 2, "renamed_step_x2_sliced.3mf"),
+        ("https://example.com/part.step?dl=1", None, 2, "part_step_x2_sliced.3mf"),
         ("https://example.com/presliced.3mf?dl=1#v2", None, 4, "presliced.3mf"),
         ("https://example.com/job.gcode?dl=1", None, 3, "job.gcode"),
         ("https://example.com/download?id=99", "custom.stl", 2, "custom_x2_sliced.3mf"),
@@ -1776,7 +1777,7 @@ def test_predicted_sliced_remote_name_windows_and_copies():
     assert job._predicted_sliced_remote_name(r"C:\models\my part.stl") == "my part_sliced.3mf"
     assert job._predicted_sliced_remote_name(r"C:\models\my part.stl", copies=1) == "my part_sliced.3mf"
     assert job._predicted_sliced_remote_name(r"C:\models\my part.stl", copies=5) == "my part_x5_sliced.3mf"
-    assert job._predicted_sliced_remote_name("/tmp/project.3mf", copies=2) == "project_x2_sliced.3mf"
+    assert job._predicted_sliced_remote_name("/tmp/project.3mf", copies=2) == "project_3mf_x2_sliced.3mf"
 
 
 @pytest.mark.parametrize(

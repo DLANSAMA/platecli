@@ -383,12 +383,12 @@ def test_incomplete_zip_structures_never_valid_3mf(tmp_path: Path) -> None:
         assert slicer_output._is_valid_sliced_3mf(str(path)) is False
 
 def test_minimal_valid_3mf_shapes_accepted(tmp_path: Path) -> None:
-    """Documented acceptance: Content_Types + model, or Content_Types + plate gcode."""
+    """Documented acceptance: Content_Types + a non-empty plate gcode; a model alone is not a slice."""
     a = tmp_path / "model_only.3mf"
     with zipfile.ZipFile(a, "w") as zf:
         zf.writestr("[Content_Types].xml", "<Types/>")
         zf.writestr("3D/3dmodel.model", "<model/>")
-    assert slicer_output._is_valid_sliced_3mf(str(a)) is True
+    assert slicer_output._is_valid_sliced_3mf(str(a)) is False
 
     b = tmp_path / "plate_only.3mf"
     with zipfile.ZipFile(b, "w") as zf:

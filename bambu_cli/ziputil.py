@@ -31,10 +31,15 @@ except ImportError:  # pragma: no cover -- lzma ships with supported CPython bui
     pass
 
 DEFAULT_CHUNK_BYTES = 65536
+# The largest single part (model XML, config, G-code, thumbnail) read out of a 3MF
+# when it is checked or parsed. A real part is far smaller; a mesh of the largest
+# size platecli handles is about 100 MB of XML.
+MAX_3MF_PART_BYTES = 256 * 1024 * 1024
 
 __all__ = [
     "BoundedZipStream",
     "DEFAULT_CHUNK_BYTES",
+    "MAX_3MF_PART_BYTES",
     "ZIP_READ_ERRORS",
     "ZipBudget",
     "ZipSizeLimitError",
@@ -124,6 +129,11 @@ class BoundedZipStream:
         tb: TracebackType | None,
     ) -> None:
         self.close()
+
+    @property
+    def bytes_read(self) -> int:
+        """Decompressed bytes handed out so far."""
+        return self._read
 
     def close(self) -> None:
         self._stream.close()

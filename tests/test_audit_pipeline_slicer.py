@@ -314,7 +314,7 @@ def test_slice_reuses_provided_converted_step_stl_without_deleting_it(tmp_path, 
     with settings_ctx(orca_slicer=str(fake_orca), profiles_dir=profiles):
         result = cmd_slice(ns)
 
-    assert os.path.basename(str(result)) == "bracket_sliced.3mf"
+    assert os.path.basename(str(result)) == "bracket_step_sliced.3mf"
     assert converted_stl in captured_cmd or os.path.dirname(converted_stl) != str(outdir)
     # Caller-owned cached STEP directory must still exist after cmd_slice returns.
     assert cache_dir.exists()

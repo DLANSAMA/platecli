@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import DEFAULT_ORIENT_MODE, EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
 from bambu_cli.errors import BambuError
+from bambu_cli.fsutil import _noncolliding_path
 from bambu_cli.logging_utils import logger
 from bambu_cli.mesh import (
     LoadedModel,
@@ -195,14 +196,21 @@ def _print_ranking(path: str, model: LoadedModel, request: OrientRequest, plan: 
     logger.info("   --face N, --rotate x=90 (turns stack on the face) or --orient keep (as exported)")
 
 
-def _preview_path(args: argparse.Namespace, path: str) -> str:
+def _preview_path(args: argparse.Namespace, path: str) -> tuple[str, bool]:
+    """The PNG to write, and whether the user named that exact file.
+
+    A file given with ``--output`` is written as named. A name platecli picks
+    (beside the model, or inside an ``--output`` folder) is never allowed to
+    replace a file that is already there.
+    """
     output = _namespace_get(args, "output", None)
     if output:
         out = _expand_path(output)
         if os.path.isdir(out):
             out = os.path.join(out, os.path.splitext(os.path.basename(path))[0] + "_preview.png")
-        return out
-    return os.path.splitext(path)[0] + "_preview.png"
+            return out, False
+        return out, True
+    return os.path.splitext(path)[0] + "_preview.png", False
 
 
 def cmd_preview(args: argparse.Namespace, *, step_converter=None) -> str:  # noqa: ANN001
@@ -211,7 +219,7 @@ def cmd_preview(args: argparse.Namespace, *, step_converter=None) -> str:  # noq
 
     with _loaded(args, "preview", step_converter) as (path, model):
         request, plan = _plan(args, "preview", model, path)
-        out = _preview_path(args, path)
+        out, explicit = _preview_path(args, path)
         if out.startswith("-") or not out.lower().endswith(".png"):
             emit_json_error(
                 args,
@@ -223,6 +231,8 @@ def cmd_preview(args: argparse.Namespace, *, step_converter=None) -> str:  # noq
             )
         sheet, shown = render_sheet(model.mesh, plan, request, display_safe(os.path.basename(path)))
         try:
+            if not explicit:
+                out = _noncolliding_path(out)  # model_preview.png, then model_preview-1.png, ...
             with open(out, "wb") as fh:
                 fh.write(sheet.png())
         except OSError as exc:

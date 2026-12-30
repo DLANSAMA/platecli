@@ -200,6 +200,14 @@ def validate_reported_remote_name(remote_name):
     return remote_name
 
 
+def sliced_remote_name(name):
+    """``part.stl`` gives ``part_sliced.3mf``; another source type is part of the name (``part_step_sliced.3mf``)."""
+    path = pathlib.PurePosixPath(name)
+    kind = path.suffix.lower().lstrip(".")
+    stem = path.stem if kind in ("", "stl") else f"{path.stem}_{kind}"
+    return f"{stem}_sliced.3mf"
+
+
 def predicted_remote_name(source):
     """Return the remote name before upload when it is knowable without side effects."""
     expected_value = os.environ.get("BAMBU_LIVE_EXPECT_REMOTE_NAME", "")
@@ -217,7 +225,7 @@ def predicted_remote_name(source):
         if suffix in PRINT_READY_EXTENSIONS and is_safe_remote_name(name):
             return name
         if suffix in SLICEABLE_EXTENSIONS:
-            remote_name = f"{pathlib.PurePosixPath(name).stem}_sliced.3mf"
+            remote_name = sliced_remote_name(name)
             return remote_name if is_safe_remote_name(remote_name) else None
         return None
     path = pathlib.Path(source).expanduser()
@@ -228,7 +236,7 @@ def predicted_remote_name(source):
     if suffix in PRINT_READY_EXTENSIONS:
         return name
     if suffix in SLICEABLE_EXTENSIONS:
-        return f"{pathlib.PurePosixPath(name).stem}_sliced.3mf"
+        return sliced_remote_name(name)
     if suffix in ARCHIVE_EXTENSIONS:
         if path.exists():
             import zipfile
@@ -246,7 +254,7 @@ def predicted_remote_name(source):
                         if member_ext in PRINT_READY_EXTENSIONS:
                             return member_filename
                         if member_ext in SLICEABLE_EXTENSIONS:
-                            remote_name = f"{pathlib.PurePosixPath(member_filename).stem}_sliced.3mf"
+                            remote_name = sliced_remote_name(member_filename)
                             return remote_name if is_safe_remote_name(remote_name) else None
             except Exception:
                 pass

@@ -302,7 +302,7 @@ Schema: [`preflight.json`](schemas/preflight.json). Supports `--strict`.
 
 ### `slice`
 
-Success after OrcaSlicer produces a valid `.gcode.3mf` (schema: [`slice.json`](schemas/slice.json)):
+Success after OrcaSlicer produces a valid `.gcode.3mf` with at least one non-empty `Metadata/plate_<n>.gcode` and logs no error (schema: [`slice.json`](schemas/slice.json)). An error-level line in OrcaSlicer's output fails the slice even when a file was written, except the known OpenGL and thumbnail noise of a headless run; the failure's `slicer_output` lists the lines:
 
 ```json
 {
@@ -339,7 +339,7 @@ and `rotation` is the 3×3 matrix applied to the file's coordinates. Pass
 `warning` on to the person when it is present: in `keep` mode a pose that rests
 on a point or an edge (a failed slice then carries `next_command` with
 `--orient auto`), or, as `mode: keep` without measurements, a file auto could not
-read, a 3MF with several objects, or one over 64 MiB, which is then sliced as
+read, a 3MF with several objects, or one over 64 MiB (unpacked, for a 3MF), which is then sliced as
 exported. With `--json` nothing is drawn; `preview` with the same flags writes
 the picture to a PNG. A pre-sliced 3MF reports `"presliced": true` and is never
 re-oriented: `--orient auto`, `--face` or `--rotate` on one is refused with exit
@@ -408,7 +408,7 @@ ranked but not re-oriented (without flags its `selected` pose is `keep`).
 (from above and from the front) and every ranked face into one PNG, with
 down-facing surface that needs support tinted (schema:
 [`preview.json`](schemas/preview.json)). The default output is
-`<model>_preview.png` beside the model.
+`<model>_preview.png` beside the model. A name already taken gets `-1`, `-2`, and so on (`output` reports the file written); a file named with `--output` is written as named.
 
 ```json
 {"status": "ok", "command": "preview", "file": "~/models/bracket.stl", "output": "~/models/bracket_preview.png",

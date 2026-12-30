@@ -572,10 +572,14 @@ from bambu_cli.slicer.output import SliceOutcome, _classify_slice_result, _outpu
 @pytest.mark.parametrize(
     ("rc", "stdout", "fresh", "exists", "size", "valid_3mf", "expected"),
     [
-        # Stale output always rejected first if file exists
+        # An old output is rejected when the run itself reported no failure
         (0, "", False, True, 1024, True, SliceOutcome.STALE_OUTPUT),
-        (1, "", False, True, 1024, True, SliceOutcome.STALE_OUTPUT),
-        (1, "glfw error", False, True, 1024, True, SliceOutcome.STALE_OUTPUT),
+        # A failed run is a slicer error whether or not an old output sits there
+        (1, "", False, True, 1024, True, SliceOutcome.SLICER_ERROR),
+        (1, "glfw error", False, True, 1024, True, SliceOutcome.SLICER_ERROR),
+        (0, "[error] Could not slice geometry", False, True, 1024, True, SliceOutcome.SLICER_ERROR),
+        (0, "[error] Could not slice geometry", True, True, 1024, True, SliceOutcome.SLICER_ERROR),
+        (0, "[error]   init opengl failed! skip thumbnail generating", False, True, 1024, True, SliceOutcome.STALE_OUTPUT),
         # rc == 0 branches
         (0, "", True, False, 0, False, SliceOutcome.SLICER_ERROR),
         (0, "", True, True, 0, True, SliceOutcome.EMPTY_OUTPUT),
@@ -619,7 +623,8 @@ def test_is_valid_sliced_3mf_model_only(tmp_path):
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("[Content_Types].xml", "<Types/>")
         zf.writestr("3D/3dmodel.model", "<model/>")
-    assert S._is_valid_sliced_3mf(str(path)) is True
+    # A package with only a model was not sliced: no plate G-code, so not a result.
+    assert S._is_valid_sliced_3mf(str(path)) is False
 
 
 def test_is_valid_sliced_3mf_plate_only(tmp_path):
@@ -1112,11 +1117,15 @@ def test_machine_key_problem_builtin_profile_and_filament_hint(tmp_path):
         ("set_filament", "nozzle_temperature", "351", True, "nozzle temperature override"),
         ("set_filament", "nozzle_temperature_initial_layer", "[220, 351]", True, "nozzle temperature override"),
         ("set_process", "nozzle_temperature_initial_layer", "220,355", True, "nozzle temperature override"),
-        # Standby delta: bounds -350..350
+        # Standby delta: an offset to a temperature that is not known here, so only -350..0
         ("set_filament", "standby_temperature_delta", "-350", False, None),
-        ("set_filament", "standby_temperature_delta", "350", False, None),
+        ("set_filament", "standby_temperature_delta", "-5", False, None),
+        ("set_filament", "standby_temperature_delta", "0", False, None),
+        ("set_filament", "standby_temperature_delta", "1", True, "nozzle temperature override"),
+        ("set_filament", "standby_temperature_delta", "350", True, "nozzle temperature override"),
         ("set_filament", "standby_temperature_delta", "-351", True, "nozzle temperature override"),
         ("set_filament", "standby_temperature_delta", "351", True, "nozzle temperature override"),
+        ("set_process", "some_bed_temperature_delta", "10", True, "nozzle temperature override"),
         # Bed plate temperatures: bounds 0..150
         ("set_filament", "hot_plate_temp", "0", False, None),
         ("set_filament", "hot_plate_temp", "150", False, None),

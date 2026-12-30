@@ -477,7 +477,7 @@ P1, A1 and A2L cameras are captured directly over TLS port 6000 — no extra sof
 
 ## Slicing & AMS
 
-`slice` accepts common mesh formats in the precedence order STL > STEP/STP > OBJ > 3MF > G-code. It decides which way up the model prints, and shows you, before OrcaSlicer runs; see [Orientation](#orientation-how-the-model-sits-on-the-plate). When mapping filaments to AMS slots, mapping arguments take zero-or-positive slot indexes.
+`slice` accepts common mesh formats in the precedence order STL > STEP/STP > OBJ > 3MF > G-code. It decides which way up the model prints, and shows you, before OrcaSlicer runs; see [Orientation](#orientation-how-the-model-sits-on-the-plate). The result is written as `<name>_sliced.3mf` for an STL, and as `<name>_<type>_sliced.3mf` for any other source (`part_step_sliced.3mf`, `part_3mf_x2_sliced.3mf` with `--copies 2`), so `part.stl` and `part.step` do not overwrite each other. `--filament` matches whole words, so `PET` does not pick a PETG profile. A bare material such as `PLA` or `PETG` means its Basic profile; a name that fits several different profiles (`TPU`) is refused with the choices listed. `--quality` takes a layer height in steps of 0.01 mm (`0.125` is refused, not rounded). If `--copies` does not fit on one plate, the slice says how many plates it made, because a print runs one plate at a time. When mapping filaments to AMS slots, mapping arguments take zero-or-positive slot indexes.
 
 To decide that mapping, read what is actually loaded first: `plate status`
 shows each AMS unit's trays (filament type, colour, and remaining %), labelled the way the printer and Bambu Studio label them (`AMS A`, trays `A1` to `A4`), and
@@ -590,7 +590,7 @@ as exported`. The picture needs a colour terminal; with `--json`, `NO_COLOR`,
 `TERM=dumb` or output that is not a terminal it is left out, and the line
 alone is logged. In `plate tui` the prepare screen shows the same pose before
 you confirm. If auto cannot read a file (or a 3MF holds several objects, or the
-file is over 64 MiB), the model is sliced as exported and a warning says why.
+file is over 64 MiB, counted unpacked for a 3MF), the model is sliced as exported and a warning says why.
 
 ```bash
 plate orient bracket.stl              # draw the pose and rank the faces it can lie on
@@ -604,7 +604,9 @@ overhang, height, and whether it stands on its own), marks the face `auto`
 would pick and the pose as exported, and ends with the `plate slice` flags for
 the pose you are looking at. It takes the same flags, so you can try a pose
 before slicing it. `plate preview` draws it into a PNG, with support-needing
-surface tinted orange and a face that tips over labelled in red. Both speak
+surface tinted orange and a face that tips over labelled in red. It never replaces a file that is
+already there: unless you name the file with `--output`, a taken name gets `-1`,
+`-2`, and so on. Both speak
 `--json` ([`orient.json`](schemas/orient.json),
 [`preview.json`](schemas/preview.json)), and `slice`/`job` report the pose
 they used as an `orientation` object: `mode`, `face`, `turned` (e.g.
@@ -618,7 +620,9 @@ In `plate tui`, Prepare draws the pose it sliced before you can confirm, and
 
 What it applies to: STL, OBJ, STEP/STP (converted to STL first) and a 3MF that
 holds one object and no G-code. For that 3MF only the object's placement
-changes; its settings, paint and modifiers are copied byte for byte. **A
+changes; its settings, paint and modifiers are copied byte for byte. Only the
+object's model parts decide how it lies: modifiers, negative volumes and support
+blockers or enforcers are left out of the measurement. **A
 pre-sliced 3MF is never re-oriented**: the pose is baked into its G-code, so it
 is sent as it is, and `--orient auto`, `--face` or `--rotate` on one is refused
 before anything is sliced or uploaded. A 3MF with several objects can be
@@ -670,7 +674,7 @@ or manually.
 
 `--sim` (simulation mode) replaces the real printer with a **canned** local stub — fixed status, files, and camera bytes. It is not a protocol test of MQTT/FTPS. Use it to develop agents and scripts without hardware.
 
-Destructive and physical actions — starting a print, pausing or resuming a print, stopping a job, deleting a file, sending raw G-code, feeding AMS filament (`ams change`, `ams retry-load`), or removing a printer profile (`config remove`) — are gated behind an explicit `--confirm` flag. `print`, `stop`, `pause`, `resume`, `delete`, `gcode`, `ams change`, `ams retry-load`, and `config remove` refuse without it (exit code `5`, `"status": "confirmation_required"`) and leave the printer and config untouched. `job` / `send` without `--confirm` still download, slice, and upload, then exit `0` with `"status": "uploaded_not_printed"` — only the print step is withheld. Note this is a gate against accidents, not an authorization boundary: anything that can run `plate` can also pass `--confirm`.
+Destructive and physical actions — starting a print, pausing or resuming a print, stopping a job, deleting a file, sending raw G-code, feeding AMS filament (`ams change`, `ams retry-load`), or removing a printer profile (`config remove`) — are gated behind an explicit `--confirm` flag. `print`, `stop`, `pause`, `resume`, `delete`, `gcode`, `ams change`, `ams retry-load`, and `config remove` refuse without it (exit code `5`, `"status": "confirmation_required"`) and leave the printer and config untouched. `job` / `send` without `--confirm` still download, slice, and upload, then exit `0` with `"status": "uploaded_not_printed"` — only the print step is withheld. Note this is a gate against accidents, not an authorization boundary: anything that can run `plate` can also pass `--confirm`. Raw G-code, and the G-code inside a sliced file, is also checked against the heater limits (350 °C nozzle, 150 °C bed, 65 °C chamber). A line that could be a heater command (`M104`, `M109`, `M140`, `M141`, `M190`, `M191`, even with split digits, signs or dots) is accepted only in the plain form, such as `M104 S220` or `M109 S250 T0`; any other spelling on such a line is refused, because printers read the odd forms differently. `plate gcode` takes one line per call.
 
 ```bash
 # Inspect printer state without hardware

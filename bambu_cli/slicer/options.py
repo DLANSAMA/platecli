@@ -375,13 +375,14 @@ def _override_safety_problem(args: argparse.Namespace) -> str | None:
             temps = _temperature_values(value)
             if temps is None:
                 return f"temperature override {key}={value!r} must be a number or a comma-separated list of numbers"
-            if _is_bed_temp_key(key):
+            if key.lower().endswith("_delta"):
+                # An offset is added to a temperature this check cannot see, so the only safe
+                # offset is one that lowers it (standby_temperature_delta is such a setting).
+                label, low, high = "nozzle", -MAX_NOZZLE_TEMP_C, 0
+            elif _is_bed_temp_key(key):
                 label, low, high = "bed", MIN_BED_TEMP_C, MAX_BED_TEMP_C
             elif _is_chamber_temp_key(key):
                 label, low, high = "chamber", MIN_CHAMBER_TEMP_C, MAX_CHAMBER_TEMP_C
-            elif key.lower().endswith("_delta"):
-                # standby_temperature_delta is an offset and legitimately negative.
-                label, low, high = "nozzle", -MAX_NOZZLE_TEMP_C, MAX_NOZZLE_TEMP_C
             else:
                 label, low, high = "nozzle", MIN_NOZZLE_TEMP_C, MAX_NOZZLE_TEMP_C
             for temp in temps:
@@ -391,8 +392,17 @@ def _override_safety_problem(args: argparse.Namespace) -> str | None:
 
 
 def _sliced_output_path(filepath: str, output_dir: str | None = None, copies: int = 1) -> str:
+    """Where the slice of *filepath* is written.
 
-    basename = os.path.splitext(_portable_basename(filepath))[0]
+    ``part.stl`` gives ``part_sliced.3mf``. Any other source type is part of the
+    name (``part_step_sliced.3mf``, ``part_obj_x2_sliced.3mf``), so ``part.stl``
+    and ``part.step`` side by side do not overwrite each other's slice.
+    """
+
+    basename, ext = os.path.splitext(_portable_basename(filepath))
+    kind = ext.lstrip(".").lower()
+    if kind and kind != "stl" and re.fullmatch(r"[a-z0-9]{1,8}", kind):
+        basename = f"{basename}_{kind}"
     outdir = output_dir or os.path.dirname(os.path.abspath(filepath))
     outfile = f"{basename}_x{copies}_sliced.3mf" if copies > 1 else f"{basename}_sliced.3mf"
     return os.path.join(outdir, outfile)

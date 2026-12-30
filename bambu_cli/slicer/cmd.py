@@ -110,6 +110,29 @@ def _suggest_filaments(requested: str, available: list[str], n: int = 3) -> list
     return suggestions
 
 
+class _AmbiguousFilament(Exception):
+    """A filament name that fits several different materials, with the names to choose from."""
+
+    def __init__(self, requested: str, choices: list[str]) -> None:
+        super().__init__(requested)
+        self.requested = requested
+        self.choices = choices
+
+
+_FILAMENT_TAG_RE = re.compile(r"\s+@(?:bbl\b.*|\d+(?:\.\d+)?\s+nozzle)$", re.IGNORECASE)
+_FILAMENT_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _filament_words(text: str) -> list[str]:
+    return _FILAMENT_WORD_RE.findall(text.lower())
+
+
+def _words_inside(needle: list[str], haystack: list[str]) -> bool:
+    """True when *needle* appears in *haystack* as whole words, in order and side by side."""
+    n = len(needle)
+    return bool(n) and any(haystack[i : i + n] == needle for i in range(len(haystack) - n + 1))
+
+
 def _resolve_filament_profile(
     filament_dir: str,
     requested_filament_name: str,
@@ -124,6 +147,12 @@ def _resolve_filament_profile(
     ``@base`` or ``@BBL``, prefers profiles whose ``compatible_printers``
     explicitly matches *compatible_printer* and the printer-specific
     ``@BBL <model_code>`` preset over ``@base``.
+
+    A name matches whole words only (``PET`` does not match ``PETG``). When it
+    fits several different materials, ``<name>`` or ``Bambu <name>`` wins if
+    there is one, then ``<name> Basic`` (so ``PETG`` is ``Bambu PETG Basic``);
+    otherwise :class:`_AmbiguousFilament` lists the choices instead of guessing.
+    A name with ``@`` in it is matched as written against the file name.
 
     Returns ``(matched_path_or_none, available_profile_names)``.
     """
@@ -151,8 +180,14 @@ def _resolve_filament_profile(
 
     available_names = sorted({_filament_display_name(f) for f in all_json if _filament_display_name(f)})
     requested_filament = str(requested_filament_name).strip().lower()
-    files = [f for f in all_json if requested_filament in os.path.basename(f).lower()] if requested_filament else []
     explicit_tag = "@base" in requested_filament or "@bbl" in requested_filament
+    if not requested_filament:
+        files: list[str] = []
+    elif "@" in requested_filament:
+        files = [f for f in all_json if requested_filament in os.path.basename(f).lower()]
+    else:
+        wanted = _filament_words(requested_filament)
+        files = [f for f in all_json if _words_inside(wanted, _filament_words(_filament_display_name(f)))]
     model_tag = f" @bbl {model_code.strip().lower()}" if model_code and model_code.strip() else ""
     exact_stems = {requested_filament, f"bambu {requested_filament}"}
 
@@ -175,7 +210,25 @@ def _resolve_filament_profile(
         return (stem_no_tag not in exact_stems, compat_rank, not is_model, not is_base, len(base_name), rel_path)
 
     if files:
-        best = min(files, key=_filament_rank)
+        candidates = files
+        if "@" not in requested_filament:
+            stems = {_FILAMENT_TAG_RE.sub("", _filament_display_name(f)).strip().lower() for f in files}
+            if len(stems) > 1:
+                plain = " ".join(_filament_words(requested_filament))
+                for wanted_stems in ({plain, f"bambu {plain}"}, {f"{plain} basic", f"bambu {plain} basic"}):
+                    chosen = [
+                        f
+                        for f in files
+                        if " ".join(_filament_words(_FILAMENT_TAG_RE.sub("", _filament_display_name(f))))
+                        in wanted_stems
+                    ]
+                    if chosen:
+                        candidates = chosen
+                        break
+                else:
+                    names = sorted({_FILAMENT_TAG_RE.sub("", _filament_display_name(f)).strip() for f in files})
+                    raise _AmbiguousFilament(str(requested_filament_name), names)
+        best = min(candidates, key=_filament_rank)
         if len(files) > 1:
             logger.warning(
                 f"⚠️  Filament '{display_safe(requested_filament_name)}' matched {len(files)} profiles; using {best}"
@@ -443,12 +496,26 @@ def cmd_slice(
         compatible_printer = f"{full_model_name} {settings.nozzle_size} nozzle"
         filament_dir = os.path.join(profiles_dir, "filament")
         requested_filament_name = _namespace_get(args, "filament", "PLA Basic") or "PLA Basic"
-        filament, available_filaments = _resolve_filament_profile(
-            filament_dir,
-            requested_filament_name,
-            model_code=model_code,
-            compatible_printer=compatible_printer,
-        )
+        try:
+            filament, available_filaments = _resolve_filament_profile(
+                filament_dir,
+                requested_filament_name,
+                model_code=model_code,
+                compatible_printer=compatible_printer,
+            )
+        except _AmbiguousFilament as exc:
+            shown = exc.choices[:8] + (["..."] if len(exc.choices) > 8 else [])
+            emit_json_error(
+                args,
+                "slice",
+                EXIT_COMMAND_ERROR,
+                f"Filament '{display_safe(requested_filament_name)}' fits several profiles. "
+                f"Name one: {', '.join(shown)}.",
+                failed_step="validate",
+                file=source_filepath,
+                filament=str(requested_filament_name),
+                suggestions=exc.choices,
+            )
 
         slicer_problem = _slicer_executable_problem(settings.orca_slicer)
         if slicer_problem:
@@ -721,7 +788,12 @@ def cmd_slice(
         produced = os.path.join(work_dir, outfile)
         if os.path.isfile(produced):
             produced_validation: _slicer_output._Sliced3mfValidation | None = None
-            if pre_snapshot is not None and result is not None and result.returncode == 0:
+            # A real error in the output is reported by _finalize_slice before anything
+            # about the file, so a corrupt or empty file does not get to hide it here.
+            reported_error = result is not None and bool(
+                _slicer_output._slicer_error_lines((result.stdout or "") + (result.stderr or ""))
+            )
+            if pre_snapshot is not None and result is not None and result.returncode == 0 and not reported_error:
                 try:
                     produced_size = os.path.getsize(produced)
                 except OSError as exc:

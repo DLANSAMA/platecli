@@ -209,7 +209,10 @@ def _discover_process_profile(
     if not fallback:
         try:
             # "0.1" must mean 0.10mm, not the prefix of 0.12mm.
-            layer_height = f"{float(quality_arg):.2f}mm"
+            value = float(quality_arg)
+            # Profiles come in steps of 0.01 mm. 0.125 must not round to a 0.12 mm profile
+            # (or 0.13) that was never asked for: it stays 0.125mm, which no profile has.
+            layer_height = f"{value:.2f}mm" if abs(value * 100 - round(value * 100)) < 1e-6 else f"{quality_arg}mm"
         except ValueError:
             pass
     requested_parts = requested.split(" @BBL ")[0].split(" ", 1)

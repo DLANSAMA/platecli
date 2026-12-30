@@ -45,6 +45,15 @@ def _too_many(name: str) -> MeshError:
     return MeshError(f"{name} has more than {MAX_TRIANGLES:,} triangles; platecli will not orient a mesh that large.")
 
 
+def _too_many_vertices(name: str) -> MeshError:
+    return MeshError(
+        f"{name} has more than {MAX_TRIANGLES * 3:,} vertices; platecli will not orient a mesh that large."
+    )
+
+
+_UTF8_BOM = b"\xef\xbb\xbf"
+
+
 def _check_size(path: str) -> int:
     size = os.path.getsize(path)
     if size > MAX_MODEL_FILE_BYTES:
@@ -61,7 +70,8 @@ def _is_binary_stl(head: bytes, size: int) -> bool:
     # "solid" opens ASCII files, but some binary writers put it in the header
     # too, so a matching size wins above. Without "solid" it is binary, and
     # load_stl reports a body shorter than the count declares as truncated.
-    return not head.lstrip().lower().startswith(b"solid") and count > 0
+    opening = head[len(_UTF8_BOM) :] if head.startswith(_UTF8_BOM) else head
+    return not opening.lstrip().lower().startswith(b"solid") and count > 0
 
 
 def load_stl(path: str) -> Mesh:
@@ -139,13 +149,18 @@ def _ascii_stl_mesh(path: str, name: str) -> Mesh:
     tris = array("l")
     corner: list[int] = []
     isfinite = math.isfinite
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    max_vertices = MAX_TRIANGLES * 3
+    vertex_lines = 0
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
         for line in fh:
             parts = line.split()
             if not parts:
                 continue
             word = parts[0].lower()
             if word == "vertex":
+                vertex_lines += 1
+                if vertex_lines > max_vertices:
+                    raise _too_many_vertices(name)
                 if len(parts) < 4:
                     raise MeshError(f"{name}: malformed vertex line {line.strip()[:60]!r}.")
                 try:
@@ -172,18 +187,19 @@ def load_obj(path: str) -> Mesh:
     name = os.path.basename(path)
     _check_size(path)
     max_triangles = MAX_TRIANGLES
-    xs: list[float] = []
-    ys: list[float] = []
-    zs: list[float] = []
-    tris: list[int] = []
+    xs = array("d")
+    ys = array("d")
+    zs = array("d")
+    tris = array("l")
     xs_append = xs.append
     ys_append = ys.append
     zs_append = zs.append
     tris_append = tris.append
+    max_vertices = MAX_TRIANGLES * 3
     vert_count = 0
     tri_count = 0
     isfinite = math.isfinite
-    with open(path, encoding="utf-8", errors="replace") as fh:
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
         for lineno, line in enumerate(fh, 1):
             prefix = line[:2]
             if prefix == "v ":
@@ -195,7 +211,12 @@ def load_obj(path: str) -> Mesh:
                 except (IndexError, ValueError) as exc:
                     raise MeshError(f"{name}:{lineno}: malformed vertex.") from exc
                 if not (isfinite(x) and isfinite(y) and isfinite(z)):
-                    raise MeshError(f"{name}:{lineno}: non-finite vertex coordinate.")
+                    raise MeshError(
+                        f"{name}:{lineno}: non-finite vertex coordinate ({line.strip()[:60]!r}); "
+                        "NaN and infinity are not allowed, so fix or remove that line."
+                    )
+                if vert_count >= max_vertices:
+                    raise _too_many_vertices(name)
                 xs_append(x)
                 ys_append(y)
                 zs_append(z)
@@ -242,7 +263,7 @@ def load_obj(path: str) -> Mesh:
                         raise _too_many(name)
     if not tris:
         raise MeshError(f"{name} has no faces.")
-    return Mesh(array("d", xs), array("d", ys), array("d", zs), array("l", tris))
+    return Mesh(xs, ys, zs, tris)
 
 
 def write_stl(path: str, mesh: Mesh, header: bytes = b"platecli oriented mesh") -> None:

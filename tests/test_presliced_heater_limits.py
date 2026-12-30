@@ -565,7 +565,8 @@ def test_inline_comment_and_bom_valid_and_unreadable_edge_cases(tmp_path):
 
     valid_comment = tmp_path / "valid_comment.gcode"
     valid_comment.write_bytes(b"(init) M104 S220\n")
-    assert file_heater_problem(valid_comment) is None
+    # A heater line must be the plain form; a paren comment on it is refused.
+    assert "parentheses" in (file_heater_problem(valid_comment) or "")
     assert peak_heater_targets(valid_comment) == {"nozzle": 220.0}
 
     unreadable_comment = tmp_path / "unreadable_comment.gcode"
@@ -643,7 +644,7 @@ def test_peak_heater_targets_and_preview_with_inline_paren_comments(tmp_path):
 
     valid = tmp_path / "valid.gcode"
     valid.write_bytes(b"(init) M104 S220\nM104 (set nozzle) S220\nM140 (set bed) S60\n")
-    assert file_heater_problem(valid) is None
+    assert "parentheses" in (file_heater_problem(valid) or "")
     assert peak_heater_targets(valid) == {"nozzle": 220.0, "bed": 60.0}
     assert _temperatures_line(str(valid)) == "nozzle up to 220 °C  ·  bed up to 60 °C"
 
@@ -742,8 +743,8 @@ def test_semicolon_comments_outside_parens_still_pass(tmp_path):
         b"G1 X10 Y10 (move to corner)\n"
         b"(layer 1)\n"
         b"G1 (move) ; M104 S999\n"
-        b"(init) M104 S220 ; S999\n"
-        b"M140 (set bed) S60 ; (unbalanced in semicolon comment\n"
+        b"M104 S220 ; S999\n"
+        b"M140 S60 ; (unbalanced in semicolon comment\n"
         b"M104 S210 ; (unbalanced in semicolon comment\n"
     )
     assert file_heater_problem(path) is None

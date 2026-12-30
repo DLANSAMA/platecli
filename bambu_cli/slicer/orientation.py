@@ -22,6 +22,7 @@ import argparse
 import os
 import shutil
 import sys
+import zipfile
 from dataclasses import dataclass
 
 from bambu_cli.argutils import namespace_get as _namespace_get
@@ -249,6 +250,18 @@ def apply_orientation(
     return OrientOutcome(oriented, plan_summary(plan, request), reoriented_3mf=reoriented_3mf)
 
 
+def _analysis_bytes(filepath: str) -> int:
+    """How much data analysing *filepath* has to read: the file's size, or for a 3MF the size of its models once unpacked."""
+    size = os.path.getsize(filepath)
+    if not filepath.lower().endswith(".3mf"):
+        return size
+    try:
+        with zipfile.ZipFile(filepath) as zf:
+            return sum(i.file_size for i in zf.infolist() if i.filename.lower().endswith(".model"))
+    except (OSError, zipfile.BadZipFile):
+        return size  # not a zip: loading it will say so
+
+
 def _load_for_default(filepath: str, name: str) -> tuple[LoadedModel | None, str]:
     """The model for the default (auto) pose, or None and why it is sliced as exported instead.
 
@@ -257,7 +270,7 @@ def _load_for_default(filepath: str, name: str) -> tuple[LoadedModel | None, str
     """
     keep_note = "it is sliced as exported"
     try:
-        size = os.path.getsize(filepath)
+        size = _analysis_bytes(filepath)
     except OSError as exc:
         return None, f"{name}: could not read it to choose how it lies ({exc.strerror or exc}); {keep_note}."
     if size > AUTO_ANALYSIS_MAX_BYTES:
@@ -280,7 +293,7 @@ def _load_for_default(filepath: str, name: str) -> tuple[LoadedModel | None, str
 def _keep(args: argparse.Namespace, filepath: str, name: str, request: OrientRequest) -> OrientOutcome:
     """``--orient keep``: slice the file as exported; analyse it (best effort) to show and warn."""
     try:
-        if os.path.getsize(filepath) > AUTO_ANALYSIS_MAX_BYTES:
+        if _analysis_bytes(filepath) > AUTO_ANALYSIS_MAX_BYTES:
             return OrientOutcome(filepath, plan_summary(None, request))
         model: LoadedModel = load_model(filepath)
         if model.object_count != 1:

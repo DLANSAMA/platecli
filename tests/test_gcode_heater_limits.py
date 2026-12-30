@@ -116,7 +116,7 @@ def test_out_of_range_or_unreadable_heater_values_are_refused_before_sending(gco
 
 @pytest.mark.parametrize(
     "gcode",
-    ["M104 S220", "M104 S350", "M190 S60", "M140 S150", "M109 S0", "G28", "M106 S255", "M104 S200 M106 S255", "M141 S40", "M104 T0 S220", "T1"],
+    ["M104 S220", "M104 S350", "M190 S60", "M140 S150", "M109 S0", "G28", "M106 S255", "M141 S40", "M104 T0 S220", "T1"],
 )
 def test_ordinary_g_code_still_passes(gcode):
     assert _heater_problem(gcode) is None
@@ -155,9 +155,6 @@ def test_ordinary_g_code_still_passes(gcode):
         "M104 S220 ; G1 S999",
         "M106 S255 ; B999",
         "M" + "9" * 400,
-        "(init) M104 S220",
-        "M104 (set nozzle) S220",
-        "M104 (g) S220",
         "M104 S220 ; (unbalanced in semicolon comment",
     ],
 )
