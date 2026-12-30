@@ -8,15 +8,15 @@ How to run the checks yourself is in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Current measurement
 
-Tests, coverage and mutation score measured on Linux on 2026-12-20; the other rows were measured on 2026-12-02, on the branch that became 0.8.0:
+Tests, coverage and mutation score measured on Linux on 2026-12-30; the other rows were measured on 2026-12-02, on the branch that became 0.8.0:
 
 | Metric | Value |
 |--------|-------|
-| Tests | **5632** passing non-live tests (`pytest -m "not live"`: 5632 passed, 1 skipped; 5633 collected non-live, the 1 live printer test deselected) |
-| Coverage | **98.6%** line + branch (98.59% unrounded) over the whole `bambu_cli` package; CI coverage floor **92** (`--cov-fail-under=92`) |
+| Tests | **5923** passing non-live tests (`pytest -m "not live"`: 5923 passed, 1 skipped; 5924 collected non-live, the 1 live printer test deselected) |
+| Coverage | **98.1%** line + branch (98.08% unrounded) over the whole `bambu_cli` package; CI coverage floor **92** (`--cov-fail-under=92`) |
 | Typing | Full-package `mypy` with `check_untyped_defs`, no excluded modules |
 | JSON schemas | 34 files in `docs/schemas/`, generated from `bambu_cli/contracts/`; every `--json` subcommand has one |
-| Mutation score | **94.0%** (`2811 / 2992`) on the safety modules, floor 90 (see [mutation-baseline.md](mutation-baseline.md)) |
+| Mutation score | **93.0%** (`3021 / 3248`) on the safety modules, floor 90 (see [mutation-baseline.md](mutation-baseline.md)) |
 | Test-only code in production | None: no `@mockable`, no `Mock` / `unittest` / `pytest` imports or branches in `bambu_cli/` |
 
 CI runs on a clean checkout across Linux, macOS and Windows, so its coverage
@@ -38,7 +38,7 @@ drifts more than 5% from what pytest collects.
 | Correctness | **A+** | No known dead flags; property tests on filenames, SSRF, ZIP extraction and temperatures (`tests/test_properties_safety.py`) |
 | Typing | **A** | Full-package `mypy` with `check_untyped_defs` |
 | Error model | **A+** | Domain code raises `BambuError` / `abort`; `emit_json_error` is `NoReturn` |
-| Tests | **A+** | Suite size and coverage above; `protocols/ftps.py` at 100.0% and `netsafety.py` at 99.3% |
+| Tests | **A+** | Suite size and coverage above; `protocols/ftps.py` at 98.3% and `netsafety.py` at 98.4% |
 | CI and release | **A+** | Coverage floor, blocking lint, type and security gates, one test command, version single-sourced in `pyproject.toml` |
 | Docs | **A+** | Stability policy and support matrix in [api.md](api.md); numbers here pinned by tests |
 | Product polish | **A-** | Support matrix published and a hermetic OrcaSlicer stub in the suite; still Beta, no `v1.0.0` |

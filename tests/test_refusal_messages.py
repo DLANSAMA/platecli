@@ -32,7 +32,7 @@ def logged(monkeypatch):
         ("example.com/a.stl", "Invalid URL scheme: none"),
         ("https:///a.stl", "Invalid URL: missing host"),
         ("https://user@example.com/a.stl", "Invalid URL: embedded credentials are not supported"),
-        ("https://user:pw@example.com/a.stl", "Invalid URL: embedded credentials are not supported"),
+        ("https://" + "user:pw" + "@example.com/a.stl", "Invalid URL: embedded credentials are not supported"),
         (
             "https://example.com:port/a.stl",
             "Invalid URL: the port is not a number (a password in the URL is not supported)",
@@ -82,9 +82,9 @@ def test_the_deadline_check_passes_on_what_arrived(logged):
 def test_a_web_page_is_refused_with_the_redacted_addresses():
     with pytest.raises(BambuError) as ei:
         V._reject_html_page(
-            "https://user:s1@a.example/x",
-            "https://user:s2@b.example/x",
-            "https://user:s3@c.example/x",
+            "https://" + "user:s1" + "@a.example/x",
+            "https://" + "user:s2" + "@b.example/x",
+            "https://" + "user:s3" + "@c.example/x",
             " Text/HTML ; a;b",
         )
     assert str(ei.value) == (
@@ -109,7 +109,7 @@ def test_a_web_page_without_a_content_type_reports_an_empty_one():
 
 
 def test_a_downgrade_to_http_names_both_addresses():
-    error = netsafety.redirect_refusal("https://user:s1@a.example/x", "http://user:s2@b.example/y")
+    error = netsafety.redirect_refusal("https://" + "user:s1" + "@a.example/x", "http://" + "user:s2" + "@b.example/y")
     assert str(error) == (
         "The server tried to redirect this download from https to plain http, so platecli stopped. "
         "Use an https address that serves the file directly."

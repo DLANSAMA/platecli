@@ -47,7 +47,7 @@ Measured 2026-12-30 on a clean tree (`FORCE_CLEAN=1 ./scripts/run_mutation_basel
 | `bambu_cli/download/validation.py` | 89.4% | 445 / 498 | 53 | 0 |
 | `bambu_cli/netsafety.py` | 89.3% | 408 / 457 | 34 | 15 |
 
-These rows cover all 3248 mutants (0 unattributed). The 15 timeouts are in the download
+These rows cover all 3248 mutants (0 unattributed). All but one of the 15 timeouts are in the download
 watchdog, where a broken change makes the test hang instead of fail. Quote the overall score, not the rows.
 
 `_finalize_slice` and `slicer/output.py` decision paths are directly asserted via
