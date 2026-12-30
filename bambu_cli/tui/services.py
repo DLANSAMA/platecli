@@ -1526,7 +1526,7 @@ class DeviceControlService:
             args,
             action="light",
             payload=build_chamber_light_payload(target),
-            success_message=f"Chamber light turned {target}.",
+            success_message=f"Chamber light {target}: command sent.",
             failure_message="Failed to send light command.",
             light_mode=target,
         )

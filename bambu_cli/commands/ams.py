@@ -26,7 +26,7 @@ disagreement is a one-line fix.
 import json
 import time
 
-from bambu_cli.ams import parse_ams, parse_tray_address, tray_label
+from bambu_cli.ams import parse_ams, parse_tray_address, tray_label, tray_nozzle_range, tray_record
 from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import (
@@ -53,6 +53,11 @@ _WIRE_COLOR_WIDTH = 8
 #: Seconds between status polls while waiting for an AMS command to show its
 #: effect; tests zero this. AMS commands usually carry no MQTT ack.
 AMS_POLL_INTERVAL = 1.0
+
+
+#: Coldest nozzle to feed at when the tray's own minimum is unknown. Below this
+#: no common filament melts, and feeding grinds it.
+MIN_FEED_TEMP_C = 170
 
 
 def _resolve_ams_target(args) -> tuple[int, int, int]:
@@ -221,6 +226,60 @@ def cmd_ams_status(args, ctx=None):
     return parsed
 
 
+def _unset_fields(tray: dict, payload: dict) -> list[str]:
+    """The requested ``ams_filament_setting`` fields the tray record does not show."""
+    missing = []
+    for key in ("tray_type", "tray_color", "tray_info_idx", "nozzle_temp_min", "nozzle_temp_max"):
+        wanted = payload.get(key)
+        if wanted in (None, ""):
+            continue
+        if key not in tray and key not in ("tray_type", "tray_color"):
+            continue  # this firmware does not report it, so it proves nothing
+        shown = str(tray.get(key) if tray.get(key) is not None else "").strip().upper()
+        if shown != str(wanted).upper():
+            missing.append(key)
+    return missing
+
+
+def _feed_temperature(data, unit: int, slot: int, requested: int | None, label: str) -> int:
+    """Nozzle target for feeding a tray, or abort when it would feed cold.
+
+    Uses ``--temp``, else the temperature the current print is running at. The
+    nozzle's present reading is no guide: a paused or idle printer has cooled.
+    """
+    low, high = tray_nozzle_range(data, unit, slot)
+    floor = low or MIN_FEED_TEMP_C
+    because = (
+        f"the filament in AMS {label} needs at least {floor} °C"
+        if low
+        else f"feeding below {floor} °C can grind the filament"
+    )
+    extra = {"unit": unit, "slot": slot, "changed": False}
+    if requested is not None:
+        if requested < floor:
+            abort(
+                f"Not feeding from AMS {label}: --temp {requested} is too cold, {because}.",
+                exit_code=EXIT_COMMAND_ERROR,
+                failed_step="validate",
+                extra={**extra, "temp": requested},
+            )
+        return requested
+    try:
+        current = int((data or {})["nozzle_target_temper"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        current = 0
+    if floor <= current <= (high or MAX_NOZZLE_TEMP_C):
+        return current
+    known = f" ({low}-{high} °C for this filament)" if low and high else ""
+    abort(
+        f"Not feeding from AMS {label}: pass --temp with the nozzle temperature to feed at{known}. "
+        f"The nozzle is not set to a usable temperature now, and {because}.",
+        exit_code=EXIT_COMMAND_ERROR,
+        failed_step="validate",
+        extra=extra,
+    )
+
+
 def cmd_ams_set(args, ctx=None):
     """Edit a slot's filament identity (type, colour, nozzle temps)."""
     ctx = ctx or RuntimeContext.for_request(args)
@@ -269,16 +328,12 @@ def cmd_ams_set(args, ctx=None):
     )
 
     # The firmware usually does not ack ams_filament_setting; the change shows
-    # up in the next report. Verify by reading the tray record back.
-    def _applied(parsed):
-        for unit_view in parsed.get("units") or []:
-            for tray in unit_view.get("trays") or []:
-                absolute = (unit_view.get("id") or 0) * 4 + (tray.get("slot") or 0)
-                if absolute == tray_key and tray.get("type") == tray_type:
-                    return True
-        return False
+    # up in the next report. Verify every field that was asked for.
+    def _applied(data):
+        tray = tray_record(data, unit, slot)
+        return tray is not None and not _unset_fields(tray, payload)
 
-    applied = _observe_tray(printer, _applied) is not None
+    applied = _observe(printer, _applied) is not None
     if applied:
         logger.info(f"🏷️  AMS {label} set to {tray_type} (verified in the printer's report)")
     else:
@@ -296,7 +351,7 @@ def cmd_ams_set(args, ctx=None):
                 unit=unit,
                 slot=slot,
                 tray_type=tray_type,
-                set=True,
+                set=applied,
                 applied=applied,
             )
         )
@@ -336,8 +391,7 @@ def cmd_ams_change(args, ctx=None):
     printer = ctx.printer()
 
     # curr_temp: the printer's current nozzle temperature; Bambu Studio passes
-    # 210 when it does not know better. Without --temp the target is the
-    # current temperature (feed at whatever the printer is already at).
+    # 210 when it does not know better.
     try:
         try:
             data = printer.status()
@@ -351,7 +405,7 @@ def cmd_ams_change(args, ctx=None):
             curr_temp = int(data["nozzle_temper"])
         except (TypeError, ValueError, OverflowError):
             curr_temp = 210
-    tar_temp = validated_temp if validated_temp is not None else curr_temp
+    tar_temp = _feed_temperature(data, unit, slot, validated_temp, label)
 
     payload = {
         "sequence_id": get_sequence_id(),
@@ -387,7 +441,7 @@ def cmd_ams_change(args, ctx=None):
     if bool(_namespace_get(args, "json", False)):
         from bambu_cli.contracts import AmsChange
 
-        emit_json(AmsChange(status="ams_tray_changed", command="ams", changed=True, applied=applied))
+        emit_json(AmsChange(status="ams_tray_changed", command="ams", changed=applied, applied=applied))
 
 
 def cmd_ams_retry_load(args, ctx=None):
@@ -442,4 +496,4 @@ def cmd_ams_retry_load(args, ctx=None):
     if bool(_namespace_get(args, "json", False)):
         from bambu_cli.contracts import AmsRetryLoad
 
-        emit_json(AmsRetryLoad(status="ams_retry_load", command="ams", resumed=True, applied=resumed))
+        emit_json(AmsRetryLoad(status="ams_retry_load", command="ams", resumed=resumed, applied=resumed))

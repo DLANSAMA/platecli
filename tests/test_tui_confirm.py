@@ -756,6 +756,31 @@ async def test_failed_start_print_restores_focus_to_confirm_print_and_preserves_
         await _press_button(pilot, modal, "#confirm-cancel")
 
 
+async def test_an_unanswered_start_leaves_only_cancel(tmp_path):
+    """The printer may be printing: neither a second start nor a second upload is offered."""
+    from textual.widgets import Button
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    job = Recorder(raises=BambuError("sent, not acknowledged", exit_code=6, extra={"sent": True}))
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal, "#confirm-print")
+
+        assert modal.query_one("#confirm-print", Button).disabled
+        assert modal.query_one("#confirm-upload", Button).disabled
+        assert modal.focused is not None and modal.focused.id == "confirm-cancel"
+        modal._start_job(confirm=True)
+        await _settle(pilot)
+        assert len(job.calls) == 1
+        await _press_button(pilot, modal, "#confirm-cancel")
+
+
 async def test_failed_upload_only_restores_focus_to_confirm_upload_and_preserves_tab_order(tmp_path):
     from textual.widgets import Button
 

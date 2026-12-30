@@ -78,7 +78,9 @@ def cmd_gcode(args, ctx=None):
             failed_step="mqtt",
             extra={"gcode": gcode, "sent": False},
         )
-    logger.info(f"📡 Sent: {gcode}")
+    # The printer acknowledges receiving the line, not running it, and no status
+    # field shows that in general. So this claims only what is known.
+    logger.info(f"📡 Sent: {gcode} (the printer does not report whether it ran)")
     if bool(_namespace_get(args, "json", False)):
         from bambu_cli.contracts import Gcode
 

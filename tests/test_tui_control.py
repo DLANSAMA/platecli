@@ -121,7 +121,7 @@ class FakeControlService:
 
     def toggle_chamber_light(self, args, snapshot=None):
         mode = next_chamber_light_mode(snapshot, self._last_light)
-        res = self._run("light", default_msg=f"Chamber light turned {mode}.", light_mode=mode)
+        res = self._run("light", default_msg=f"Chamber light {mode}: command sent.", light_mode=mode)
         if res.ok:
             self._last_light = mode
         return res
@@ -305,8 +305,8 @@ def test_device_control_service_reuses_held_mqtt_session_from_status_service(mon
     # Fallback light toggle: on first, then off.
     first_light = control_service.toggle_chamber_light(_args(), _snap("RUNNING"))
     second_light = control_service.toggle_chamber_light(_args(), _snap("RUNNING"))
-    assert first_light == ControlResult(ok=True, action="light", message="Chamber light turned on.", light_mode="on")
-    assert second_light == ControlResult(ok=True, action="light", message="Chamber light turned off.", light_mode="off")
+    assert first_light == ControlResult(ok=True, action="light", message="Chamber light on: command sent.", light_mode="on")
+    assert second_light == ControlResult(ok=True, action="light", message="Chamber light off: command sent.", light_mode="off")
 
     assert ctx.printer.call_count == 1
     assert printer.holds == 1
@@ -539,7 +539,7 @@ async def test_chamber_light_toggle_runs_without_modal_on_dashboard_and_monitor(
         assert isinstance(app.screen, DashboardScreen)
         assert control.calls[-1] == ("light", "on")
         assert dash_provider.calls > before_dash
-        assert any("Chamber light turned on" in msg for msg, _sev in _notifications(app))
+        assert any("Chamber light on" in msg for msg, _sev in _notifications(app))
 
         # Switch to MonitorScreen and press alt+l (no lights_report -> uses session fallback -> off)
         await pilot.press("ctrl+w")

@@ -226,6 +226,27 @@ def _normalize_color(raw):
     return None
 
 
+def tray_record(status, unit, slot):
+    """The printer's raw record for one AMS tray, or ``None``."""
+    block = status.get("ams") if isinstance(status, dict) else None
+    units = block.get("ams") if isinstance(block, dict) else None
+    for unit_raw in units if isinstance(units, list) else []:
+        if not isinstance(unit_raw, dict) or (_to_int(unit_raw.get("id"), default=0) or 0) != unit:
+            continue
+        trays = unit_raw.get("tray")
+        for tray in trays if isinstance(trays, list) else []:
+            if isinstance(tray, dict) and (_to_int(tray.get("id"), default=0) or 0) == slot:
+                return tray
+    return None
+
+
+def tray_nozzle_range(status, unit, slot):
+    """``(min, max)`` nozzle temperature of a tray's filament; ``None`` where unknown."""
+    tray = tray_record(status, unit, slot) or {}
+    low, high = _to_int(tray.get("nozzle_temp_min")), _to_int(tray.get("nozzle_temp_max"))
+    return (low if low and low > 0 else None), (high if high and high > 0 else None)
+
+
 def parse_ams(status):
     """Normalize the AMS section of a printer status payload.
 

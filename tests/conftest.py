@@ -27,6 +27,13 @@ def _no_network_throttle():
 
 
 @pytest.fixture(autouse=True)
+def _short_waits(monkeypatch):
+    """Don't really wait for a print to start, or between read-backs of a command's effect."""
+    monkeypatch.setattr("bambu_cli.protocols.mqtt_monitor.START_GRACE_S", 0.05)
+    monkeypatch.setattr("bambu_cli.commands.device.READ_BACK_INTERVAL", 0.0)
+
+
+@pytest.fixture(autouse=True)
 def _reset_runtime_context():
     """Isolate the process-wide RuntimeContext between tests.
 
