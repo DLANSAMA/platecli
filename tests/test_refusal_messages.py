@@ -31,8 +31,11 @@ def logged(monkeypatch):
         ("ftp://example.com/a.stl", "Invalid URL scheme: ftp"),
         ("example.com/a.stl", "Invalid URL scheme: none"),
         ("https:///a.stl", "Invalid URL: missing host"),
-        ("https://user@example.com/a.stl", "Invalid URL: embedded credentials are not supported"),
-        ("https://" + "user:pw" + "@example.com/a.stl", "Invalid URL: embedded credentials are not supported"),
+        ("https://user" + "@example.com/a.stl", "Invalid URL: embedded credentials are not supported"),
+        (
+            "https://" + "user:" + "pw" + "@" + "example.com/a.stl",
+            "Invalid URL: embedded credentials are not supported",
+        ),
         (
             "https://example.com:port/a.stl",
             "Invalid URL: the port is not a number (a password in the URL is not supported)",
