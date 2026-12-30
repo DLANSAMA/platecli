@@ -269,6 +269,17 @@ def _write_snapshot_atomic(outpath, data):
         raise
 
 
+def _free_stamped_path(path: str, stamp: str) -> str:
+    """``name_<stamp>.ext`` beside ``path``; ``-1``, ``-2`` ... if that exists too."""
+    base, ext = os.path.splitext(path)
+    candidate = f"{base}_{stamp}{ext}"
+    n = 1
+    while os.path.exists(candidate):
+        candidate = f"{base}_{stamp}-{n}{ext}"
+        n += 1
+    return candidate
+
+
 def cmd_snapshot(
     args,
     ctx=None,
@@ -311,9 +322,19 @@ def cmd_snapshot(
             resolved_output = f"{base}_{stamp}{ext}"
         else:
             resolved_output = f"printer_snapshot_{stamp}.jpg"
+        outpath = _expand_path(resolved_output)
+        if os.path.exists(outpath):
+            # Two captures in the same second must not overwrite each other.
+            outpath = _free_stamped_path(_expand_path(user_output or "printer_snapshot.jpg"), stamp)
+    elif user_output:
+        # An explicit --output is a request to replace that file.
+        outpath = _expand_path(user_output)
     else:
-        resolved_output = user_output or "printer_snapshot.jpg"
-    outpath = _expand_path(resolved_output)
+        outpath = _expand_path("printer_snapshot.jpg")
+        if os.path.exists(outpath):
+            # The default name never silently replaces an earlier capture.
+            outpath = _free_stamped_path(outpath, _utc_stamp(now))
+            logger.info(f"printer_snapshot.jpg already exists; saving to {_path_for_message(outpath)} instead.")
     if outpath.startswith("-"):
         message = f"Invalid output path: {_path_for_message(outpath)}"
         emit_json_error(args, "snapshot", EXIT_FILE_ERROR, message, failed_step="validate", output=outpath)
