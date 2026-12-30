@@ -708,7 +708,12 @@ def cmd_slice(
         produced = os.path.join(work_dir, outfile)
         if os.path.isfile(produced):
             produced_validation: _slicer_output._Sliced3mfValidation | None = None
-            if pre_snapshot is not None and result is not None and result.returncode == 0:
+            # A real error in the output is reported by _finalize_slice before anything
+            # about the file, so a corrupt or empty file does not get to hide it here.
+            reported_error = result is not None and bool(
+                _slicer_output._slicer_error_lines((result.stdout or "") + (result.stderr or ""))
+            )
+            if pre_snapshot is not None and result is not None and result.returncode == 0 and not reported_error:
                 try:
                     produced_size = os.path.getsize(produced)
                 except OSError as exc:

@@ -572,10 +572,14 @@ from bambu_cli.slicer.output import SliceOutcome, _classify_slice_result, _outpu
 @pytest.mark.parametrize(
     ("rc", "stdout", "fresh", "exists", "size", "valid_3mf", "expected"),
     [
-        # Stale output always rejected first if file exists
+        # An old output is rejected when the run itself reported no failure
         (0, "", False, True, 1024, True, SliceOutcome.STALE_OUTPUT),
-        (1, "", False, True, 1024, True, SliceOutcome.STALE_OUTPUT),
-        (1, "glfw error", False, True, 1024, True, SliceOutcome.STALE_OUTPUT),
+        # A failed run is a slicer error whether or not an old output sits there
+        (1, "", False, True, 1024, True, SliceOutcome.SLICER_ERROR),
+        (1, "glfw error", False, True, 1024, True, SliceOutcome.SLICER_ERROR),
+        (0, "[error] Could not slice geometry", False, True, 1024, True, SliceOutcome.SLICER_ERROR),
+        (0, "[error] Could not slice geometry", True, True, 1024, True, SliceOutcome.SLICER_ERROR),
+        (0, "[error]   init opengl failed! skip thumbnail generating", False, True, 1024, True, SliceOutcome.STALE_OUTPUT),
         # rc == 0 branches
         (0, "", True, False, 0, False, SliceOutcome.SLICER_ERROR),
         (0, "", True, True, 0, True, SliceOutcome.EMPTY_OUTPUT),
@@ -619,7 +623,8 @@ def test_is_valid_sliced_3mf_model_only(tmp_path):
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("[Content_Types].xml", "<Types/>")
         zf.writestr("3D/3dmodel.model", "<model/>")
-    assert S._is_valid_sliced_3mf(str(path)) is True
+    # A package with only a model was not sliced: no plate G-code, so not a result.
+    assert S._is_valid_sliced_3mf(str(path)) is False
 
 
 def test_is_valid_sliced_3mf_plate_only(tmp_path):

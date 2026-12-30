@@ -365,7 +365,16 @@ class _PartParser:
             self._parser = None
 
 
-_PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
+# The one pattern for a sliced plate member: a canonical plate number (1-9999, no
+# leading zeros), so a member name cannot carry a number too long to be a plate.
+# Always use ``fullmatch``.
+PLATE_GCODE_RE = re.compile(r"Metadata/plate_([1-9][0-9]{0,3})\.gcode")
+
+
+def plate_number(member_name: str) -> int | None:
+    """The plate number of a ``Metadata/plate_<n>.gcode`` member name, or None for any other name."""
+    match = PLATE_GCODE_RE.fullmatch(member_name.replace("\\", "/"))
+    return int(match.group(1)) if match else None
 
 
 def inspect_3mf(
@@ -385,9 +394,9 @@ def inspect_3mf(
         with zipfile.ZipFile(path) as zf:
             plate_set: set[int] = set()
             for name in zf.namelist():
-                match = _PLATE_GCODE_RE.match(name.replace("\\", "/"))
-                if match:
-                    plate_set.add(int(match.group(1)))
+                number = plate_number(name)
+                if number is not None:
+                    plate_set.add(number)
             plates = sorted(plate_set)
             if plates:
                 check_result = archive_check(zf) if archive_check is not None else None
@@ -405,7 +414,7 @@ def is_3mf_sliced(path: str) -> bool:
     """True when the package carries sliced G-code (``Metadata/plate_<n>.gcode``)."""
     try:
         with zipfile.ZipFile(path) as zf:
-            return any(re.match(r"^Metadata/plate_\d+\.gcode$", n.replace("\\", "/")) for n in zf.namelist())
+            return any(plate_number(n) is not None for n in zf.namelist())
     except (OSError, zipfile.BadZipFile):
         return False
 
@@ -414,8 +423,7 @@ def is_unsliced_3mf(path: str) -> bool:
     """True for a readable 3MF that holds a model but no sliced G-code: a project to slice."""
     try:
         with zipfile.ZipFile(path) as zf:
-            names = [n.replace("\\", "/") for n in zf.namelist()]
-            if any(re.match(r"^Metadata/plate_\d+\.gcode$", n) for n in names):
+            if any(plate_number(n) is not None for n in zf.namelist()):
                 return False
             _root_model_path(zf)
             return True

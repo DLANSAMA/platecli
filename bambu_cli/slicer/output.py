@@ -10,7 +10,7 @@ from enum import Enum, auto
 from typing import TYPE_CHECKING, Any
 
 from bambu_cli.argutils import namespace_get as _namespace_get
-from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
+from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR, MAX_3MF_ARCHIVE_BYTES
 from bambu_cli.errors import FileError, SliceError
 from bambu_cli.fsutil import _remove_partial_file
 from bambu_cli.gcode_limits import (
@@ -22,19 +22,54 @@ from bambu_cli.gcode_limits import (
 )
 from bambu_cli.jsonio import redact_url_credentials
 from bambu_cli.logging_utils import logger, safe_log_error
+from bambu_cli.mesh import plate_number
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json
-from bambu_cli.ziputil import ZIP_READ_ERRORS, ZipBudget, ZipSizeLimitError, open_bounded_member
+from bambu_cli.ziputil import (
+    MAX_3MF_PART_BYTES,
+    ZIP_READ_ERRORS,
+    ZipBudget,
+    ZipSizeLimitError,
+    open_bounded_member,
+)
 
 if TYPE_CHECKING:
     from bambu_cli.contracts import Slice
 
-_GL_NOISE_MARKERS = ("glfw", "glew", "init opengl failed", "skip thumbnail")
+_GL_NOISE_MARKERS = ("glfw", "glew", "init opengl failed", "skip thumbnail", "osmesa")
+# Lines OrcaSlicer prints at [error] level on a machine with no usable OpenGL (a
+# headless run, a missing display) while still slicing correctly. A real P1P and
+# A1 slice with these in the output produced the right G-code, so they do not make
+# a slice fail. Anything else at [error] level does, even when an output file exists.
+_HARMLESS_ERROR_MARKERS = (
+    *_GL_NOISE_MARKERS,
+    "calc_exclude_triangles:unable to create exclude triangles",  # A1: bed exclude area, cosmetic
+)
+_ERROR_LEVEL_TAGS = ("[error]", "[fatal]")
+_ERROR_PHRASES = ("nothing to be sliced", "slicing error")
 _SLICER_DIAGNOSTIC_TAIL_LIMIT = 10
-_PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
 _CRC_CHUNK_BYTES = 1 << 20
+
+
+def _is_error_line(lower: str, *, loose: bool = False) -> bool:
+    """True when a lower-cased output line reports a real slicer error.
+
+    A known failure phrase always counts. A line at ``[error]``/``[fatal]``
+    level counts unless it is on the harmless allow-list, which is judged one
+    line at a time so noise never hides a real error printed next to it.
+    ``loose`` also accepts a bare ``error:`` (for the diagnostic summary only).
+    """
+    if any(p in lower for p in _ERROR_PHRASES):
+        return True
+    level = any(tag in lower for tag in _ERROR_LEVEL_TAGS) or (loose and "error:" in lower)
+    return level and not any(marker in lower for marker in _HARMLESS_ERROR_MARKERS)
+
+
+def _slicer_error_lines(stdout_stderr: str) -> list[str]:
+    """Output lines that report a real slicer error (see ``_is_error_line``)."""
+    return [line for line in (stdout_stderr or "").splitlines() if _is_error_line(line.lower())]
 
 
 def _sanitize_slicer_line(line: str) -> str:
@@ -67,8 +102,7 @@ def _extract_slicer_diagnostics(stdout_stderr: str, max_tail: int = _SLICER_DIAG
     lines = stdout_stderr.splitlines()
     matched: list[str] = []
     for line in lines:
-        lower_line = line.lower()
-        if "[error]" in lower_line or "nothing to be sliced" in lower_line or "error:" in lower_line:
+        if _is_error_line(line.lower(), loose=True):
             msg = line.split("] ")[-1].strip() if "] " in line else line.strip()
             sanitized = _sanitize_slicer_line(msg)
             if sanitized:
@@ -82,7 +116,7 @@ def _extract_slicer_diagnostics(stdout_stderr: str, max_tail: int = _SLICER_DIAG
         if not stripped:
             continue
         lower_line = stripped.lower()
-        if any(marker in lower_line for marker in _GL_NOISE_MARKERS):
+        if any(marker in lower_line for marker in _HARMLESS_ERROR_MARKERS):
             continue
         sanitized = _sanitize_slicer_line(stripped)
         if sanitized:
@@ -161,24 +195,26 @@ def _classify_slice_result(
 ) -> SliceOutcome:
     """Pure classifier for OrcaSlicer execution outcome.
 
-    Evaluates return code, process output text, freshness, and file validity
-    to categorize the slice outcome into a discrete SliceOutcome enum.
+    Evaluates the process output text, return code, freshness, and file
+    validity to categorize the slice outcome into a discrete SliceOutcome enum.
+    A real error in the output decides first: it is the cause, and a file that
+    happens to exist (stale or fresh) must not hide it.
     """
-    if file_exists and not fresh:
-        return SliceOutcome.STALE_OUTPUT
-
-    blob = (stdout_stderr or "").lower()
-    gl_noise = any(k in blob for k in _GL_NOISE_MARKERS)
-    real_err = ("nothing to be sliced" in blob) or ("slicing error" in blob)
+    if _slicer_error_lines(stdout_stderr):
+        return SliceOutcome.SLICER_ERROR
 
     if returncode != 0:
-        if file_exists and fresh and file_size > 0 and gl_noise and not real_err and is_valid_3mf:
+        blob = (stdout_stderr or "").lower()
+        gl_noise = any(k in blob for k in _GL_NOISE_MARKERS)
+        if file_exists and fresh and file_size > 0 and gl_noise and is_valid_3mf:
             return SliceOutcome.BENIGN_GL_WARNING
         return SliceOutcome.SLICER_ERROR
 
     # returncode == 0
     if not file_exists:
         return SliceOutcome.SLICER_ERROR
+    if not fresh:
+        return SliceOutcome.STALE_OUTPUT
     if file_size <= 0:
         return SliceOutcome.EMPTY_OUTPUT
     if not is_valid_3mf:
@@ -192,13 +228,15 @@ def _validate_sliced_3mf(path: str) -> _Sliced3mfValidation:
     A sliced Bambu/Orca .3mf is an OPC zip package. We require:
     - openable as a zip archive with no CRC errors across every member
     - ``[Content_Types].xml`` (OPC package marker)
-    - either ``3D/3dmodel.model`` (core 3MF model) or a ``Metadata/plate_*.gcode``
-      plate (what the printer print payload references)
+    - at least one non-empty ``Metadata/plate_<n>.gcode`` plate (what the
+      printer print payload references); a package holding only a model was
+      not sliced
 
     Each ``.gcode`` member is streamed once through ``inspect_gcode_stream``
     under ``ZipBudget`` so ``ZipExtFile`` checks CRC-32 during the same read
     while collecting heater safety and peak-temperature metadata. All other
-    members are streamed to EOF to verify their CRC-32.
+    members are streamed to EOF to verify their CRC-32, under a per-part and a
+    whole-archive size cap; a package past either is not valid.
     """
     try:
         if not zipfile.is_zipfile(path):
@@ -207,26 +245,22 @@ def _validate_sliced_3mf(path: str) -> _Sliced3mfValidation:
             names = set(zf.namelist())
             if "[Content_Types].xml" not in names:
                 return _Sliced3mfValidation(valid=False)
-            has_model = "3D/3dmodel.model" in names
-            has_plate = any(n.startswith("Metadata/plate_") and n.endswith(".gcode") for n in names)
-            if not (has_model or has_plate):
-                return _Sliced3mfValidation(valid=False)
 
-            plate_set: set[int] = set()
-            for name in names:
-                match = _PLATE_GCODE_RE.match(name.replace("\\", "/"))
-                if match:
-                    plate_set.add(int(match.group(1)))
-            plates = tuple(sorted(plate_set))
+            plates = tuple(sorted({n for n in map(plate_number, names) if n is not None}))
+            filled_plates: set[int] = set()
 
             budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
+            other_budget = ZipBudget(MAX_3MF_ARCHIVE_BYTES)
             problem: str | None = None
             peaks: dict[str, float] = {}
             peaks_readable = True
             gcode_budget_exhausted = False
 
             for info in zf.infolist():
+                plate = plate_number(info.filename)
                 if info.filename.lower().endswith(".gcode"):
+                    if plate is not None and info.file_size > 0:
+                        filled_plates.add(plate)
                     if gcode_budget_exhausted:
                         continue
                     try:
@@ -237,20 +271,25 @@ def _validate_sliced_3mf(path: str) -> _Sliced3mfValidation:
                                 peaks,
                                 drain_on_line_too_long=True,
                             )
+                            read_bytes = fh.bytes_read
                     except ZipSizeLimitError as exc:
                         if problem is None:
                             problem = str(exc)
                         peaks_readable = False
                         gcode_budget_exhausted = True
                         continue
+                    if plate is not None and read_bytes <= 0:
+                        filled_plates.discard(plate)
                     if problem is None and member_problem is not None:
                         problem = member_problem
                     if not member_readable:
                         peaks_readable = False
                 else:
-                    with zf.open(info, "r") as member_fh:
+                    with open_bounded_member(zf, info, MAX_3MF_PART_BYTES, budget=other_budget) as member_fh:
                         while member_fh.read(_CRC_CHUNK_BYTES):
                             pass
+            if not filled_plates:
+                return _Sliced3mfValidation(valid=False)
     except ZIP_READ_ERRORS + (TypeError, ValueError):
         return _Sliced3mfValidation(valid=False)
 
@@ -518,7 +557,8 @@ def _finalize_slice(
             file_size=file_size,
             stdout_stderr=stdout_stderr,
         )
-        if failure.remove_partial:
+        if failure.remove_partial or (outcome == SliceOutcome.SLICER_ERROR and _fresh and file_exists):
+            # A run that reported an error must not leave its output looking like a result.
             _remove_partial_file(outpath)
         if failure.logged:
             safe_log_error(failure.message)

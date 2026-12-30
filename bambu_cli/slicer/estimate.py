@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from bambu_cli.constants import SLICE_INFO_MAX_READ_BYTES
 from bambu_cli.logging_utils import logger
+from bambu_cli.mesh import plate_number
 
 _MAX_SECONDS = 2592000  # 30 days
 _MAX_GRAMS = 10000.0
@@ -23,8 +24,6 @@ class Estimate:
     seconds: int | None
     grams: float | None
 
-
-_PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
 
 
 def sliced_plates(path: str) -> list[int]:
@@ -40,9 +39,9 @@ def sliced_plates(path: str) -> list[int]:
         return []
     plates = set()
     for name in names:
-        match = _PLATE_GCODE_RE.match(name.replace("\\", "/"))
-        if match:
-            plates.add(int(match.group(1)))
+        number = plate_number(name)
+        if number is not None:
+            plates.add(number)
     return sorted(plates)
 
 
@@ -121,9 +120,9 @@ def _parse_gcode_time(text: str) -> int | None:
 
 def _gcode_member_sort_key(member_name: str) -> tuple[int, int, str]:
     norm = member_name.replace("\\", "/")
-    match = _PLATE_GCODE_RE.match(norm)
-    if match:
-        return (0, int(match.group(1)), norm)
+    number = plate_number(norm)
+    if number is not None:
+        return (0, number, norm)
     return (1, 0, norm)
 
 
@@ -205,7 +204,7 @@ def read_3mf_estimate(path: str, plate: int | None = None) -> Estimate:
                 gcode_members = [
                     n
                     for n in gcode_members
-                    if (m := _PLATE_GCODE_RE.match(n.replace("\\", "/"))) is not None and int(m.group(1)) == plate
+                    if plate_number(n) == plate
                 ]
             if gcode_members:
                 gcode_members.sort(key=_gcode_member_sort_key)

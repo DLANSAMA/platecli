@@ -273,7 +273,7 @@ def test_multiplate_falls_back_to_requested_plate_gcode_when_missing_from_slice_
     assert read_3mf_estimate(path, plate=2) == Estimate(seconds=2700, grams=22.5)
 
 
-def test_zero_padded_plate_gcode_matches_plate_int(tmp_path):
+def test_zero_padded_plate_gcode_is_not_a_plate(tmp_path):
     path = _write_zip(
         tmp_path / "padded_plate.3mf",
         {
@@ -281,7 +281,8 @@ def test_zero_padded_plate_gcode_matches_plate_int(tmp_path):
             "Metadata/plate_02.gcode": b"; model printing time: 50m 0s\n; total filament weight [g] : 15.0\n",
         },
     )
-    assert read_3mf_estimate(path, plate=1) == Estimate(seconds=1500, grams=7.5)
+    # Only canonical plate numbers (plate_1.gcode) name a plate; padded names are ignored.
+    assert read_3mf_estimate(path, plate=1) == Estimate(seconds=None, grams=None)
 
 
 # ---------------------------------------------------------------------------

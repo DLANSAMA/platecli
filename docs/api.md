@@ -278,7 +278,7 @@ Schema: [`preflight.json`](schemas/preflight.json). Supports `--strict`.
 
 ### `slice`
 
-Success after OrcaSlicer produces a valid `.gcode.3mf` (schema: [`slice.json`](schemas/slice.json)):
+Success after OrcaSlicer produces a valid `.gcode.3mf` with at least one non-empty `Metadata/plate_<n>.gcode` and logs no error (schema: [`slice.json`](schemas/slice.json)). An error-level line in OrcaSlicer's output fails the slice even when a file was written, except the known OpenGL and thumbnail noise of a headless run; the failure's `slicer_output` lists the lines:
 
 ```json
 {

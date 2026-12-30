@@ -31,6 +31,7 @@ from bambu_cli.mesh.threemf import (
     is_3mf_sliced,
     is_unsliced_3mf,
     load_3mf,
+    plate_number,
     rewrite_item_transforms,
 )
 
@@ -60,6 +61,7 @@ __all__ = [
     "is_identity",
     "load_model",
     "plan_orientation",
+    "plate_number",
     "write_oriented",
 ]
 

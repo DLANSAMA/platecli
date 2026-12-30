@@ -501,3 +501,72 @@ def test_stub_binary_was_actually_invoked(orca_env, tmp_path):
     assert os.path.exists(result)
     assert marker.exists()
     assert marker.read_text().strip() == "success"
+
+
+# --- Result classification: real errors, plates, stale files ------------------
+
+# What OrcaSlicer 2.3.1 printed for a good slice of a 20 mm cube on a headless
+# machine (P1P, then A1). Both runs exited 0 and wrote correct G-code.
+REAL_ORCA_NOISE_P1P = (
+    "[2026-12-30 16:59:42.783310] [0x00007f1097034140] [trace]   Initializing StaticPrintConfigs\n"
+    "[2026-12-30 16:59:42.966844] [0x00007f1097034140] [error]   error_code 65542, description: OSMesa: Library not found\n\n"
+    "[2026-12-30 16:59:42.966854] [0x00007f1097034140] [error]   Failed to create GLFW window\n\n"
+    "[2026-12-30 16:59:42.967473] [0x00007f1097034140] [error]   Unable to init glew library\n"
+    "[2026-12-30 16:59:42.967482] [0x00007f1097034140] [error]   init opengl failed! skip thumbnail generating\n"
+)
+REAL_ORCA_NOISE_A1 = REAL_ORCA_NOISE_P1P.replace(
+    "[error]   error_code",
+    "[error]   calc_exclude_triangles:Unable to create exclude triangles\n\n"
+    "[2026-12-30 16:59:43.678576] [0x00007f43995fe140] [error]   error_code",
+    1,
+)
+
+
+@pytest.mark.parametrize("noise", [REAL_ORCA_NOISE_P1P, REAL_ORCA_NOISE_A1], ids=["p1p", "a1"])
+def test_real_orca_headless_noise_does_not_fail_a_good_slice(orca_env, noise):
+    result = orca_env("success", ORCA_STUB_STDERR=noise)
+    assert os.path.isfile(str(result))
+
+
+def test_an_error_level_line_fails_the_slice_even_though_the_output_exists(orca_env):
+    from bambu_cli.errors import SliceError
+
+    noise = REAL_ORCA_NOISE_A1 + "[2026-12-30 16:59:44.000000] [0x1] [error]   Failed to slice plate 1: object is too tall\n"
+    with pytest.raises(SliceError) as ei:
+        orca_env("success", ORCA_STUB_STDERR=noise)
+    assert ei.value.extra["slicer_output"] == ["Failed to slice plate 1: object is too tall"]
+    assert not os.path.exists(orca_env.outpath)
+
+
+def test_a_failed_run_over_an_old_output_reports_the_slicer_error_not_a_stale_file(orca_env):
+    from bambu_cli.errors import SliceError
+
+    _write_valid_3mf(orca_env.outpath)
+    old = os.stat(orca_env.outpath)
+    os.utime(orca_env.outpath, ns=(old.st_atime_ns - 10_000_000_000, old.st_mtime_ns - 10_000_000_000))
+    with pytest.raises(SliceError) as ei:
+        orca_env("fail")
+    assert "stale" not in str(ei.value)
+    assert ei.value.extra["slicer_output"] == ["nothing to be sliced, please check your model"]
+    assert os.path.exists(orca_env.outpath)  # the earlier good output is left alone
+
+
+@pytest.mark.parametrize("scenario", ["model_only_output", "empty_plate_output"])
+def test_a_3mf_without_sliced_gcode_is_not_a_slice(orca_env, scenario):
+    from bambu_cli.errors import FileError
+
+    with pytest.raises(FileError) as ei:
+        orca_env(scenario)
+    assert "corrupt or incomplete" in str(ei.value)
+    assert not os.path.exists(orca_env.outpath)
+
+
+def test_a_reported_error_is_not_hidden_by_a_corrupt_file_over_an_old_output(orca_env):
+    from bambu_cli.errors import SliceError
+
+    _write_valid_3mf(orca_env.outpath)
+    old = os.stat(orca_env.outpath)
+    os.utime(orca_env.outpath, ns=(old.st_atime_ns - 10_000_000_000, old.st_mtime_ns - 10_000_000_000))
+    with pytest.raises(SliceError) as ei:
+        orca_env("corrupt_output", ORCA_STUB_STDERR="[error] Failed to slice plate 1")
+    assert ei.value.extra["slicer_output"] == ["Failed to slice plate 1"]
