@@ -181,6 +181,8 @@ pytest_add_cli_args_test_selection = [
     "tests/test_netsafety.py",
     "tests/test_netsafety_handlers.py",
     "tests/test_download_hardening_p0.py",
+    "tests/test_download_polite.py",
+    "tests/test_slice_result_validation.py",
     "tests/test_bambu_cli_regressions.py",
 ]
 pytest_add_cli_args = ["-q", "--tb=no", "-p", "no:cacheprovider", "-m", "not live", "--no-cov"]
