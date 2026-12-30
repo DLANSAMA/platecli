@@ -20,7 +20,7 @@ from bambu_cli.download.naming import (
     _print_ready_error_message,
     _safe_remote_name,
 )
-from bambu_cli.errors import BambuError, abort
+from bambu_cli.errors import AuthError, BambuError, TLSError, abort
 from bambu_cli.fsutil import _portable_basename
 from bambu_cli.gcode_limits import FileFingerprint, file_heater_problem
 from bambu_cli.logging_utils import logger
@@ -44,33 +44,82 @@ def _print_name_key(name):
     return base
 
 
-def _printing_this_file(printer, filename):
-    """True when the printer reports an active print of ``filename``.
+def _printing_state(printer, filename):
+    """What the printer's own status says about ``filename``.
 
-    ``None`` when it reports an active print without naming the file: deltas
-    can add up to a "complete" report with neither ``gcode_file`` nor
-    ``subtask_name``, and "not this file" cannot be told apart from that.
+    Returns one of:
 
-    ``upload_file`` deletes the remote file before storing the new one, so an
-    upload with the name of the running print pulls the file out from under
-    the printer (what the firmware does then is unverified). Best effort: a
-    status query that fails returns False and the upload goes ahead.
+    - ``"this"``: an active print of ``filename``.
+    - ``"unnamed"``: an active print that names no file. Deltas can add up to a
+      "complete" report with neither ``gcode_file`` nor ``subtask_name``, and
+      "not this file" cannot be told apart from that.
+    - ``"other"``: idle, or printing a different file.
+    - ``"unknown"``: no complete, fresh status could be read.
 
-    ``require_complete=True``: mid-print the printer streams deltas that carry
-    neither ``gcode_state`` nor the file name, and the first message to arrive
-    is often one of them; reading only that let the guard pass while printing.
+    A fresh, complete status is required: mid-print the printer streams deltas
+    that carry neither ``gcode_state`` nor the file name, and a cached or
+    partial report must not let the guard pass while printing. TLS-pin and
+    login failures are real errors and propagate.
     """
     try:
-        data = printer.status(retries=0, require_complete=True)
-    except Exception as exc:  # noqa: BLE001 -- a probe must never block the upload
-        logger.debug(f"Could not check the printer's current job before upload: {exc}")
-        return False
-    if not isinstance(data, dict) or str(data.get("gcode_state") or "").upper() not in _ACTIVE_GCODE_STATES:
-        return False
+        data = printer.status(retries=1, require_complete=True, fresh=True)
+    except (AuthError, TLSError):
+        raise
+    except Exception as exc:  # noqa: BLE001 -- any other failure means "cannot tell"
+        logger.debug(f"Could not read the printer's current job: {exc}")
+        return "unknown"
+    if not isinstance(data, dict) or not str(data.get("gcode_state") or "").strip():
+        return "unknown"
+    if str(data.get("gcode_state")).upper() not in _ACTIVE_GCODE_STATES:
+        return "other"
     names = {_print_name_key(data.get("subtask_name")), _print_name_key(data.get("gcode_file"))} - {""}
     if not names:
-        return None
-    return _print_name_key(filename) in names
+        return "unnamed"
+    return "this" if _print_name_key(filename) in names else "other"
+
+
+def _refuse_if_printing(printer, filename, *, verb, exists=None, extra=None):
+    """Abort unless it is known that ``filename`` is not the file being printed.
+
+    Fails closed: when the status cannot be read the command is refused. The
+    one exception is an upload (``exists`` given: a callable answering whether
+    the file is on the printer) when the printer says there is no such file:
+    with no existing file there is nothing to pull out from under a print.
+    """
+    state = _printing_state(printer, filename)
+    if state == "other":
+        return
+    extra = extra or {}
+    if state == "unknown":
+        if exists is not None:
+            try:
+                there = exists()
+            except (AuthError, TLSError):
+                raise
+            except Exception as exc:  # noqa: BLE001 -- unknown stays unknown
+                logger.debug(f"Could not check whether {filename} is on the printer: {exc}")
+                there = None
+            if there is False:
+                return
+        abort(
+            f"Could not read the printer's status, so it is unknown whether it is printing {filename}. "
+            f"Not {verb} it. Try again when the printer answers.",
+            exit_code=EXIT_PRINTER_ERROR,
+            failed_step="upload" if exists is not None else "delete",
+            extra={**extra, "printer_status": "unknown"},
+        )
+    what = (
+        f"is printing {filename}"
+        if state == "this"
+        else f"is printing but did not say which file, so it may be {filename}"
+    )
+    abort(
+        f"The printer {what} right now; {verb} it would pull that file out from under the print. "
+        "Wait for the print to finish" + (", or upload under a different name." if exists is not None else "."),
+        exit_code=EXIT_PRINTER_ERROR,
+        failed_step="upload" if exists is not None else "delete",
+        extra=extra,
+    )
 
 
 def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
@@ -212,20 +261,17 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
         return filename
 
     printer = ctx.printer()
-    printing = _printing_this_file(printer, filename)
-    if printing is not False:
-        what = (
-            f"is printing {filename}"
-            if printing
-            else f"is printing but did not say which file, so it may be {filename}"
-        )
-        abort(
-            f"The printer {what} right now; uploading would replace that file mid-print. "
-            "Wait for the print to finish, or upload under a different name.",
-            exit_code=EXIT_PRINTER_ERROR,
-            failed_step="upload",
+    try:
+        _refuse_if_printing(
+            printer,
+            filename,
+            verb="replacing",
+            exists=lambda: printer.remote_file_exists(printer.remote_file_path(filename)),
             extra={"file": filepath, "remote_name": filename},
         )
+    except BambuError as exc:
+        exc.extra = {"file": filepath, "remote_name": filename, **exc.extra}
+        raise
     logger.info(f"📤 Uploading {filename} ({filesize // 1024}KB)...")
 
     progress = None
@@ -301,7 +347,12 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
             progress.stop()
 
     if success:
+        replaced = getattr(printer, "last_upload_replaced", None)
+        if replaced is not True and replaced is not False:
+            replaced = None
         logger.info(f"✅ Uploaded {filename} to printer")
+        if replaced:
+            logger.warning(f"⚠️  Replaced the existing {filename} on the printer.")
         if bool(_namespace_get(args, "json", False)):
             from bambu_cli.contracts import Upload
 
@@ -314,6 +365,7 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
                     bytes=filesize,
                     uploaded=True,
                     size_verified=printer.last_size_verified,
+                    replaced=replaced,
                 )
             )
         return filename
@@ -357,6 +409,10 @@ def cmd_files(args, ctx=None):
             # cache, ipcam, ...) and OTA bundles that /model/ never had; show
             # print-ready files only so the listing stays meaningful.
             files = [f for f in files if _is_print_ready_name(_portable_basename(f))]
+        # Half-finished uploads (see BambuPrinter.upload_file) are not files.
+        from bambu_cli.printer import is_upload_temp_name
+
+        files = [f for f in files if not is_upload_temp_name(f)]
         remote_files = [{"name": _portable_basename(path), "path": path} for path in files]
         if json_mode:
             from bambu_cli.contracts import Files, RemoteFile
@@ -421,6 +477,7 @@ def cmd_delete(args, ctx=None):
 
     try:
         printer = ctx.printer()
+        _refuse_if_printing(printer, filename, verb="deleting", extra={"file": filename, "deleted": False})
         if printer.delete_file(printer.remote_file_path(filename)):
             logger.info(f"🗑️  Deleted {filename} from printer")
             if bool(_namespace_get(args, "json", False)):

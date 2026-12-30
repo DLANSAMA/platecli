@@ -436,16 +436,16 @@ exercise the exact event shape without a printer. Schema: [`docs/schemas/status_
 `plate snapshot` captures a JPEG image from the printer camera and saves it locally.
 
 ```bash
-plate snapshot                          # saves printer_snapshot.jpg
+plate snapshot                          # saves printer_snapshot.jpg (or printer_snapshot_<UTC>.jpg if that exists)
 plate snapshot --output my_photo.jpg    # explicit output path
 plate snapshot --unique                 # saves printer_snapshot_20260724T191530Z.jpg
 plate snapshot --unique --output cam.jpg  # saves cam_20260724T191530Z.jpg
 plate snapshot --json                   # machine-readable result
 ```
 
-Every `--json` response includes `captured_at` (ISO-8601 UTC timestamp) and `sha256` (hex digest of the JPEG bytes). Agents should compare these fields across captures to confirm a fresh frame was received before sending the image to a user. Use `--unique` when taking repeated snapshots — it inserts a UTC timestamp into the filename so successive captures never silently overwrite each other.
+Every `--json` response includes `captured_at` (ISO-8601 UTC timestamp) and `sha256` (hex digest of the JPEG bytes). Agents should compare these fields across captures to confirm a fresh frame was received before sending the image to a user. Without `--output`, an existing `printer_snapshot.jpg` is never replaced: the new capture gets a UTC timestamp in its name instead. An explicit `--output` replaces that file. `--unique` always adds the timestamp.
 
-P1, A1 and A2L cameras are captured directly over TLS port 6000 — no extra software. X1, P2S, H2 and X2D cameras stream RTSP and need the Docker streamer, which is **opt-in** (`camera_allow_streamer` or `--allow-camera-streamer`) because it does not honour `cert_fingerprint`. A failed direct grab aborts unless you opt in. The H2 series (H2S, H2D, H2D Pro, H2C) also needs **LAN Only Liveview** turned on in the printer's LAN settings, or the camera does not answer. `camera_port` defaults to loopback-only (`127.0.0.1:1985:1984`); set it to `0.0.0.0:1985:1984` only if you deliberately want the unauthenticated feed on the LAN.
+P1, A1 and A2L cameras are captured directly over TLS port 6000 — no extra software. X1, P2S, H2 and X2D cameras stream RTSP and need the Docker streamer, which is **opt-in** (`camera_allow_streamer` or `--allow-camera-streamer`) because it does not honour `cert_fingerprint`. A failed direct grab aborts unless you opt in. The H2 series (H2S, H2D, H2D Pro, H2C) also needs **LAN Only Liveview** turned on in the printer's LAN settings, or the camera does not answer. `plate` passes the access code to the streamer container as the `PRINTER_ACCESS_CODE` environment variable and never on the command line, so it does not show in the process list. `docker inspect` on that container still shows the value, so treat the Docker daemon as trusted. `camera_port` defaults to loopback-only (`127.0.0.1:1985:1984`); set it to `0.0.0.0:1985:1984` only if you deliberately want the unauthenticated feed on the LAN.
 
 ## Global flags
 

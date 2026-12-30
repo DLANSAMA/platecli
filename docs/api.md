@@ -142,7 +142,7 @@ form when looking a code up; the human-readable log line shows both.
 | [`ams_change.json`](schemas/ams_change.json) | `ams change` (incl. confirmation_required) |
 | [`ams_retry_load.json`](schemas/ams_retry_load.json) | `ams retry-load` (incl. confirmation_required) |
 | [`snapshot.json`](schemas/snapshot.json) | `snapshot` |
-| [`upload.json`](schemas/upload.json) | `upload` success / `--dry-run` (`size_verified` is `false` when the printer did not answer FTPS `SIZE`) |
+| [`upload.json`](schemas/upload.json) | `upload` success / `--dry-run` (`size_verified` is `false` when the printer answered neither FTPS `SIZE` nor a directory listing; `replaced` is `true` when a file of the same name was replaced and is absent when unknown) |
 | [`files.json`](schemas/files.json) | `files` listing |
 | [`setup.json`](schemas/setup.json) | `setup` summary |
 | [`migrate_access_code.json`](schemas/migrate_access_code.json) | `setup --migrate-access-code` |
@@ -272,7 +272,7 @@ Schema: [`doctor.json`](schemas/doctor.json). Serial and other secrets are redac
   "status": "ok",
   "command": "doctor",
   "ok": true,
-  "output": "/tmp/printer_capabilities.json",
+  "output": "/home/me/printer_capabilities.json",
   "printer_ip": "<redacted>",
   "certificate_fingerprint": "0123456789abcdef...",
   "developer_mode": null,
@@ -280,6 +280,8 @@ Schema: [`doctor.json`](schemas/doctor.json). Serial and other secrets are redac
   "capabilities": { }
 }
 ```
+
+`output` appears only when `--output` names a file to write; without it no file is written and the capabilities are in the JSON itself. `capabilities.chamber_light` is `true` or `false` when the printer's own report lists lights, and `null` when it does not say.
 
 `developer_mode` is the same tri-state as in `status` (`false` still exits `0`;
 doctor warns). `reported_model` is the model key the printer's `get_version`

@@ -1,9 +1,7 @@
 """Doctor health-check and optional cert-fingerprint pinning."""
 
 import json
-import os
 import sys
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 from bambu_cli.argutils import namespace_get as _namespace_get
@@ -128,6 +126,14 @@ def _reported_model(modules) -> PrinterModel | None:
             if found is not None:
                 return found
     return None
+
+
+def _chamber_light_reported(status) -> bool | None:
+    """Whether the printer's own report lists a chamber light; None when it reports no lights at all."""
+    lights = status.get("lights_report") if isinstance(status, dict) else None
+    if not isinstance(lights, list) or not lights:
+        return None
+    return any(isinstance(e, dict) and str(e.get("node", "")).strip().lower() == "chamber_light" for e in lights)
 
 
 def cmd_doctor(args, ctx=None):
@@ -368,41 +374,33 @@ def cmd_doctor(args, ctx=None):
             "serial": _redacted_serial(),
             "capabilities": {
                 "ams": "ams" in status,
-                "chamber_light": True,
+                "chamber_light": _chamber_light_reported(status),
                 "camera_snapshot": camera_snapshot,
                 "camera_snapshot_note": camera_snapshot_note,
             },
         }
     )
 
-    auto_cap = not cap_path
-    if auto_cap:
-        # Created only now so a run that fails earlier leaves nothing behind.
-        fd, cap_path = tempfile.mkstemp(prefix="printer_capabilities_", suffix=".json")
-        os.close(fd)
-    try:
-        with open(cap_path, "w", encoding="utf-8") as f:
-            json.dump(capabilities, f, indent=2, allow_nan=False)
-    except OSError as e:
-        if auto_cap:
-            try:
-                os.unlink(cap_path)
-            except OSError:
-                pass
-        message = f"Could not write printer capabilities to {_path_for_message(cap_path)}: {_exception_for_message(e)}"
-        logger.error(message)
-        emit_doctor_failure("output", EXIT_FILE_ERROR, message, extra={"output": cap_path})
-        abort("", exit_code=EXIT_FILE_ERROR)
+    if cap_path:
+        try:
+            with open(cap_path, "w", encoding="utf-8") as f:
+                json.dump(capabilities, f, indent=2, allow_nan=False)
+        except OSError as e:
+            message = (
+                f"Could not write printer capabilities to {_path_for_message(cap_path)}: {_exception_for_message(e)}"
+            )
+            logger.error(message)
+            emit_doctor_failure("output", EXIT_FILE_ERROR, message, extra={"output": cap_path})
+            abort("", exit_code=EXIT_FILE_ERROR)
     logger.info(
         f"\n✨ Printer Details: Model={display_safe(capabilities['model'])}, "
         f"Firmware={display_safe(capabilities['firmware'])}, Serial={capabilities['serial']}"
     )
+    saved = f" Printer capabilities saved to {_display_path(cap_path)}" if cap_path else ""
     if slicer_problem is None:
-        logger.info(f"✅ All checks passed! Printer capabilities saved to {_display_path(cap_path)}")
+        logger.info(f"✅ All checks passed!{saved}")
     else:
-        logger.warning(
-            f"⚠️  Printer checks passed, but slicing requires OrcaSlicer. Printer capabilities saved to {_display_path(cap_path)}"
-        )
+        logger.warning(f"⚠️  Printer checks passed, but slicing requires OrcaSlicer.{saved}")
     if json_mode:
         # Mask IP address inside doctor capabilities report unless --verbose is checked (A0530-SEC-16)
         reported_ip = ctx.settings.printer_ip if verbose else "<redacted>"

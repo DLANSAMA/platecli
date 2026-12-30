@@ -132,6 +132,8 @@ class TestBambuCmdDelete(unittest.TestCase):
         mock_get_ftp = MagicMock()
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer = _test_printer()
+        # delete asks the printer what it is printing first; answer locally.
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
         printer.get_ftp_client = mock_get_ftp
         printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
@@ -157,6 +159,8 @@ class TestBambuCmdDelete(unittest.TestCase):
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         mock_ftp.delete.side_effect = OSError("Delete Error")
         printer = _test_printer()
+        # delete asks the printer what it is printing first; answer locally.
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
         printer.get_ftp_client = mock_get_ftp
         printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
@@ -275,6 +279,7 @@ class TestBambuCmdFilesAndDeleteJsonEdges(unittest.TestCase):
         from bambu_cli.constants import EXIT_NETWORK_ERROR
 
         printer = _test_printer()
+        printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
         printer.storage_layout = MagicMock(return_value="/model/")
         printer.delete_file = MagicMock(return_value=True)
         ctx = MagicMock()

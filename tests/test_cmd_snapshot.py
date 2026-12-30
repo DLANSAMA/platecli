@@ -504,6 +504,10 @@ class TestBambuCmdSnapshot(unittest.TestCase):
         self.assertIn("bambu_camera", run_call[0][0])
         self.assertIn("-e", run_call[0][0])
         self.assertIn("PRINTER_ACCESS_CODE", run_call[0][0])
+        # The access code travels in the process environment, never in the
+        # docker command line (which any local user can read from the process list).
+        self.assertFalse(any("MOCK_CODE" in str(part) for part in run_call[0][0]))
+        self.assertEqual(run_call[1]["env"]["PRINTER_ACCESS_CODE"], "MOCK_CODE")
 
     def test_cmd_snapshot_invalid_camera_port_aborts(self):
         """A malformed camera_port must be rejected with a clear config error

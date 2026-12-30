@@ -247,9 +247,12 @@ class TestPrinterFtpOperations(unittest.TestCase):
             ftp_fail.storbinary.side_effect = ssl.SSLError("EOF without close-notify")
             ftp_probe = MagicMock()
             ftp_probe.size.return_value = 1024
+            # Every byte is in the temporary file; the next connection renames it.
+            ftp_final = MagicMock()
+            ftp_final.size.return_value = 1024
 
             cms = []
-            for ftp in (ftp_fail, ftp_probe):
+            for ftp in (ftp_fail, ftp_probe, ftp_final):
                 cm = MagicMock()
                 cm.__enter__.return_value = ftp
                 cm.__exit__.return_value = False
@@ -262,6 +265,9 @@ class TestPrinterFtpOperations(unittest.TestCase):
             self.assertTrue(ok)
             self.assertIsNone(printer.last_upload_error)
             self.assertTrue(printer.last_size_verified)
+            temp = ftp_fail.storbinary.call_args.args[0].split(" ", 1)[1]
+            ftp_final.rename.assert_called_once_with(temp, "/model/job.gcode")
+            ftp_final.storbinary.assert_not_called()
 
     def test_upload_file_all_four_attempts_size_mismatch_returns_false(self):
         with tempfile.TemporaryDirectory() as d:
@@ -318,7 +324,10 @@ class TestPrinterFtpOperations(unittest.TestCase):
             ok = printer.upload_file(local, "/model/job.gcode", sleep=lambda _s: None)
 
             self.assertTrue(ok)
-            ftp_probe_1.delete.assert_called_once_with("/model/job.gcode")
+            temp = ftp_2.storbinary.call_args.args[0].split(" ", 1)[1]
+            self.assertIn("plate-upload-", temp)
+            ftp_probe_1.delete.assert_called_once_with(temp)
+            ftp_2.rename.assert_called_once_with(temp, "/model/job.gcode")
             self.assertIsNone(ftp_2.storbinary.call_args.kwargs["rest"])
             self.assertIsNone(printer.last_upload_error)
 

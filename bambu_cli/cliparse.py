@@ -704,7 +704,10 @@ def _configure_delete(p_del: argparse.ArgumentParser) -> None:
 
 
 def _configure_snapshot(p_snap: argparse.ArgumentParser) -> None:
-    p_snap.add_argument("--output", help="Output file path (default: printer_snapshot.jpg)")
+    p_snap.add_argument(
+        "--output",
+        help="Output file path; replaces an existing file (default: printer_snapshot.jpg, or a timestamped name if it exists)",
+    )
     p_snap.add_argument(
         "--unique",
         action="store_true",
@@ -727,7 +730,9 @@ def _configure_snapshot(p_snap: argparse.ArgumentParser) -> None:
 
 
 def _configure_doctor(p_doc: argparse.ArgumentParser) -> None:
-    p_doc.add_argument("--output", help="Path to write printer_capabilities.json (default: system temp dir)")
+    p_doc.add_argument(
+        "--output", help="Write the printer capabilities to this JSON file (default: no file is written)"
+    )
 
 
 def _configure_preflight(p_preflight: argparse.ArgumentParser) -> None:

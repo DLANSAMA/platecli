@@ -64,7 +64,14 @@ class Upload(Contract):
     uploaded: bool = spec(required=True)
     size_verified: bool | None = spec(
         default=None,
-        description="False when the printer did not report SIZE after STOR; True when SIZE matched.",
+        description=(
+            "True when the remote size matched (SIZE or a directory listing); "
+            "False when the printer could not confirm it."
+        ),
+    )
+    replaced: bool | None = spec(
+        default=None,
+        description="True when a file of the same name was replaced; False when none existed; absent when unknown.",
     )
 
 

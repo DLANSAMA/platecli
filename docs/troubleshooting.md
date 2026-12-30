@@ -156,11 +156,18 @@ this error.
 
 ## Upload or download succeeded but `size_verified` is false
 
-Some firmware omits the FTPS `SIZE` reply after `STOR`/`RETR`. `plate` still
-treats the transfer as success (a warning on stderr) and sets
-`"size_verified": false` on `--json` `upload` / `job`. When `SIZE` is present
-and disagrees with the local file, the transfer is a failure and is retried.
-This is not a hang.
+Some firmware omits the FTPS `SIZE` reply after `STOR`/`RETR`. For uploads,
+`plate` then reads the size from a directory listing (`MLSD`, then `LIST`).
+Only if neither works does it treat the transfer as done with a warning on
+stderr and set `"size_verified": false` on `--json` `upload` / `job`. When the
+size is present and disagrees with the local file, the transfer is a failure
+and is retried. This is not a hang.
+
+Uploads go to a temporary name (`plate-upload-<hex>.part`) next to the target
+and are renamed onto it once the size matches, so a failed upload leaves an
+existing file untouched. If the printer refuses that name or the rename,
+`plate` uploads under the final name instead. `plate files` does not list the
+temporary names.
 
 ## FTPS connection failed, or uploads hang at 0%
 

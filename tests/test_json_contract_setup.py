@@ -53,7 +53,8 @@ def test_doctor_success_shape(monkeypatch, tmp_path, capsys):
                             "type": dict,
                             "required": {
                                 "ams": BOOL,
-                                "chamber_light": BOOL,
+                                # Only the printer's own report decides; the simulator reports no lights.
+                                "chamber_light": {"enum": [True, False, None]},
                                 "camera_snapshot": BOOL,
                                 "camera_snapshot_note": STR,
                             },
@@ -167,5 +168,3 @@ def test_setup_missing_values_error_shape(monkeypatch, tmp_path, capsys):
             },
         },
     )
-
-
