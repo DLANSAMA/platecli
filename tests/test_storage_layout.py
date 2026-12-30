@@ -67,6 +67,22 @@ def test_non_550_permission_error_is_not_evidence_of_root_layout():
     assert printer.storage_layout() == "/model/"
 
 
+@pytest.mark.parametrize("reply", ["550 Permission denied", "550 Access restricted", "550 Too many connections"])
+def test_550_that_is_not_a_missing_directory_is_not_cached(reply):
+    printer, ftp, get_ftp = _printer_with_nlst([ftplib.error_perm(reply), ftplib.error_perm("550 ")])
+    assert printer.storage_layout() == "/model/"
+    assert printer._storage_layout is None
+    # The next call probes again and can still learn the real layout.
+    assert printer.storage_layout() == "/"
+    assert get_ftp.call_count == 2
+
+
+@pytest.mark.parametrize("reply", ["550 ", "550", "550 No such file or directory", "550 /model/: not found"])
+def test_missing_directory_replies_select_the_root_layout(reply):
+    printer, _, _ = _printer_with_nlst([ftplib.error_perm(reply)])
+    assert printer.storage_layout() == "/"
+
+
 def test_simulation_mode_never_probes():
     printer = _test_printer(simulation_mode=True)
     printer.get_ftp_client = MagicMock(side_effect=AssertionError("sim must not open FTP"))

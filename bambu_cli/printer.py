@@ -61,6 +61,25 @@ def _is_rest_perm_error(exc: BaseException) -> bool:
     return msg[:3] in {"500", "501", "502", "504"} or re.search(r"\brest\b", msg, re.IGNORECASE) is not None
 
 
+_MISSING_DIR_WORDS = re.compile(
+    r"no such|not found|does not exist|doesn't exist|not exist|cannot find|can't find|unknown directory",
+    re.IGNORECASE,
+)
+
+
+def _is_missing_directory_reply(exc: BaseException) -> bool:
+    """True for a 550 that says "this directory is not there".
+
+    A bare ``550`` carries no text and is how the A1 generation answers. A 550
+    that names a permission or any other cause says nothing about the layout.
+    """
+    msg = str(exc).strip()
+    if not msg.startswith("550"):
+        return False
+    text = msg[3:].strip(" -:")
+    return text == "" or _MISSING_DIR_WORDS.search(text) is not None
+
+
 def _ftps_perm_error(exc: BaseException, *, operation: str, cls: type[BambuError]) -> BambuError:
     """Translate permanent FTPS replies (530 auth, 550 permission, etc.) into structured errors."""
     cause = str(exc).strip() or type(exc).__name__
@@ -132,8 +151,8 @@ class BambuPrinter:
         is a read-only directory listing. Pass an already-open FTP session as
         ``ftp`` to probe on it instead of opening a second connection. A probe
         that fails for a *transient* reason (network, TLS) must not pin the
-        layout, so it is retried on the next call; the permanent-550 result is
-        the only one cached as the root layout.
+        layout, so it is retried on the next call; only a "no such directory"
+        reply is cached as the root layout.
         """
         if self.simulation_mode:
             return FTP_MODEL_DIR
@@ -146,10 +165,11 @@ class BambuPrinter:
             try:
                 session.nlst(FTP_MODEL_DIR)
             except ftplib.error_perm as e:
-                # Bare 550 = the directory does not exist on this firmware
-                # (A1 generation); anything else (5xx with text, 4xx) is
-                # not evidence about the layout and must not be cached.
-                if str(e).strip().startswith("550"):
+                # A "no such directory" answer (bare 550 or one that says the
+                # directory is missing) = no /model/ on this firmware (A1
+                # generation). A permission or other 5xx/4xx reply is not
+                # evidence about the layout and must not be cached.
+                if _is_missing_directory_reply(e):
                     logger.info("Printer keeps files in the FTP root (no /model/ directory; A1-style layout).")
                     self._storage_layout = FTP_ROOT_DIR
                     return self._storage_layout
