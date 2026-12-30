@@ -23,6 +23,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **`status --monitor` exits with the print's outcome:** `4` after `FAILED` or `STOP`, `2` when
   the connection is lost for 60 seconds or the printer goes silent. An old finished job no longer
   ends the stream at once: it waits 20 seconds for a print, and `terminal` gains `job_seen`.
+- **`upload` and `delete` refuse when the printer's status cannot be read** (exit `4`), instead of
+  going ahead; uploading a name that does not exist yet still works. `delete` also refuses the
+  file being printed.
+- **`doctor` writes the capabilities file only with `--output`,** and `chamber_light` comes only
+  from the printer's own report (`null` when it reports no lights). A default `snapshot` no longer
+  replaces an existing `printer_snapshot.jpg`; it saves under a timestamped name.
 - **Plan fingerprints from earlier versions no longer match.** `plan_fingerprint` now also covers
   the nozzle size, the slicer and the profile folder. A local source is hashed again before the
   upload and before the print, and a source that cannot be read gets no fingerprint.
@@ -248,6 +254,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Fixed
 
+- **A failed upload leaves the old file alone.** `upload` writes a temporary file, checks its size,
+  then renames it onto the target; the old file used to be deleted first. When the printer refuses
+  `SIZE`, the size is read from a directory listing. `upload --json` gains `replaced`, and a
+  warning says when a file was replaced.
+- **Only a "no such directory" reply selects the root storage layout;** permission and other errors
+  are no longer remembered as one.
 - **A print's answer is matched to the command that asked for it,** so an old error or another
   client's answer can no longer be reported as this print's result. An unanswered start now tells
   you to check the printer, in the CLI, the wizard and the TUI, where Start stays disabled.
