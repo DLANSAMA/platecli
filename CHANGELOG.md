@@ -39,6 +39,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   instead of `config.json`.
 - **A relative `access_code_file` is looked up next to `config.json`,** not in the current directory.
   `config remove` also deletes that profile's own access code file when nothing else uses it.
+- **`plate` no longer downloads from model sites.** The Printables client and the web-page link
+  finder are gone. A Printables, MakerWorld, Thingiverse, Thangs, Cults, MyMiniFactory or Creality
+  Cloud link given to `download`, `job` or `send` exits `5` before any network access, with
+  `detail.cause: "manual_download_required"`. `plate go` and the TUI offer to open the page in your
+  browser and then ask for the downloaded file. Direct file links still work; an address that
+  answers with a web page is refused. `file_list` loses `title`, and `source_kind` is `zip` or `file`.
+- **Downloads identify themselves and take no for an answer.** Every request says
+  `platecli/<version>` instead of naming a browser. 401, 403 and 429 are never retried, and a
+  redirect from https to http is refused. A download also has an overall deadline: 60 seconds plus
+  the size limit at 128 KiB/s (exit `2`, `detail.cause: "download_deadline"`).
 - **Plan fingerprints from earlier versions no longer match.** `plan_fingerprint` now also covers
   the nozzle size, the slicer and the profile folder. A local source is hashed again before the
   upload and before the print, and a source that cannot be read gets no fingerprint.
@@ -158,7 +168,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   it finds none. A suggested `next_command` keeps the `--printer` you gave.
 - **`--ams-mapping` takes tray labels as well as numbers.** `A1` to `D4` (any case) and the flat
   indexes `0` to `15` both work for `print`, `job` and `send`. AMS HT labels are refused.
-- **`--list-files` and `--file` for Printables pages and ZIP archives.** `download`, `job` and
+- **`--list-files` and `--file` for ZIP archives.** `download`, `job` and
   `send` list every supported file (`.stl`, `.step`, `.stp`, `.obj`, `.3mf`, `.gcode`) with its
   index, format and size. `--file` picks one by name, archive path or 1-based index, and is part
   of the `plan_fingerprint`. `plate go` and the TUI ask which file when there is more than one.
@@ -203,7 +213,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   not build. `--dry-run` predicts that refusal. A `job` / `send` without `--confirm` that
   has to slice is refused with `failed_step: "slice"`, also before any download, slice or
   upload and in `--dry-run` too. A `.3mf`, a ZIP holding a `.3mf`, and a URL whose path
-  names no model file (a Printables page, an `?id=` link) are judged after the download
+  names no model file (such as an `?id=` link) are judged after the download
   or extraction instead, since their contents are unknown until then. Uploads still work, and `preflight` adds a
   non-fatal warning.
 - **Print start on the 2025 printers uses `ftp:///model/<file>`** instead of
@@ -375,7 +385,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   read, not trusted from headers, and corrupt streams become a clean error. Component trees and
   flattened triangle and vertex counts have a budget.
 - **Untrusted text can no longer inject terminal codes or leak environment variables.** Names
-  from downloads, Printables, `doctor` and printer replies are cleaned of control and
+  from downloads, `doctor` and printer replies are cleaned of control and
   bidirectional characters in every log line, and `$VAR` in a name is not expanded.
 - **Redaction and capabilities JSON hardening.** `jsonio` scrubs split userinfo containing two
   or more slashes after a numeric prefix (`user:12/pa/ss@host`) without breaking `/@scope/pkg`

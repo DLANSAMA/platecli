@@ -3,7 +3,7 @@
 
 ``bambu_cli`` is layered: a module may import from a *strictly lower* rank, and
 from its own rank only when that rank is declared cohesive. The point is the
-rule in AGENTS.md — a change to the OrcaSlicer runner or the Printables scraper
+rule in AGENTS.md — a change to the OrcaSlicer runner or a web adapter
 must not reach into the Bambu protocol code, and vice versa.
 
 Directories alone never enforced this: ``protocols/``, ``slicer/`` and
@@ -44,6 +44,7 @@ RANKS: dict[str, int] = {
     "tlspin": 10,
     "fsutil": 10,
     "catalog": 10,
+    "model_sites": 10,
     "ziputil": 10,
     "textsafe": 10,
     "gcode_limits": 10,
@@ -71,7 +72,6 @@ RANKS: dict[str, int] = {
     #      This is the boundary the whole refactor exists to protect.
     "protocols": 30,  # IoT: Bambu MQTT / FTPS / camera
     "slicer": 30,  # subprocess: OrcaSlicer
-    "printables": 30,  # web: the undocumented Printables API
     # 35 — transport facade over protocols/.
     "printer": 35,
     # 40 — use cases.
@@ -106,13 +106,7 @@ ALLOWED: dict[tuple[str, str], str] = {}
 # Package internals that must not be imported from outside their own package.
 # An adapter is only a sandbox if callers cannot reach past it.
 # ---------------------------------------------------------------------------
-SEALED: dict[str, str] = {
-    "bambu_cli.printables.client": (
-        "the raw Printables GraphQL wire format — import from bambu_cli.printables instead, "
-        "so a schema change stays contained in the adapter"
-    ),
-    "bambu_cli.printables.adapter": ("internal; the public names are re-exported from bambu_cli.printables"),
-}
+SEALED: dict[str, str] = {}
 
 
 def unit_of(module: str) -> str | None:
@@ -183,8 +177,8 @@ def import_targets(file: Path, node: ast.AST) -> list[str]:
 
     A ``from`` import names a base *and* a list of names, and a name can be a
     submodule: ``from bambu_cli import protocols`` binds ``bambu_cli.protocols``
-    and ``from bambu_cli.printables import client`` binds the sealed
-    ``bambu_cli.printables.client``. Judging the base alone let both sail past
+    and ``from bambu_cli.slicer import estimate`` binds the sealed
+    ``bambu_cli.slicer.estimate``. Judging the base alone let both sail past
     the checker (the base of the first is the bare package, which owns no
     unit). So yield the base and every ``base.name``; a name that is a plain
     function rather than a module still maps to the same unit as its base, so

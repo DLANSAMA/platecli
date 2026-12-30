@@ -2,7 +2,7 @@
 
 Before the 2026-09-22 fix the payload always said ``Metadata/plate_1.gcode``.
 A pre-sliced project whose only sliced plate is plate 2 (common for
-multi-plate Printables/Bambu Studio downloads) failed on the printer, and a 3MF
+multi-plate Bambu Studio exports) failed on the printer, and a 3MF
 with no sliced plate at all was uploaded and sent to print anyway.
 """
 

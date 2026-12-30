@@ -18,7 +18,7 @@ class RemoteFile:
 
 @dataclass(frozen=True)
 class CatalogFile:
-    """One entry in a `--list-files` catalog (Printables model or ZIP archive)."""
+    """One entry in a `--list-files` catalog (ZIP archive or single file)."""
 
     index: int = spec(required=True, minimum=1)
     name: str = spec(required=True, min_length=1)
@@ -103,7 +103,7 @@ class FileList(Contract):
     schema_name: ClassVar[str] = "file_list"
     schema_title: ClassVar[str] = "platecli --list-files catalog envelope"
     schema_description: ClassVar[str] = (
-        "Lists all supported model/print files inside a Printables model page or ZIP archive. "
+        "Lists all supported model/print files inside a ZIP archive. "
         "Pass any entry's name, archive_path, or 1-based index to --file."
     )
 
@@ -111,7 +111,6 @@ class FileList(Contract):
     command: Literal["download", "job", "send"]
     action: Literal["list_files"]
     source: str = spec(required=True, min_length=1)
-    source_kind: Literal["printables", "zip", "file"] = spec(required=True)
+    source_kind: Literal["zip", "file"] = spec(required=True)
     count: int = spec(required=True, minimum=0)
     files: list[CatalogFile] = spec(required=True, default_factory=list)
-    title: str | None = None

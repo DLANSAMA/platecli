@@ -1,4 +1,4 @@
-"""Targeted regression tests for download, printables, slicer, job, and path fixes."""
+"""Targeted regression tests for download, slicer, job, and path fixes."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ from bambu_cli.context import RuntimeContext
 from tests.bambu_test_base import model_context
 from bambu_cli.download.downloader import _cmd_download
 from bambu_cli.download.extract import _extract_zip_model
-from bambu_cli.download.html_links import _resolve_html_model_link
 from bambu_cli.download.naming import (
     _download_filename_with_extension,
     _download_target_filename,
@@ -30,7 +29,6 @@ from bambu_cli.errors import BambuError, FileError
 from bambu_cli.job import JobSteps, _run_job
 from bambu_cli.job.predict import _predicted_url_remote_name
 from bambu_cli.paths import exception_for_message
-from bambu_cli.printables import client as printables_client
 from bambu_cli.slicer import cmd_slice
 from bambu_cli.slicer.options import _is_finite_number, _validate_slice_options
 from tests.bambu_test_base import settings_ctx
@@ -108,28 +106,6 @@ def test_download_filename_with_extension_utf8_and_trailing_dots():
     assert target.endswith(".stl")
 
 
-# ---------------------------------------------------------------------------
-# 2. html_links._NON_MODEL_WEB_EXTENSIONS
-# ---------------------------------------------------------------------------
-
-
-def test_html_links_ignores_hint_on_non_model_web_extensions():
-    html = b'<a href="/page.html" data-download-url="/dl?id=1" data-filename="cube.stl">dl</a>'
-    url, name = _resolve_html_model_link(html, "https://example.com/models/1")
-    assert url == "https://example.com/dl?id=1"
-    assert name == "cube.stl"
-
-
-def test_html_links_ignores_hint_on_css_js_json_but_keeps_php_and_extensionless():
-    html = (
-        b'<a href="/app.js" data-filename="bad.stl">js</a>'
-        b'<a href="/style.css" data-filename="bad.stl">css</a>'
-        b'<a href="/meta.json" data-filename="bad.stl">json</a>'
-        b'<a href="/download.php?id=9" data-filename="good.stl">php</a>'
-    )
-    url, name = _resolve_html_model_link(html, "https://example.com/")
-    assert url == "https://example.com/download.php?id=9"
-    assert name == "good.stl"
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +188,6 @@ def test_download_preserve_archive_oserror_removes_target_placeholder(tmp_path, 
     extracted = _cmd_download(
         args,
         opener_factory=lambda: _FakeOpener(_handler),
-        resolve_printables=lambda u: (None, None),
     )
     assert os.path.exists(extracted)
     assert not (tmp_path / "bundle.zip").exists()
@@ -238,59 +213,10 @@ def test_cmd_download_keyboard_interrupt_cleans_partial_and_reserved(tmp_path):
         _cmd_download(
             args,
             opener_factory=lambda: _FakeOpener(_handler),
-            resolve_printables=lambda u: (None, None),
         )
     assert list(tmp_path.iterdir()) == []
 
 
-# ---------------------------------------------------------------------------
-# 5. printables/client.py _entry_file_size null fileSize safety
-# ---------------------------------------------------------------------------
-
-
-def test_entry_file_size_handles_null_and_invalid_values():
-    assert printables_client._entry_file_size({}) == 0
-    assert printables_client._entry_file_size({"fileSize": None}) == 0
-    assert printables_client._entry_file_size({"fileSize": True}) == 0
-    assert printables_client._entry_file_size({"fileSize": -5}) == 0
-    assert printables_client._entry_file_size({"fileSize": "123"}) == 0
-    assert printables_client._entry_file_size({"fileSize": float("nan")}) == 0
-    assert printables_client._entry_file_size({"fileSize": float("inf")}) == 0
-    assert printables_client._entry_file_size({"fileSize": 2048.9}) == 2048
-
-
-def test_printables_get_file_info_tolerates_null_filesize(monkeypatch):
-    payload_stls = {
-        "data": {
-            "print": {
-                "name": "Null Size Model",
-                "stls": [
-                    {"id": "1", "name": "a.stl", "fileSize": None},
-                    {"id": "2", "name": "b.stl", "fileSize": 4096},
-                ],
-                "gcodes": [],
-            }
-        }
-    }
-    monkeypatch.setattr(printables_client, "_post_graphql", lambda *a, **k: payload_stls)
-    fid, ftype, fname = printables_client.get_file_info("99", {}, None)
-    assert (fid, ftype, fname) == ("2", "stl", "b.stl")
-
-    payload_3mf = {
-        "data": {
-            "print": {
-                "name": "Null 3MF Model",
-                "stls": [],
-                "gcodes": [
-                    {"id": "3", "name": "plate.3mf", "fileSize": None},
-                    {"id": "4", "name": "plate2.3mf", "fileSize": 8192},
-                ],
-            }
-        }
-    }
-    monkeypatch.setattr(printables_client, "_post_graphql", lambda *a, **k: payload_3mf)
-    fid, ftype, fname = printables_client.get_file_info("99", {}, None)
-    assert (fid, ftype, fname) == ("4", "gcode", "plate2.3mf")
 
 
 # ---------------------------------------------------------------------------

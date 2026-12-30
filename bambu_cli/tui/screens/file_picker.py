@@ -1,4 +1,4 @@
-"""File picker modal for multi-file Printables pages and ZIP archives."""
+"""File picker modal for multi-file ZIP archives."""
 
 from __future__ import annotations
 
@@ -32,11 +32,7 @@ class FilePickerModal(ModalScreen[CatalogEntry | None]):
         self.query_one("#file-picker-set", RadioSet).focus()
 
     def compose(self) -> ComposeResult:
-        title = (
-            f"Choose a file from {display_safe(self._catalog.title)}"
-            if self._catalog.title
-            else f"Choose a file ({len(self._catalog.entries)} found)"
-        )
+        title = f"Choose a file ({len(self._catalog.entries)} found)"
         default_entry = self._catalog.default_entry
         yield FormScroll(
             Static(title, id="file-picker-title", markup=False),

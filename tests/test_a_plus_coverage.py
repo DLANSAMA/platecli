@@ -789,7 +789,7 @@ def test_download_html_page_has_no_model_link(tmp_path):
         patch("bambu_cli.download.downloader._reject_unsupported_download_extension"),
         pytest.raises(BambuError),
     ):
-        _cmd_download(args, opener_factory=lambda: Opener(), resolve_printables=lambda u: (u, None))
+        _cmd_download(args, opener_factory=lambda: Opener())
 
 
 def test_mqtt_facade_all_is_frozen():

@@ -373,40 +373,31 @@ def test_redirect_missing_location_raises_http_error_through_opener():
     assert excinfo.value.code == 302
 
 
-def test_redirect_cross_host_updates_user_agent_only_when_present():
+def test_redirect_never_rewrites_the_user_agent():
+    """One identifying User-Agent for every host: a redirect leaves whatever the caller set."""
     handler = SafeHTTPRedirectHandler()
+    ua = netsafety.platecli_user_agent()
 
-    # Generic host -> Printables API host switches UA to honest platecli token.
-    req_with_ua = urllib.request.Request("https://cdn.example.com/a.stl", headers={"User-Agent": "CustomUA/1.0"})
-    out1 = handler.redirect_request(req_with_ua, None, 302, "Found", {}, "https://api.printables.com/model.stl")
-    assert out1 is not None
-    assert out1.get_header("User-agent") == netsafety.platecli_user_agent()
-
-    # Printables API host -> generic host switches UA to browser-shaped default.
-    req_api = urllib.request.Request(
-        "https://api.printables.com/a.stl",
-        headers={"User-Agent": netsafety.platecli_user_agent()},
-    )
-    out2 = handler.redirect_request(req_api, None, 302, "Found", {}, "https://files.other.example/a.stl")
-    assert out2 is not None
-    assert out2.get_header("User-agent") == netsafety._default_user_agent()
+    req = urllib.request.Request("https://cdn.example.com/a.stl", headers={"User-Agent": ua})
+    cross = handler.redirect_request(req, None, 302, "Found", {}, "https://files.other.example/a.stl")
+    assert cross is not None
+    assert cross.get_header("User-agent") == ua
 
     # Without an initial User-Agent header, redirect does not invent one.
     req_no_ua = urllib.request.Request("https://cdn.example.com/a.stl")
-    out3 = handler.redirect_request(req_no_ua, None, 302, "Found", {}, "https://api.printables.com/model.stl")
-    assert out3 is not None
-    assert not out3.has_header("User-agent")
-
-    # Same-host redirect preserves the caller's custom User-Agent untouched.
-    req_same = urllib.request.Request("https://cdn.example.com/a.stl", headers={"User-Agent": "CustomUA/1.0"})
-    out4 = handler.redirect_request(req_same, None, 302, "Found", {}, "https://cdn.example.com/b.stl")
-    assert out4 is not None
-    assert out4.get_header("User-agent") == "CustomUA/1.0"
+    out = handler.redirect_request(req_no_ua, None, 302, "Found", {}, "https://files.other.example/a.stl")
+    assert out is not None
+    assert not out.has_header("User-agent")
 
 
-def test_user_agent_for_url_exact_host_match_prevents_lookalike():
-    assert netsafety.user_agent_for_url("https://api.printables.com/graphql/") == netsafety.platecli_user_agent()
-    assert netsafety.user_agent_for_url("https://printables.com.evil.example/x.stl") == netsafety._default_user_agent()
+def test_platecli_user_agent_is_the_only_one_and_is_not_browser_shaped():
+    ua = netsafety.platecli_user_agent()
+    assert ua.startswith("platecli/")
+    assert netsafety.PROJECT_URL in ua
+    for browser_word in ("Mozilla", "Chrome", "Safari", "AppleWebKit"):
+        assert browser_word not in ua
+    assert not hasattr(netsafety, "_default_user_agent")
+    assert not hasattr(netsafety, "user_agent_for_url")
 
 
 def test_host_of_and_origin_of_handle_invalid_inputs():
@@ -446,7 +437,7 @@ def test_polite_open_succeeds_on_final_retry_and_sleeps_exact_delays(monkeypatch
     hdrs1["Retry-After"] = "1.5"
     hdrs2 = email.message.Message()
     hdrs2["Retry-After"] = "-4"  # clamped to 0.0
-    err1 = urllib.error.HTTPError("https://example.com/a", 429, "limit", hdrs1, None)
+    err1 = urllib.error.HTTPError("https://example.com/a", 503, "limit", hdrs1, None)
     err2 = urllib.error.HTTPError("https://example.com/a", 503, "busy", hdrs2, None)
     sentinel = object()
 
@@ -599,7 +590,7 @@ def test_polite_open_throttles_same_host_and_tolerates_missing_full_url(monkeypa
     assert polite_open(opener, object(), timeout=5.0, sleep=slept.append) == "ok"
 
 
-def test_polite_open_logs_rate_limit_warning_with_host_or_server_fallback(monkeypatch):
+def test_polite_open_logs_busy_warning_with_host_or_server_fallback(monkeypatch):
     monkeypatch.setattr(netsafety, "MIN_HOST_REQUEST_INTERVAL", 0.0)
     warnings = []
 
@@ -609,14 +600,14 @@ def test_polite_open_logs_rate_limit_warning_with_host_or_server_fallback(monkey
 
     hdrs = email.message.Message()
     hdrs["Retry-After"] = "2"
-    err_host = urllib.error.HTTPError("https://api.printables.com/graphql/", 429, "limit", hdrs, None)
+    err_host = urllib.error.HTTPError("https://api.example.com/graphql/", 503, "limit", hdrs, None)
     opener = MagicMock()
     opener.open.side_effect = [err_host, "ok"]
 
     set_logger(_Recorder())
     try:
         assert (
-            polite_open(opener, urllib.request.Request("https://api.printables.com/graphql/"), sleep=lambda _: None)
+            polite_open(opener, urllib.request.Request("https://api.example.com/graphql/"), sleep=lambda _: None)
             == "ok"
         )
         err_no_host = urllib.error.HTTPError("https://example.com/", 503, "busy", hdrs, None)
@@ -627,8 +618,8 @@ def test_polite_open_logs_rate_limit_warning_with_host_or_server_fallback(monkey
 
     assert len(warnings) == 2
     assert isinstance(warnings[0], str)
-    assert "api.printables.com" in warnings[0]
-    assert "429" in warnings[0]
+    assert "api.example.com" in warnings[0]
+    assert "503" in warnings[0]
     assert "server" not in warnings[0].lower()
 
     assert isinstance(warnings[1], str)

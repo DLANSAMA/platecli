@@ -3,7 +3,7 @@
 # Requires: vhs, an installed `plate` in .venv/bin WITH the tui extra
 # (uv pip install -e '.[tui]'), OrcaSlicer configured, and 3dbenchy.stl in the
 # repo root (the README's example model; *.stl is gitignored):
-#   plate download "https://www.printables.com/model/3161-3d-benchy" --output .
+#   (download a Benchy STL in a browser and save it there)
 # Uses `--sim` so it shows populated AMS tray cards, the two-column Prepare
 # screen, the interactive Orientation editor (ctrl+b), and the sliced result (pose
 # drawing, time and filament) without needing a live printer.

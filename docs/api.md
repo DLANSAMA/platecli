@@ -435,6 +435,22 @@ Schema: [`download.json`](schemas/download.json).
 Archive downloads may also include `archive_entry`. Errors redact `source` /
 `download_url`. Private IPs are refused unless `--allow-private-ips`.
 
+`download`, `job` and `send` never fetch from a model-sharing site (Printables,
+MakerWorld, Thingiverse, Thangs, Cults, MyMiniFactory, Creality Cloud, or any
+subdomain). Such a link, also with `--dry-run` or `--list-files`, fails before any
+network access with exit `5`, `"failed_step": "validate"` and
+`"detail": {"cause": "manual_download_required", "site": "Printables", "page_url": "...", "next_step": "plate job <path of the downloaded file>"}`.
+A redirect that lands on one of those sites fails the same way. Other `detail.cause`
+values on a URL download: `site_refused` (the server answered 401, 403 or 429; not
+retried; `http_status`, and `retry_after` when sent), `not_a_file` (the address is a
+web page), `insecure_redirect` (https redirected to http), `download_deadline`
+(exit `2`; the whole download took longer than the 60 second download timeout plus
+the size limit at 128 KiB/s).
+
+`--list-files` (a [`file_list.json`](schemas/file_list.json) envelope) lists the
+files of a ZIP. Its `source_kind` is `zip` or `file`; the `printables` value and the
+`title` field were removed.
+
 ### `config`
 
 `config show`, `config validate`, `config list`, `config use`, and `config remove`
@@ -565,7 +581,7 @@ Print-start errors worth branching on:
   `--upload-only`). A `job` / `send` without `--confirm` that has to slice is refused
   with exit `1` and `"failed_step": "slice"`, also before any download, slice or upload,
   and `--dry-run` predicts it. The exceptions are a `.3mf`, a ZIP holding a `.3mf`, and
-  a URL whose path names no model file (a Printables page, an `?id=` link): their
+  a URL whose path names no model file (an `?id=` link): their
   contents are unknown until the download or extraction, so one that needs slicing is
   refused after it.
 - Developer Mode off: exit `4`, `"failed_step": "print"`, `"printed": false` and
@@ -671,7 +687,7 @@ sending the image to a user.
   - `--upload-timeout <seconds>`
 - **Security & confinement**:
   - `--allow-private-ips`: opt in to private/LAN model fetches (default deny). Not sticky config.
-  - `--max-download-mb`: size cap for URL download and ZIP members (default 2048).
+  - `--max-download-mb`: size cap for URL download and ZIP members (default 2048). A URL download also has an overall deadline: the 60 second download timeout plus the size limit at 128 KiB/s (exit `2`, `"detail": {"cause": "download_deadline"}`).
 - **Simulation**:
   - `--sim`: no real printer traffic for supported paths.
 

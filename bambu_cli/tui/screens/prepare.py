@@ -57,8 +57,10 @@ from bambu_cli.interactive.core import (
     feed_line,
     make_workdir,
     match_ams_tray_for_material,
+    model_site_for_source,
     needs_catalog_inspection,
     normalize_source_text,
+    open_page_in_browser,
     slicer_preflight_problem,
     source_requires_slicing,
     state_matches_prepare_inputs,
@@ -1005,7 +1007,12 @@ class PrepareScreen(Screen):
             self.query_one("#orient-summary", Static).update(_PRESLICED_ORIENT_CAVEAT)
             self.app.notify(_PRESLICED_ORIENT_CAVEAT, severity="warning")
             return
-        source, error = validate_source(self.query_one("#source-input", Input).value)
+        raw = self.query_one("#source-input", Input).value
+        site = model_site_for_source(raw)
+        if site is not None:
+            self._offer_model_site(site.name, raw)
+            return
+        source, error = validate_source(raw)
         if source is None:
             apply_form_errors(
                 self,
@@ -1322,11 +1329,37 @@ class PrepareScreen(Screen):
 
     # --- prepare ------------------------------------------------------------
 
+    def _offer_model_site(self, site_name: str, raw: str) -> None:
+        """A model-site link is never downloaded: offer the page, then ask for the downloaded file."""
+        from bambu_cli.tui.screens.open_page import OpenPageModal
+
+        apply_form_errors(self, [], "#source-error", _TRACKED_ERROR_IDS)
+        self.app.push_screen(OpenPageModal(site_name), partial(self._model_site_answered, raw))
+
+    def _model_site_answered(self, raw: str, open_it: bool | None) -> None:
+        if self._left_screen:
+            return
+        if open_it:
+            from bambu_cli.download import _normalize_url_input
+
+            if not open_page_in_browser(self._deps.get_steps(), _normalize_url_input(raw.strip())):
+                self.app.notify("Could not open a browser. Open the page yourself.", severity="warning")
+        source_input = self.query_one("#source-input", Input)
+        source_input.value = ""
+        self.query_one("#prepare-status", Static).update(
+            'Download the file in your browser, then paste its path in "Model source" and press "Prepare".'
+        )
+        source_input.focus()
+
     def start_prepare(self) -> None:
         """Validate the source, check for multiple files if needed, then run the pipeline."""
         if self._preparing or self._fetching or self._inspecting:
             return
         raw = self.query_one("#source-input", Input).value
+        site = model_site_for_source(raw)
+        if site is not None:
+            self._offer_model_site(site.name, raw)
+            return
         source, error = validate_source(raw)
         if source is None:
             apply_form_errors(

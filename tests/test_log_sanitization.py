@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import http.server
 import io
 import json
 import logging
-import subprocess
 import sys
-import threading
 import types
 import urllib.error
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -27,7 +23,6 @@ from bambu_cli.logging_utils import (
     sanitize_log_text,
     set_logger,
 )
-from bambu_cli.printables import PrintablesAdapter
 from bambu_cli.protocols import mqtt_print
 from tests.bambu_test_base import _test_printer
 
@@ -199,128 +194,11 @@ def test_safe_log_error_fallback_sanitizes_control_and_bidi_chars(capsys):
 # ---------------------------------------------------------------------------
 
 
-def test_cli_download_neutralizes_html_link_control_and_bidi_bytes(tmp_path):
-    html_body = (
-        b"<!doctype html><html><body>"
-        b'<a href="/download" download="%1b[31mCANARY_ESC%1b[0m_%c2%9b31mCANARY_C1_%e2%80%aeCANARY_BIDI.stl">'
-        b"Download</a>"
-        b"</body></html>"
-    )
-    stl_body = Path("tests/fixtures/cube.stl").read_bytes()
-
-    class _Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path == "/download":
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(len(stl_body)))
-                self.end_headers()
-                self.wfile.write(stl_body)
-            else:
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(html_body)))
-                self.end_headers()
-                self.wfile.write(html_body)
-
-        def log_message(self, _format, *_args):
-            return
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "scripts/bambu.py",
-                "--allow-private-ips",
-                "download",
-                f"http://127.0.0.1:{port}/",
-                "--output",
-                str(tmp_path),
-            ],
-            capture_output=True,
-            timeout=30,
-        )
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
-    assert b"Found model file link on page:" in proc.stderr
-    assert b"\x1b[31mCANARY_ESC\x1b[0m" not in proc.stderr
-    assert "\x9b31mCANARY_C1".encode() not in proc.stderr
-    assert "\u202eCANARY_BIDI".encode() not in proc.stderr
-
 
 # ---------------------------------------------------------------------------
 # Hardened call sites with a custom logger backend (via set_logger)
 # ---------------------------------------------------------------------------
 
-
-def test_downloader_html_link_sanitized_for_custom_logger(tmp_path):
-    from bambu_cli.download.downloader import _cmd_download
-
-    html_body = (
-        b"<!doctype html><html><body>"
-        b'<a href="/download" download="%1b[31mCANARY_ESC%1b[0m_%c2%9b31mCANARY_C1_%e2%80%aeCANARY_BIDI.stl">'
-        b"Download</a>"
-        b"</body></html>"
-    )
-    stl_body = Path("tests/fixtures/cube.stl").read_bytes()
-
-    class _FakeResp:
-        def __init__(self, body: bytes, content_type: str, final_url: str):
-            self._buf = io.BytesIO(body)
-            self.headers = {"Content-Type": content_type, "Content-Length": str(len(body))}
-            self._url = final_url
-
-        def read(self, n=-1):
-            return self._buf.read(n)
-
-        def getheader(self, name, default=None):
-            return self.headers.get(name, default)
-
-        def geturl(self):
-            return self._url
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc):
-            return False
-
-    responses = [
-        _FakeResp(html_body, "text/html; charset=utf-8", "https://example.com/"),
-        _FakeResp(stl_body, "application/octet-stream", "https://example.com/download"),
-    ]
-    opener = MagicMock()
-    opener.open.side_effect = lambda _req, timeout=None: responses.pop(0)
-
-    rec = _RecordingLogger()
-    set_logger(rec)
-    try:
-        args = SimpleNamespace(
-            url="https://example.com/",
-            output=str(tmp_path),
-            json=False,
-            allow_private_ips=False,
-            max_download_mb=10,
-        )
-        with patch("bambu_cli.download.downloader.build_safe_opener", return_value=opener):
-            _cmd_download(args)
-    finally:
-        reset_logger()
-
-    joined = "\n".join(msg for _, msg in rec.messages)
-    assert "Found model file link on page:" in joined
-    assert "CANARY_ESC" in joined
-    assert "CANARY_C1" in joined
-    assert "CANARY_BIDI" in joined
-    _assert_no_unsafe_sequences(joined)
 
 
 def test_downloader_http_error_reason_sanitized_for_custom_logger(tmp_path):
@@ -358,82 +236,6 @@ def test_downloader_http_error_reason_sanitized_for_custom_logger(tmp_path):
     assert "CANARY_ESC" in joined
     _assert_no_unsafe_sequences(joined)
 
-
-def test_printables_client_sanitizes_names_and_errors_for_custom_logger():
-    class _FakeResp:
-        def __init__(self, body):
-            self._body = json.dumps(body).encode()
-
-        def read(self, *_args):
-            return self._body
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc):
-            return False
-
-    class _FakeOpener:
-        def __init__(self, *responses):
-            self._queue = list(responses)
-
-        def open(self, _req, timeout=None):
-            return _FakeResp(self._queue.pop(0))
-
-    rec = _RecordingLogger()
-    set_logger(rec)
-    try:
-        # 1) Multi-STL selection + refused download link error message
-        opener1 = _FakeOpener(
-            {
-                "data": {
-                    "print": {
-                        "name": f"Model {_COMBINED_PAYLOAD}",
-                        "stls": [
-                            {"id": "1", "name": f"small_{_ESC_CANARY}.stl", "fileSize": 1024},
-                            {"id": "2", "name": f"big_{_C1_CANARY}_{_BIDI_CANARY}.stl", "fileSize": 4096},
-                        ],
-                        "gcodes": [],
-                    }
-                }
-            },
-            {
-                "data": {
-                    "getDownloadLink": {
-                        "ok": False,
-                        "errors": [{"field": "id", "messages": [f"denied {_COMBINED_PAYLOAD}"]}],
-                    }
-                }
-            },
-        )
-        res1 = PrintablesAdapter(opener_factory=lambda: opener1).resolve("https://www.printables.com/model/123-demo")
-        assert not res1.ok
-
-        # 2) 3MF fallback logging + GraphQL top-level error
-        opener2 = _FakeOpener(
-            {
-                "data": {
-                    "print": {
-                        "name": f"Fallback {_ESC_CANARY}",
-                        "stls": [],
-                        "gcodes": [{"id": "3", "name": f"plate_{_BIDI_CANARY}.3mf", "fileSize": 2048}],
-                    }
-                }
-            },
-            {"errors": [{"message": f"gql_err {_COMBINED_PAYLOAD}"}], "data": None},
-        )
-        res2 = PrintablesAdapter(opener_factory=lambda: opener2).resolve("https://www.printables.com/model/456-demo")
-        assert not res2.ok
-    finally:
-        reset_logger()
-
-    joined = "\n".join(msg for _, msg in rec.messages)
-    assert "Model:" in joined
-    assert "Using STL:" in joined
-    assert "Using 3MF:" in joined
-    assert "Printables refused the download link:" in joined
-    assert "Printables API returned an error" in joined
-    _assert_no_unsafe_sequences(joined)
 
 
 def test_doctor_sanitizes_logged_model_and_firmware_but_preserves_json_fields(tmp_path):

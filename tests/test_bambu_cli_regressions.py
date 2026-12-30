@@ -302,14 +302,14 @@ def test_c_record_download_success_importable():
 
 
 def test_c_cmd_download_references_record_download_success_without_nameerror():
-    """The _cmd_download body must reference a *resolvable* name.
+    """The download run must reference a *resolvable* name.
 
     The original bug was a bare NameError on `_record_download_success` at runtime.
     Assert (1) the symbol appears in the function source and (2) it is importable
     exactly the way the fix imports it (function-scope import)."""
     from bambu_cli.download import downloader as downloader_mod
 
-    src = inspect.getsource(downloader_mod._cmd_download)
+    src = inspect.getsource(downloader_mod._DownloadRun._record)
     assert "_record_download_success" in src, "download path should call _record_download_success"
     ns = {}
     exec("from bambu_cli.utils import _record_download_success", ns)

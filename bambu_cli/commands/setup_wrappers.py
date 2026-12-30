@@ -11,8 +11,8 @@ def cmd_setup(args):
 def cmd_download(args, **collaborators):
     """Download a model file from a remote URL.
 
-    Optional keyword collaborators (``opener_factory``, ``resolve_printables``,
-    ``noncolliding_path``) are forwarded to the download implementation for tests.
+    Optional keyword collaborators (``opener_factory``, ``noncolliding_path``,
+    ``clock``) are forwarded to the download implementation for tests.
     """
     from bambu_cli.download.downloader import _cmd_download
 

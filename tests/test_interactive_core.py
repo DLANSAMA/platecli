@@ -862,7 +862,7 @@ def test_source_requires_slicing_classifies_local_and_url_sources(tmp_path):
     assert core.source_requires_slicing(str(archive)) is False
     assert core.source_requires_slicing("https://example.com/benchy.stl") is True
     assert core.source_requires_slicing("https://example.com/benchy.gcode.3mf") is False
-    assert core.source_requires_slicing("https://www.printables.com/model/3161-3d-benchy") is False
+    assert core.source_requires_slicing("https://example.com/files/3dbenchy") is False
 
 
 def test_ams_readers_and_detectors_forward_retries_zero(tmp_path, monkeypatch):

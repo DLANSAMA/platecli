@@ -531,8 +531,7 @@ any download, slice or upload, with exit `1` and, under `--json`,
 A `plate job` / `plate send` without `--confirm` that has to slice is refused
 with exit `1` and `"failed_step": "slice"`, also before any download, slice or
 upload, and `--dry-run` predicts it. The exceptions are a `.3mf`, a ZIP holding
-a `.3mf`, and a URL whose path names no model file (a Printables page, an `?id=`
-link): their contents are unknown until the download or extraction, so one that
+a `.3mf`, and a URL whose path names no model file (an `?id=` link): their contents are unknown until the download or extraction, so one that
 needs slicing is refused after it.
 
 `plate preflight` shows the same limit as a non-fatal warning. What still works:

@@ -36,6 +36,7 @@ from bambu_cli.constants import (
 from bambu_cli.errors import BambuError, abort
 from bambu_cli.gcode_limits import FileFingerprint, HeaterSummary, inspect_archive_heaters
 from bambu_cli.interactive.presets import parse_args_or_abort, preset_to_job_args
+from bambu_cli.model_sites import ModelSite, manual_download_prompt, model_site_for_url
 from bambu_cli.operation import OperationCancelled, OperationControl, call_with_control
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
@@ -185,7 +186,7 @@ class WizardState:
     # The ``orientation`` object the slice reported (contracts.Orientation
     # fields), or None when nothing was sliced or the slicer did not say.
     orientation_summary: dict | None = None
-    # File chosen from a multi-file Printables page or ZIP archive (None = default).
+    # File chosen from a multi-file ZIP archive (None = default).
     selected_file: str | None = None
     # Single-pass 3MF inspection captured from slicing (or preview_rows for a
     # pre-sliced 3MF) and forwarded to cmd_job / cmd_upload via build_job_namespace.
@@ -284,6 +285,12 @@ def _default_list_files() -> Callable[..., Any]:
     return inspect_source_catalog
 
 
+def _default_open_url() -> Callable[..., Any]:
+    import webbrowser
+
+    return webbrowser.open
+
+
 @dataclass
 class GoSteps:
     """Injectable pipeline collaborators for the wizard (mirrors ``JobSteps``)."""
@@ -294,6 +301,7 @@ class GoSteps:
     job: Callable[..., Any] | None = None
     ams_material: Callable[..., Any] | None = None
     list_files: Callable[..., Any] | None = None
+    open_url: Callable[..., Any] | None = None
 
     def _resolve(
         self, value: Callable[..., Any] | None, factory: Callable[[], Callable[..., Any]]
@@ -317,6 +325,9 @@ class GoSteps:
 
     def get_list_files(self) -> Callable[..., Any]:
         return self._resolve(self.list_files, _default_list_files)
+
+    def get_open_url(self) -> Callable[..., Any]:
+        return self._resolve(self.open_url, _default_open_url)
 
 
 # ---------------------------------------------------------------------------
@@ -347,6 +358,9 @@ def validate_source(raw: str) -> tuple[str | None, str | None]:
             _validate_http_url_or_exit(source)
         except BambuError as exc:
             return None, str(exc) or "That URL is not valid."
+        site = model_site_for_url(source)
+        if site is not None:
+            return None, manual_download_prompt(site)
         return source, None
 
     # Local path.
@@ -360,6 +374,30 @@ def validate_source(raw: str) -> tuple[str | None, str | None]:
         supported = ", ".join(SUPPORTED_SOURCE_EXTS)
         return None, f"Unsupported file type '{ext or 'none'}'. Supported: {supported}"
     return source, None
+
+
+def model_site_for_source(raw: str | None) -> ModelSite | None:
+    """The model site a pasted link points at, else None. Offline; never raises."""
+    from bambu_cli.download import _normalize_url_input
+
+    value = (raw or "").strip()
+    if not value:
+        return None
+    return model_site_for_url(_normalize_url_input(value))
+
+
+def open_page_in_browser(steps: Any, url: str) -> bool:
+    """Open *url* in the user's browser, only ever called after they asked for it.
+
+    ``steps`` supplies the opener (``GoSteps.get_open_url``) so tests inject a
+    fake. Returns False when no browser could be started; never raises.
+    """
+    getter = getattr(steps, "get_open_url", None)
+    opener = getter() if callable(getter) else _default_open_url()
+    try:
+        return bool(opener(url))
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -713,7 +751,7 @@ def source_requires_slicing(source: str | None) -> bool:
     """Return True when ``source`` is a local sliceable file or known-sliceable URL.
 
     Archives (``.zip``), ``.3mf`` URLs, and extensionless URLs (such as
-    Printables pages) cannot be judged until fetched, so this returns False for
+    ``?id=`` links) cannot be judged until fetched, so this returns False for
     them and lets the prepare pipeline decide after download/extraction.
     """
     from urllib.parse import urlparse
@@ -857,15 +895,12 @@ def run_prepare_pipeline(
 
 
 def needs_catalog_inspection(source: str) -> bool:
-    """True when *source* may contain multiple selectable files (Printables page or ZIP)."""
+    """True when *source* may contain multiple selectable files (a ZIP)."""
     from bambu_cli.download import _is_archive_download, _is_http_url
     from bambu_cli.download.naming import _file_extension
-    from bambu_cli.printables import is_printables_url
 
     if not source:
         return False
-    if is_printables_url(source):
-        return True
     if _is_http_url(source):
         return _is_archive_download(source)
     return _file_extension(_expand_path(source)) in ARCHIVE_DOWNLOAD_EXTENSIONS

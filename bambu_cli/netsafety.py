@@ -1,12 +1,12 @@
 """SSRF-safe HTTP layer: safe opener construction, per-hop IP validation,
-DNS caching, and redirect hop limiting. No dependency on Printables/model
-selection logic — this module is purely network-safety plumbing shared by
-the download and printables packages."""
+DNS caching, and redirect hop limiting. No dependency on model selection
+logic — this module is purely network-safety plumbing for the download
+package. Every request says who it is: ``platecli/<version> (+<project url>)``.
+"""
 
 import functools
 import http.client
 import ipaddress
-import platform
 import socket
 import threading
 import time
@@ -14,8 +14,11 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
+from bambu_cli.constants import EXIT_COMMAND_ERROR
+from bambu_cli.errors import BambuError
 from bambu_cli.jsonio import redact_url_credentials as _redact_url_credentials
 from bambu_cli.logging_utils import logger
+from bambu_cli.model_sites import manual_download_error, model_site_for_url
 
 _dns_cache: dict = {}
 _dns_cache_lock = threading.Lock()
@@ -215,15 +218,15 @@ class SafeHTTPRedirectHandler(urllib.request.HTTPRedirectHandler):
             # only reaches its own ``fp.read(); fp.close()`` afterwards, so
             # raising here means nothing else ever closes fp -- the 3xx
             # response's socket would be left for the garbage collector.
-            if fp is not None:
-                try:
-                    fp.close()
-                except Exception:
-                    pass
+            _close_quietly(fp)
             raise urllib.error.URLError(
                 f"Too many redirects: exceeded the {MAX_DOWNLOAD_REDIRECT_HOPS}-hop "
                 f"limit while fetching {_redact_url_credentials(req.full_url)}"
             )
+        refusal = redirect_refusal(req.full_url, newurl)
+        if refusal is not None:
+            _close_quietly(fp)
+            raise refusal
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is not None:
             new_req._bambu_redirect_hops = hop_count  # type: ignore[attr-defined]
@@ -231,15 +234,47 @@ class SafeHTTPRedirectHandler(urllib.request.HTTPRedirectHandler):
                 # urllib copies every request header onto the redirected
                 # request, whatever host, scheme, or port it names. Credentials
                 # scoped to the first origin must not follow a redirect across a
-                # scheme, host, or port change (e.g. https -> http downgrade).
+                # scheme, host, or port change.
                 for name in CROSS_HOST_STRIPPED_HEADERS:
                     new_req.remove_header(name)
-            if _host_of(newurl) != _host_of(req.full_url) and req.has_header("User-agent"):
-                # User-Agent policy is per host (honest token for first-party
-                # API hosts, browser-shaped elsewhere), so re-pick it for the
-                # host we are actually about to talk to.
-                new_req.add_header("User-Agent", user_agent_for_url(newurl))
         return new_req
+
+
+def _close_quietly(fp) -> None:
+    if fp is None:
+        return
+    try:
+        fp.close()
+    except Exception:
+        pass
+
+
+def redirect_refusal(from_url, to_url) -> BambuError | None:
+    """The error for a redirect platecli must not follow, or None when it may.
+
+    Refused before the next request is made:
+
+    * a downgrade from https to http, which would send the rest of the
+      download in the clear;
+    * a landing page on a model site, which a person has to open themselves.
+    """
+    from_scheme, _, _ = _origin_of(from_url)
+    to_scheme, _, _ = _origin_of(to_url)
+    if from_scheme == "https" and to_scheme == "http":
+        return BambuError(
+            "The server tried to redirect this download from https to plain http, so platecli stopped. "
+            "Use an https address that serves the file directly.",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="download",
+            detail={
+                "cause": "insecure_redirect",
+                "from_url": _redact_url_credentials(from_url),
+                "to_url": _redact_url_credentials(to_url),
+            },
+        )
+    if model_site_for_url(to_url) is not None:
+        return manual_download_error(to_url)
+    return None
 
 
 class SafeHTTPHandler(urllib.request.HTTPHandler):
@@ -259,23 +294,10 @@ class SafeHTTPSHandler(urllib.request.HTTPSHandler):
 
 PROJECT_URL = "https://github.com/DLANSAMA/platecli"
 
-# Hosts we speak to as a first-party API client: identify honestly, never
-# impersonate a browser, never forge browser-only headers. Exact-host matching
-# (not suffix matching) so a lookalike such as "printables.com.evil.example"
-# can never inherit the first-party policy.
-HONEST_UA_HOSTS = frozenset(
-    {
-        "api.printables.com",
-        "files.printables.com",
-        "printables.com",
-        "www.printables.com",
-    }
-)
-
 
 @functools.lru_cache(maxsize=1)
 def platecli_user_agent() -> str:
-    """Honest, identifying User-Agent: ``platecli/<version> (+<project url>)``.
+    """The one User-Agent platecli sends: ``platecli/<version> (+<project url>)``.
 
     The version comes from the single source of truth: ``bambu_cli.constants``
     resolves it lazily from installed package metadata, falling back to
@@ -284,31 +306,6 @@ def platecli_user_agent() -> str:
     from bambu_cli import constants
 
     return f"platecli/{constants.VERSION} (+{PROJECT_URL})"
-
-
-@functools.lru_cache(maxsize=1)
-def _default_user_agent() -> str:
-    """User-Agent for generic, user-supplied file URLs.
-
-    Deliberately still browser-shaped: many CDNs and file hosts (the arbitrary
-    URLs a user pastes into ``plate download``) 403 non-browser clients, and a
-    failed download is a real UX regression. The honest ``platecli/<version>``
-    token is appended so the client is always identifiable and attributable --
-    this is compatibility, not impersonation. First-party API hosts get
-    :func:`platecli_user_agent` instead; see :func:`user_agent_for_url`.
-    """
-    system = platform.system()
-    machine = platform.machine() or "x86_64"
-    if system == "Darwin":
-        os_label = "Macintosh; Intel Mac OS X 10_15_7"
-    elif system == "Windows":
-        os_label = "Windows NT 10.0; Win64; x64"
-    else:
-        os_label = f"X11; Linux {machine}"
-    return (
-        f"Mozilla/5.0 ({os_label}) AppleWebKit/537.36 (KHTML, like Gecko) "
-        f"Chrome/120.0.0.0 Safari/537.36 {platecli_user_agent()}"
-    )
 
 
 def _host_of(url) -> str:
@@ -338,23 +335,15 @@ def _origin_of(url) -> tuple[str, str, int | None]:
     return (scheme, host, port)
 
 
-def user_agent_for_url(url) -> str:
-    """Pick the UA policy for ``url``: honest for first-party API hosts,
-    browser-compatible for arbitrary user-supplied download URLs."""
-    if _host_of(url) in HONEST_UA_HOSTS:
-        return platecli_user_agent()
-    return _default_user_agent()
-
-
 # --- polite client -----------------------------------------------------------
 # Minimum wall-clock gap between two requests to the same host, plus the
-# 429/503 backoff policy. platecli issues a handful of requests per invocation,
+# 503 backoff policy. 401, 403 and 429 are refusals and are never retried. platecli issues a handful of requests per invocation,
 # so this costs users almost nothing and keeps us a well-behaved third party.
 # MIN_HOST_REQUEST_INTERVAL is read at call time (not captured), so the test
 # suite can zero it via the autouse fixture in tests/conftest.py.
 MIN_HOST_REQUEST_INTERVAL = 1.0
 MAX_RETRY_AFTER_WAIT = 30.0
-MAX_RATE_LIMIT_RETRIES = 2
+MAX_BUSY_RETRIES = 2
 
 _last_request_at: dict = {}
 _last_request_lock = threading.Lock()
@@ -402,10 +391,12 @@ def _retry_after_seconds(err) -> float:
 
 
 def polite_open(opener, req, timeout=None, sleep=time.sleep):
-    """``opener.open`` with per-host throttling and 429/503 Retry-After respect.
+    """``opener.open`` with per-host throttling and 503 Retry-After respect.
 
     Returns the live response object (callers keep using it as a context
-    manager). Re-raises the final HTTPError if the server keeps rate-limiting.
+    manager). Re-raises the final HTTPError if the server keeps answering 503.
+    A 401, 403 or 429 is the site refusing platecli: it is raised at once, with
+    no retry and no second way in.
     """
     host = _host_of(getattr(req, "full_url", ""))
     attempt = 0
@@ -414,14 +405,14 @@ def polite_open(opener, req, timeout=None, sleep=time.sleep):
         try:
             return opener.open(req, timeout=timeout)
         except urllib.error.HTTPError as err:
-            if err.code not in (429, 503) or attempt >= MAX_RATE_LIMIT_RETRIES:
+            if err.code != 503 or attempt >= MAX_BUSY_RETRIES:
                 raise
             delay = _retry_after_seconds(err)
             try:
                 err.close()
             except Exception:
                 pass
-            logger.warning(f"Rate limited by {host or 'server'} (HTTP {err.code}); waiting {delay:.0f}s before retry")
+            logger.warning(f"{host or 'server'} is busy (HTTP {err.code}); waiting {delay:.0f}s before retry")
             attempt += 1
             sleep(delay)
 
@@ -437,7 +428,7 @@ def build_safe_opener():
     ``HTTPError`` and what makes ``SafeHTTPRedirectHandler`` run at all.
     Without it the opener silently returns 3xx/4xx/5xx responses as if they
     were successful bodies: redirects are never followed, ``HTTPError`` is
-    never raised, and both the redirect hop cap and the 429/503 retry in
+    never raised, and both the redirect hop cap and the 503 retry in
     :func:`polite_open` become dead code. Regression-tested end to end (through
     a live local server, not a mocked handler) in tests/test_netsafety_opener.py.
     """

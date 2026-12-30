@@ -70,7 +70,7 @@ and (b) explicit model downloads you request. Key properties:
   redacts the access code, and strips `user:password@` and every query-string and
   fragment value from URL settings such as `camera_stream_url`. On POSIX, config and access-code files are tightened
   toward `0600` on load.
-- **Downloads are SSRF-hardened.** URL fetches (including Printables) resolve
+- **Downloads are SSRF-hardened.** URL fetches resolve
   and validate targets before connecting to block requests to private/loopback
   address ranges (unless `--allow-private-ips`, which is CLI-only and never
   sticky config), disable environment proxies, cap redirect hops, and enforce a

@@ -35,6 +35,7 @@ from bambu_cli.constants import (
 from bambu_cli.context import RuntimeContext
 from bambu_cli.errors import BambuError, abort
 from bambu_cli.logging_utils import logger, safe_log_error
+from bambu_cli.netsafety import platecli_user_agent
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
@@ -524,7 +525,7 @@ def cmd_snapshot(
                 camera_image=camera_image,
             )
 
-        req = urllib.request.Request(streamer_url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(streamer_url, headers={"User-Agent": platecli_user_agent()})
         for _ in range(30):
             try:
                 with _urlopen(req, timeout=1) as resp:
@@ -546,7 +547,7 @@ def cmd_snapshot(
         if captured_data is not None:
             data = captured_data
         else:
-            req = urllib.request.Request(streamer_url, headers={"User-Agent": "Mozilla/5.0"})
+            req = urllib.request.Request(streamer_url, headers={"User-Agent": platecli_user_agent()})
             try:
                 with _urlopen(req, timeout=DEFAULT_NETWORK_TIMEOUT) as resp:
                     status = getattr(resp, "status", None)
