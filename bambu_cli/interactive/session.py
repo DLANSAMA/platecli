@@ -37,7 +37,7 @@ from bambu_cli.constants import (
     EXIT_FILE_ERROR,
     EXIT_PRINTER_ERROR,
 )
-from bambu_cli.errors import BambuError, abort
+from bambu_cli.errors import BambuError, CommandUnconfirmed, abort
 from bambu_cli.interactive.core import MATERIAL_CHOICES as _MATERIAL_CHOICES
 from bambu_cli.interactive.core import MATERIAL_GUIDANCE as _MATERIAL_GUIDANCE
 from bambu_cli.interactive.core import QUALITY_CHOICES as _QUALITY_CHOICES
@@ -442,6 +442,13 @@ def _run_print(args: argparse.Namespace, deps: GoDeps, state: WizardState, *, co
     job_ns = _build_job_namespace(state, args, confirm=confirm)
     try:
         deps.get_steps().get_job()(job_ns)
+    except CommandUnconfirmed:
+        # The start went out and was not answered: "failed" would invite a second start.
+        deps.get_prompts().print(
+            "The print start was sent but the printer did not confirm it. It may be printing: "
+            f"check the printer before starting again. {_kept_note(state)}".strip()
+        )
+        raise
     except BambuError:
         # The slice succeeded; losing it to a flaky upload would waste the
         # minutes it took, so keep it exactly as a decline does.

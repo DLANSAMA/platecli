@@ -9,6 +9,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Behaviour changes to check before upgrading
 
+- **A print is started only on a printer that is ready.** `print` (and its dry run) and
+  `job --confirm` read the printer first. In any state but `IDLE`, `FINISH`, `FAILED` or `STOP`
+  they exit `4` with `detail.cause: "printer_busy"`; when the state cannot be read they exit `2`
+  with `"printer_state_unknown"`. `job` checks before the upload as well.
+- **`pause`, `resume`, `stop` and `light` succeed only when the printer shows the effect.** An
+  acknowledgement alone used to count. Without the effect the command exits `6` with
+  `"sent": true`, `"confirmed": false` and `null` for `paused` / `resumed` / `stopped` /
+  `changed`. `gcode` exits `6` when the printer reports Developer Mode off.
+- **`ams` results say what the printer reported.** `set`, `changed` and `resumed` now equal
+  `applied` instead of always being `true`. `ams change` refuses to feed cold: `--temp`, or the
+  nozzle's current target without it, must reach the tray's minimum (170 °C when it has none).
+- **`status --monitor` exits with the print's outcome:** `4` after `FAILED` or `STOP`, `2` when
+  the connection is lost for 60 seconds or the printer goes silent. An old finished job no longer
+  ends the stream at once: it waits 20 seconds for a print, and `terminal` gains `job_seen`.
+- **Plan fingerprints from earlier versions no longer match.** `plan_fingerprint` now also covers
+  the nozzle size, the slicer and the profile folder. A local source is hashed again before the
+  upload and before the print, and a source that cannot be read gets no fingerprint.
+- **`job` does not start a print whose upload size it could not check** (exit `2`,
+  `failed_step: "upload"`), and its summary gives `null` for files in a temporary folder that is
+  already deleted. It gains `replaced`: whether the upload replaced a file of the same name.
 - **`plate tui` shortcuts changed: single letters are gone.** `q`, `r`, `n`, `m`, `o` and `s`
   no longer do anything, and `?` only opens help in the file picker. Quit is `ctrl+q`; help is
   `F1` or `ctrl+g`; dashboard: `ctrl+r` refresh, `ctrl+n` new print, `ctrl+w` monitor, `ctrl+p`
@@ -228,6 +248,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Fixed
 
+- **A print's answer is matched to the command that asked for it,** so an old error or another
+  client's answer can no longer be reported as this print's result. An unanswered start now tells
+  you to check the printer, in the CLI, the wizard and the TUI, where Start stays disabled.
 - **Uploads, listing and print-start on A1-generation firmware.** The A1 has
   no `/model/` directory on its FTPS server at all — uploaded files live in
   the FTP root and the print command must reference them as `ftp:///<name>`

@@ -403,7 +403,7 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True, fresh
             "Printer returned only partial status updates, never a full snapshot "
             f"(missing {', '.join(missing)}). It may be busy mid-print; retry the command.",
             detail={"missing_keys": missing, "received_keys": sorted(partial)},
-            next_command=["plate", "status", "--json"],
+            next_command=["status", "--json"],
         )
     return None
 

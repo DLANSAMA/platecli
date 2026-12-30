@@ -483,7 +483,7 @@ class MqttSession:
                 "Printer returned only partial status updates, never a full snapshot "
                 f"(missing {', '.join(missing)}). It may be busy mid-print; retry the command.",
                 detail={"missing_keys": missing, "received_keys": sorted(partial)},
-                next_command=["plate", "status", "--json"],
+                next_command=["status", "--json"],
                 failed_step="status",
             )
         return self._ready_snapshot(require_complete)
