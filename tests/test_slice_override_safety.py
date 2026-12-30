@@ -507,3 +507,29 @@ def test_safe_temp_prefix_sanitization_fallback_and_length():
     assert S._safe_temp_prefix('a\x01b<c>d:e"f/g\\h|i?j*k') == "a_b_c_d_e_f_g_h_i_j_k_"
     bounded = S._safe_temp_prefix("a" * 60)
     assert bounded == ("a" * 48) + "_" and len(bounded) == 49
+
+
+@pytest.mark.parametrize(
+    ("source", "copies", "expected"),
+    [
+        ("part.stl", 1, "part_sliced.3mf"),
+        ("part.STL", 1, "part_sliced.3mf"),
+        ("part.step", 1, "part_step_sliced.3mf"),
+        ("part.STP", 2, "part_stp_x2_sliced.3mf"),
+        ("part.obj", 1, "part_obj_sliced.3mf"),
+        ("part.3mf", 1, "part_3mf_sliced.3mf"),
+        ("part.3mf", 3, "part_3mf_x3_sliced.3mf"),
+        ("part", 1, "part_sliced.3mf"),
+        ("part.toolongextension", 1, "part_sliced.3mf"),
+        ("C:\\models\\my part.step", 1, "my part_step_sliced.3mf"),
+    ],
+)
+def test_sliced_output_name_tells_source_types_apart(source, copies, expected):
+    import os
+
+    assert os.path.basename(S._sliced_output_path(source, ".", copies=copies)) == expected
+
+
+def test_same_stem_different_source_types_get_different_slice_names():
+    names = {S._sliced_output_path(f"a.{ext}", ".") for ext in ("stl", "step", "stp", "obj", "3mf")}
+    assert len(names) == 5
