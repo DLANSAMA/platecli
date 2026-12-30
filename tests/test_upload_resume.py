@@ -56,6 +56,9 @@ class FakeFTP:
         self.renamed.append((src, dst))
         self._consume(self._rename_script, None)
 
+    def nlst(self, path=None):
+        return ["other.3mf"]  # a listing that does not hold the target
+
     def mlsd(self, path=None, facts=()):
         raise ftplib.error_perm("500 MLSD not understood")
 

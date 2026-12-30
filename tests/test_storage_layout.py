@@ -69,12 +69,26 @@ def test_non_550_permission_error_is_not_evidence_of_root_layout():
 
 @pytest.mark.parametrize("reply", ["550 Permission denied", "550 Access restricted", "550 Too many connections"])
 def test_550_that_is_not_a_missing_directory_is_not_cached(reply):
-    printer, ftp, get_ftp = _printer_with_nlst([ftplib.error_perm(reply), ftplib.error_perm("550 ")])
+    # The FTP root cannot be listed either, so there is no evidence.
+    printer, ftp, get_ftp = _printer_with_nlst(
+        [ftplib.error_perm(reply), ftplib.error_perm(reply), ftplib.error_perm("550 "), ["a.3mf"]]
+    )
     assert printer.storage_layout() == "/model/"
     assert printer._storage_layout is None
     # The next call probes again and can still learn the real layout.
     assert printer.storage_layout() == "/"
     assert get_ftp.call_count == 2
+
+
+def test_unclear_550_with_a_root_listing_that_has_no_model_selects_the_root_layout():
+    printer, _, _ = _printer_with_nlst([ftplib.error_perm("550 Failed to change directory"), ["recorder", "cache"]])
+    assert printer.storage_layout() == "/"
+
+
+def test_unclear_550_with_model_in_the_root_listing_is_not_cached():
+    printer, _, _ = _printer_with_nlst([ftplib.error_perm("550 Permission denied"), ["model", "cache"]])
+    assert printer.storage_layout() == "/model/"
+    assert printer._storage_layout is None
 
 
 @pytest.mark.parametrize("reply", ["550 ", "550", "550 No such file or directory", "550 /model/: not found"])

@@ -159,8 +159,7 @@ this error.
 Some firmware omits the FTPS `SIZE` reply after `STOR`/`RETR`. For uploads,
 `plate` then reads the size from a directory listing (`MLSD`, then `LIST`).
 Only if neither works does it treat the transfer as done with a warning on
-stderr and set `"size_verified": false` on `--json` `upload` / `job`. A
-transfer that is not proven complete is not started automatically. When the
+stderr and set `"size_verified": false` on `--json` `upload` / `job`. When the
 size is present and disagrees with the local file, the transfer is a failure
 and is retried. This is not a hang.
 

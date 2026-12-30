@@ -7,7 +7,7 @@ Covers:
 - One-shot MQTT and MqttSession fail-fast on deterministic TLS errors
 - CLI commands (upload, files, delete, status, light, pause, resume, stop, gcode)
   in both text and --json modes
-- TUI StatusService.fetch inline capture and _printing_this_file best-effort guard
+- TUI StatusService.fetch inline capture and the active-print guard letting TLS errors through
 """
 
 from __future__ import annotations
@@ -479,6 +479,8 @@ def test_cli_commands_pin_mismatch_fail_fast_json_and_text(argv, expected_extra_
         printer = BambuPrinter("192.0.2.1", "SN1", "CODE", cert_fingerprint=_WRONG_FP)
         if is_ftps:
             printer.get_ftp_client = MagicMock(side_effect=tls_err)  # type: ignore[method-assign]
+            # delete asks the printer what it is printing before it touches FTPS.
+            printer.status = MagicMock(return_value={"gcode_state": "IDLE"})  # type: ignore[method-assign]
         else:
             printer.status = MagicMock(side_effect=tls_err)  # type: ignore[method-assign]
             printer.send_command = MagicMock(side_effect=tls_err)  # type: ignore[method-assign]
@@ -509,7 +511,7 @@ def test_cli_commands_pin_mismatch_fail_fast_json_and_text(argv, expected_extra_
 
 
 # ---------------------------------------------------------------------------
-# 5. TUI StatusService & best-effort _printing_this_file
+# 5. TUI StatusService & the active-print guard
 # ---------------------------------------------------------------------------
 
 
@@ -538,12 +540,13 @@ def test_tui_status_service_captures_tls_error_inline():
     assert "doctor" in snap.error.lower()
 
 
-def test_printing_this_file_remains_best_effort_on_tls_error():
-    from bambu_cli.commands.files import _printing_this_file
+def test_printing_state_does_not_hide_a_tls_error_as_unknown_status():
+    from bambu_cli.commands.files import _printing_state
 
     fake_printer = MagicMock()
     fake_printer.status.side_effect = TLSError("MQTT TLS pin mismatch", transport="mqtt", reason="pin_mismatch")
-    assert _printing_this_file(fake_printer, "part.3mf") is False
+    with pytest.raises(TLSError):
+        _printing_state(fake_printer, "part.3mf")
 
 
 def test_download_file_raises_tls_error_on_pin_mismatch(tmp_path):

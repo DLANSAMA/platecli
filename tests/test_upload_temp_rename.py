@@ -22,6 +22,7 @@ class MemServer:
         self.stor_paths: list[str] = []
         self.renames: list[tuple[str, str]] = []
         self.size_supported = True
+        self.nlst_supported = True
         self.mlsd_supported = False
         self.list_supported = False
         self.refuse_temp_stor: str | None = None  # error text for STOR to a temp name
@@ -46,6 +47,12 @@ class MemFtp:
         if path not in self.s.files:
             raise ftplib.error_perm("550 No such file or directory")
         return len(self.s.files[path])
+
+    def nlst(self, path=None):
+        if not self.s.nlst_supported:
+            raise ftplib.error_perm("500 NLST unknown")
+        base = (path or "/").rstrip("/") + "/"
+        return [p for p in self.s.files if p.startswith(base)]
 
     def mlsd(self, path=None, facts=()):
         if not self.s.mlsd_supported:
@@ -128,10 +135,10 @@ def _temp_files(server):
 
 
 def test_new_file_is_renamed_from_a_temp_name(monkeypatch, local):
-    server = MemServer()
+    server = MemServer({"/model/other.3mf": b"x"})
     printer, ok = _upload(monkeypatch, server, local)
     assert ok is True
-    assert server.files == {FINAL: b"N" * 2048}
+    assert server.files == {FINAL: b"N" * 2048, "/model/other.3mf": b"x"}
     assert server.stor_paths[0].startswith("/model/" + UPLOAD_TEMP_PREFIX)
     assert printer.last_size_verified is True
     assert printer.last_upload_replaced is False
@@ -143,6 +150,19 @@ def test_replacing_a_file_reports_replaced_and_keeps_old_until_rename(monkeypatc
     assert ok is True
     assert server.files[FINAL] == b"N" * 2048
     assert printer.last_upload_replaced is True
+
+
+def test_a_refused_size_alone_does_not_prove_the_file_is_absent(monkeypatch, local):
+    # SIZE says 550 and nothing can list the directory: "not there" is a guess.
+    server = MemServer({FINAL: b"old"})
+    server.nlst_supported = False
+    printer, ok = _upload(monkeypatch, server, local)
+    assert ok is True
+    assert printer.last_upload_replaced is True  # SIZE answered for the existing file
+    server = MemServer()
+    server.nlst_supported = False
+    printer, ok = _upload(monkeypatch, server, local)
+    assert printer.last_upload_replaced is None
 
 
 def test_replaced_is_unknown_when_the_printer_cannot_say(monkeypatch, local):

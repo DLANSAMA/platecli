@@ -273,10 +273,10 @@ def _free_stamped_path(path: str, stamp: str) -> str:
     """``name_<stamp>.ext`` beside ``path``; ``-1``, ``-2`` ... if that exists too."""
     base, ext = os.path.splitext(path)
     candidate = f"{base}_{stamp}{ext}"
-    n = 1
-    while os.path.exists(candidate):
+    for n in range(1, 1000):
+        if not os.path.exists(candidate):
+            break
         candidate = f"{base}_{stamp}-{n}{ext}"
-        n += 1
     return candidate
 
 

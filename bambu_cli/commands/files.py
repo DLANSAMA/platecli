@@ -28,7 +28,6 @@ from bambu_cli.operation import OperationControl
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
-from bambu_cli.printer import is_upload_temp_name
 from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json
 
@@ -79,34 +78,34 @@ def _printing_state(printer, filename):
     return "this" if _print_name_key(filename) in names else "other"
 
 
-def _refuse_if_printing(printer, filename, *, verb, remote_path=None, extra=None):
+def _refuse_if_printing(printer, filename, *, verb, exists=None, extra=None):
     """Abort unless it is known that ``filename`` is not the file being printed.
 
     Fails closed: when the status cannot be read the command is refused. The
-    one exception is an upload (``remote_path`` given) when the printer's file
-    listing shows nothing of that name: with no existing file there is nothing
-    to pull out from under a print.
+    one exception is an upload (``exists`` given: a callable answering whether
+    the file is on the printer) when the printer says there is no such file:
+    with no existing file there is nothing to pull out from under a print.
     """
     state = _printing_state(printer, filename)
     if state == "other":
         return
     extra = extra or {}
     if state == "unknown":
-        if remote_path is not None:
+        if exists is not None:
             try:
-                exists = printer.remote_file_exists(remote_path)
+                there = exists()
             except (AuthError, TLSError):
                 raise
             except Exception as exc:  # noqa: BLE001 -- unknown stays unknown
-                logger.debug(f"Could not check whether {remote_path} exists: {exc}")
-                exists = None
-            if exists is False:
+                logger.debug(f"Could not check whether {filename} is on the printer: {exc}")
+                there = None
+            if there is False:
                 return
         abort(
             f"Could not read the printer's status, so it is unknown whether it is printing {filename}. "
             f"Not {verb} it. Try again when the printer answers.",
             exit_code=EXIT_PRINTER_ERROR,
-            failed_step="upload" if remote_path is not None else "delete",
+            failed_step="upload" if exists is not None else "delete",
             extra={**extra, "printer_status": "unknown"},
         )
     what = (
@@ -116,9 +115,9 @@ def _refuse_if_printing(printer, filename, *, verb, remote_path=None, extra=None
     )
     abort(
         f"The printer {what} right now; {verb} it would pull that file out from under the print. "
-        "Wait for the print to finish" + (", or upload under a different name." if remote_path is not None else "."),
+        "Wait for the print to finish" + (", or upload under a different name." if exists is not None else "."),
         exit_code=EXIT_PRINTER_ERROR,
-        failed_step="upload" if remote_path is not None else "delete",
+        failed_step="upload" if exists is not None else "delete",
         extra=extra,
     )
 
@@ -262,13 +261,17 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
         return filename
 
     printer = ctx.printer()
-    _refuse_if_printing(
-        printer,
-        filename,
-        verb="replacing",
-        remote_path=printer.remote_file_path(filename),
-        extra={"file": filepath, "remote_name": filename},
-    )
+    try:
+        _refuse_if_printing(
+            printer,
+            filename,
+            verb="replacing",
+            exists=lambda: printer.remote_file_exists(printer.remote_file_path(filename)),
+            extra={"file": filepath, "remote_name": filename},
+        )
+    except BambuError as exc:
+        exc.extra = {"file": filepath, "remote_name": filename, **exc.extra}
+        raise
     logger.info(f"📤 Uploading {filename} ({filesize // 1024}KB)...")
 
     progress = None
@@ -407,6 +410,8 @@ def cmd_files(args, ctx=None):
             # print-ready files only so the listing stays meaningful.
             files = [f for f in files if _is_print_ready_name(_portable_basename(f))]
         # Half-finished uploads (see BambuPrinter.upload_file) are not files.
+        from bambu_cli.printer import is_upload_temp_name
+
         files = [f for f in files if not is_upload_temp_name(f)]
         remote_files = [{"name": _portable_basename(path), "path": path} for path in files]
         if json_mode:

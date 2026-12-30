@@ -28,7 +28,7 @@ class _Printer:
         self.uploads = []
         self.model_dir = "/model/"
 
-    def status(self, timeout=None, retries=2, *, require_complete=True):
+    def status(self, timeout=None, retries=2, *, require_complete=True, fresh=False):
         return {"gcode_state": "IDLE"}
 
     def storage_layout(self, timeout=None, ftp=None):

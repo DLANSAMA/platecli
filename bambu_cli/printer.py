@@ -66,6 +66,10 @@ class _TempUploadUnsupported(Exception):
     """The printer refused the temporary-name upload or the rename."""
 
 
+def _basename(path: str) -> str:
+    return path.rstrip("/").rsplit("/", 1)[-1]
+
+
 def _parse_list_line(line: str) -> tuple[str, int] | None:
     """(name, size) from one LIST line (Unix or DOS style), else None."""
     text = line.rstrip("\r\n")
@@ -212,7 +216,7 @@ class BambuPrinter:
                 # directory is missing) = no /model/ on this firmware (A1
                 # generation). A permission or other 5xx/4xx reply is not
                 # evidence about the layout and must not be cached.
-                if _is_missing_directory_reply(e):
+                if _is_missing_directory_reply(e) or self._root_listing_lacks_model(session, e):
                     logger.info("Printer keeps files in the FTP root (no /model/ directory; A1-style layout).")
                     self._storage_layout = FTP_ROOT_DIR
                     return self._storage_layout
@@ -241,6 +245,19 @@ class BambuPrinter:
             # but leave the cache unset so the next call probes again.
             logger.debug(f"Storage layout probe failed ({e}); assuming {FTP_MODEL_DIR} for this call.")
             return FTP_MODEL_DIR
+
+    @staticmethod
+    def _root_listing_lacks_model(session, exc: BaseException) -> bool:
+        """For a 550 that does not say "no such directory": True when the FTP
+        root lists entries and none of them is ``model``. Any other outcome
+        (no listing, or ``model`` is there) is not evidence about the layout."""
+        if not str(exc).strip().startswith("550"):
+            return False
+        try:
+            names = [_basename(str(n)) for n in session.nlst(FTP_ROOT_DIR)]
+        except _ftp_listing_errors():
+            return False
+        return bool(names) and "model" not in names
 
     def remote_file_path(self, filename: str, timeout: float | None = None) -> str:
         """Full FTPS path for ``filename`` under the printer's storage layout."""
@@ -344,8 +361,9 @@ class BambuPrinter:
     def _listing_entry(self, ftp, remote_path: str) -> tuple[bool, int | None] | None:
         """(exists, size) for ``remote_path`` from a directory listing.
 
-        Tries MLSD, then LIST. None when neither gives a usable listing, so
-        callers can tell "not there" from "cannot tell".
+        Tries MLSD, then LIST, then NLST (which has names only, so no size).
+        None when none gives a usable listing, so callers can tell "not there"
+        from "cannot tell". An empty listing counts as unusable.
         """
         directory, _, name = remote_path.rpartition("/")
         if not directory and remote_path.startswith("/"):
@@ -371,6 +389,12 @@ class BambuPrinter:
                 return (name in found, found.get(name))
         except _ftp_listing_errors():
             pass
+        try:
+            names = [_basename(str(n)) for n in ftp.nlst(directory or ".")]
+            if names:
+                return (name in names, None)
+        except _ftp_listing_errors():
+            pass
         return None
 
     def _probe_remote_size(self, ftp, remote_path: str) -> int | None:
@@ -391,20 +415,15 @@ class BambuPrinter:
 
     def _remote_exists(self, ftp, remote_path: str) -> bool | None:
         """True/False when the printer can say whether the file exists, else None."""
-        import ftplib
-
-        missing = False
+        # A refused SIZE alone proves nothing: a bare 550 is also how a printer
+        # answers "no such directory", so only a listing can say "not there".
         try:
             if ftp.size(remote_path) is not None:
                 return True
-        except ftplib.error_perm as exc:
-            missing = _is_missing_directory_reply(exc)
         except _ftp_size_errors():
             pass
         entry = self._listing_entry(ftp, remote_path)
-        if entry is not None:
-            return entry[0]
-        return False if missing else None
+        return entry[0] if entry is not None else None
 
     def remote_file_exists(self, remote_path: str, timeout: float | None = None) -> bool | None:
         """Whether ``remote_path`` exists on the printer (None = cannot tell).
