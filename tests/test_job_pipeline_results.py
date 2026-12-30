@@ -282,3 +282,86 @@ def test_parse_orientation_summary_shared_contract():
     assert turned.turned == "15° about Z"
     assert turned.height_mm == 12.34
     assert turned.tips_over is False
+
+
+# --- a job that will print: busy printer, unverified upload, deleted temp paths --------------------
+
+
+def _ready_file(tmp_path: Path) -> Path:
+    path = tmp_path / "part.3mf"
+    path.write_bytes(_sliced_3mf_bytes())
+    return path
+
+
+def test_a_busy_printer_stops_the_job_before_the_upload(tmp_path, capsys):
+    from bambu_cli.errors import PrinterError
+
+    def busy(_printer, name):
+        raise PrinterError(f"Not starting {name}: the printer is busy", extra={"printed": False, "sent": False})
+
+    calls = []
+    steps = JobSteps(upload=lambda _a: calls.append("upload"), print_=lambda _a: calls.append("print"), check_ready=busy)
+    with pytest.raises(PrinterError):
+        _run_job(_ctx(), _parse(["job", str(_ready_file(tmp_path)), "--confirm", "--json"]), steps)
+    payload = json.loads(capsys.readouterr().out)
+    assert calls == []
+    assert payload["failed_step"] == "print"
+    assert payload["uploaded"] is False and payload["printed"] is False
+    assert payload["next_command"] == ["status", "--json"]
+
+
+def test_an_upload_without_confirm_does_not_ask_whether_the_printer_is_ready(tmp_path):
+    calls = []
+    steps = JobSteps(upload=lambda _a: "part.3mf", check_ready=lambda *_a: calls.append("asked"))
+    _run_job(_ctx(), _parse(["job", str(_ready_file(tmp_path))]), steps)
+    assert calls == []
+
+
+def test_an_upload_of_unknown_size_is_not_started(tmp_path, capsys):
+    ctx = _ctx()
+    calls = []
+
+    def upload(_args):
+        ctx.printer().last_size_verified = False
+        return "part.3mf"
+
+    steps = JobSteps(upload=upload, print_=lambda _a: calls.append("print"))
+    with pytest.raises(BambuError):
+        _run_job(ctx, _parse(["job", str(_ready_file(tmp_path)), "--confirm", "--json"]), steps)
+    payload = json.loads(capsys.readouterr().out)
+    assert calls == []
+    assert payload["uploaded"] is True and payload["printed"] is False
+    assert payload["next_command"][:2] == ["print", "part.3mf"]
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_paths_in_a_deleted_temp_dir_are_not_reported(tmp_path, capsys, monkeypatch, keep):
+    import shutil
+
+    if keep:
+        monkeypatch.setenv("BAMBU_KEEP_WORKDIR", "1")
+    else:
+        monkeypatch.delenv("BAMBU_KEEP_WORKDIR", raising=False)
+    bundle = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        zf.writestr("part.3mf", _sliced_3mf_bytes())
+    _run_job(_ctx(), _parse(["job", str(bundle), "--json"]), JobSteps(upload=lambda _a: "part.3mf"))
+    payload = json.loads(capsys.readouterr().out)
+    assert "_temp_dirs" not in payload
+    for key in ("workdir", "extracted_path", "printable_path"):
+        assert (payload[key] is not None) is keep, key
+    if keep:
+        shutil.rmtree(payload["workdir"])
+
+
+def test_zip_dry_run_says_a_project_3mf_will_be_sliced(tmp_path, capsys):
+    project = io.BytesIO()
+    with zipfile.ZipFile(project, "w") as zf:
+        zf.writestr("3D/3dmodel.model", "<model/>")
+    bundle = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        zf.writestr("part.3mf", project.getvalue())
+    _run_job(_ctx(), _parse(["job", str(bundle), "--dry-run", "--json"]), JobSteps())
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["would_slice"] is True
+    assert payload["remote_name"] == "part_sliced.3mf"

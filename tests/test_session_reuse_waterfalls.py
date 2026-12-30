@@ -237,7 +237,7 @@ def test_run_job_confirm_reuses_single_mqtt_session_across_upload_and_print(monk
     def mqtt_factory(_printer, _client_id="", *, reconnect=False):
         with spy.track("mqtt"):
             return _PrintBrokerClient(
-                status_replies=[{"print": dict(_FULL)}],
+                status_replies=[{"print": dict(_FULL)}] * 3,
                 print_replies=[{"print": {"command": "project_file", "result": "success"}}],
             )
 

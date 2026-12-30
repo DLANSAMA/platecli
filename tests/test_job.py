@@ -628,7 +628,7 @@ def test_dry_run_local_zip_member_slice_matches_predicate(tmp_path, member, woul
     """
     zpath = tmp_path / "bundle.zip"
     with zipfile.ZipFile(zpath, "w") as zf:
-        zf.writestr(member, minimal_3mf() if member.endswith(".3mf") else b"content")
+        zf.writestr(member, sliced_3mf_bytes() if member.endswith(".3mf") else b"content")
     args = _parse(["job", str(zpath), "--dry-run", "--json"])
     _run_job(_ctx(), args, default_steps())
     payload = _read_json(capsys)
@@ -1299,7 +1299,7 @@ def test_zip_printer_ready_member_copies_ignored_flagged(tmp_path, capsys):
     copies_ignored, matching the non-ZIP printer-ready branch."""
     zpath = tmp_path / "bundle.zip"
     with zipfile.ZipFile(zpath, "w") as zf:
-        zf.writestr("plate.gcode.3mf", minimal_3mf())
+        zf.writestr("plate.gcode.3mf", sliced_3mf_bytes())
     args = _parse(["job", str(zpath), "--copies", "3", "--dry-run", "--json"])
     with _capture_bambu_warnings() as records:
         _run_job(_ctx(), args, default_steps())
@@ -1966,9 +1966,9 @@ def test_print_next_command_and_shell_quoting():
 
 def test_generate_print_payload_exact_default_dict_and_slash_encoding():
     payload = json.loads(job.generate_print_payload("m.3mf"))
+    assert payload["print"].pop("sequence_id").isdigit()
     assert payload == {
         "print": {
-            "sequence_id": "0",
             "command": "project_file",
             "param": "Metadata/plate_1.gcode",
             "subtask_name": "m.3mf",

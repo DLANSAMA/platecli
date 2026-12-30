@@ -4,12 +4,13 @@ Ground rules as in tests/test_job.py: no printer, no network, injected steps.
 """
 
 import json
+from dataclasses import replace
 
 import pytest
 
 from bambu_cli.cli import build_parser
-from bambu_cli.constants import EXIT_COMMAND_ERROR
-from bambu_cli.context import RuntimeContext
+from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
+from bambu_cli.context import RuntimeContext, Settings
 from bambu_cli.errors import BambuError
 from bambu_cli.job import JobSteps, _run_job
 from bambu_cli.job.plan import PLAN_VERSION, plan_fingerprint
@@ -94,7 +95,7 @@ def test_url_plan_is_bound_to_the_url_not_the_bytes():
 
 
 def test_plan_version_is_named():
-    assert PLAN_VERSION == "plate-plan/1"
+    assert PLAN_VERSION == "plate-plan/2"
 
 
 def test_matching_expect_plan_runs(ready, capsys):
@@ -300,3 +301,49 @@ def test_support_emit_job_failure_recovery_hint_and_choose_plate(ready, caplog):
         )
     assert "Try fixing the file." in caplog.text
     assert support._choose_plate(args, {}, str(ready)) == 1
+
+
+# --- what the plan has to cover -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["nozzle_size", "profiles_dir", "orca_slicer"])
+def test_plan_covers_the_nozzle_and_the_slicer(ready, field):
+    args = _args(["job", str(ready)])
+    base = Settings(nozzle_size="0.4", profiles_dir="/a", orca_slicer="/bin/a")
+    other = replace(base, **{field: "0.6" if field == "nozzle_size" else "/b"})
+    plans = {plan_fingerprint(RuntimeContext(settings=s), args, args.source) for s in (base, other)}
+    assert len(plans) == 2
+
+
+def test_an_unreadable_source_has_no_plan_and_expect_plan_refuses(tmp_path):
+    missing = str(tmp_path / "gone.3mf")
+    assert _fingerprint(["job", missing]) is None
+    with pytest.raises(BambuError) as caught:
+        _run_job(RuntimeContext(), _args(["job", missing, "--expect-plan", "0" * 64]), JobSteps())
+    assert caught.value.exit_code == EXIT_FILE_ERROR
+
+
+@pytest.mark.parametrize("when", ["before_upload", "before_print"])
+def test_a_source_changed_mid_run_is_not_printed(ready, capsys, when):
+    plan = _dry_run(capsys, [str(ready)])["plan_fingerprint"]
+    calls = []
+
+    def change():
+        ready.write_bytes(ready.read_bytes() + b"x")
+
+    def check_ready(*_a):
+        if when == "before_upload":
+            change()
+
+    def upload(_args):
+        calls.append("upload")
+        change()
+        return "part.3mf"
+
+    steps = JobSteps(upload=upload, print_=lambda _a: calls.append("print"), check_ready=check_ready)
+    args = _args(["job", str(ready), "--confirm", "--json", "--expect-plan", plan])
+    with pytest.raises(BambuError) as caught:
+        _run_job(RuntimeContext(simulation=True), args, steps)
+    assert caught.value.exit_code == EXIT_COMMAND_ERROR
+    assert "changed while the job was running" in json.loads(capsys.readouterr().out)["error"]
+    assert calls == ([] if when == "before_upload" else ["upload"])

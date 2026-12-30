@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import NoReturn
 
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
@@ -48,8 +49,23 @@ def _contract_from_mapping(cls, mapping, **overrides):
     return payload
 
 
+def _reportable(summary):
+    """The summary as emitted: a path inside a temp dir the job deletes is ``null``."""
+    data = dict(summary)
+    temp_dirs = data.pop("_temp_dirs", None) or []
+    if os.environ.get("BAMBU_KEEP_WORKDIR") == "1":
+        return data
+    for key in ("workdir", "downloaded_path", "extracted_path", "printable_path"):
+        value = data.get(key)
+        if value and any(value == d or str(value).startswith(os.path.join(d, "")) for d in temp_dirs):
+            data[key] = None
+    return data
+
+
 def _emit_job_ok(summary):
     from bambu_cli.contracts import JobOk
+
+    summary = _reportable(summary)
 
     emit_json(_contract_from_mapping(JobOk, summary))
 
@@ -69,7 +85,7 @@ def _emit_job_failure(args, summary, failed_step, exit_code, error=None, detail=
         return
     from bambu_cli.contracts import JobError
 
-    payload = dict(summary)
+    payload = _reportable(summary)
     payload.update(
         {
             "status": "error",
@@ -83,7 +99,7 @@ def _emit_job_failure(args, summary, failed_step, exit_code, error=None, detail=
     emit_json(_contract_from_mapping(JobError, payload))
 
 
-def _job_fail(args, summary, failed_step, exit_code, message):
+def _job_fail(args, summary, failed_step, exit_code, message) -> NoReturn:
     logger.error(message)
     _emit_job_failure(args, summary, failed_step, exit_code, message)
     abort("", exit_code=exit_code)

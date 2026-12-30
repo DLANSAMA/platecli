@@ -40,6 +40,9 @@ class JobOk(Contract):
         default=None,
         description="False when the printer omitted FTPS SIZE after upload.",
     )
+    replaced: bool | None = spec(
+        default=None, description="True when the upload replaced a file of the same name on the printer."
+    )
     print_started: bool | None = None
     dry_run: bool | None = None
     copies_ignored: bool | None = None

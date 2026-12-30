@@ -54,7 +54,7 @@ from bambu_cli.gcode_limits import (
     zip_member_heater_problem,
 )
 from bambu_cli.job.payload import _format_plate_command, _parse_print_options, _print_next_command
-from bambu_cli.job.plan import plan_fingerprint
+from bambu_cli.job.plan import local_source_sha256, plan_fingerprint
 from bambu_cli.job.predict import (
     _ext_would_slice,
     _predicted_download_slice_extension,
@@ -89,6 +89,9 @@ from bambu_cli.slicer import SliceResult, _directory_input_message, _is_director
 from bambu_cli.slicer.orientation import asks_to_turn, presliced_refusal
 from bambu_cli.slicer.profiles import validate_quality_choice
 from bambu_cli.textsafe import display_safe
+from bambu_cli.ziputil import ZIP_READ_ERRORS, ZipSizeLimitError, open_bounded_member
+
+_ZIP_MEMBER_ERRORS: tuple[type[BaseException], ...] = (ZipSizeLimitError, *ZIP_READ_ERRORS)
 
 
 @dataclass(frozen=True)
@@ -124,6 +127,8 @@ class _JobState:
     # Every auto-created bambu-job-* dir; ALL are cleaned up in finally, no matter how workdir is reassigned.
     temp_dirs: list[str] = field(default_factory=list)
     control: OperationControl | None = None
+    # SHA-256 of the local source when --expect-plan was checked against it.
+    reviewed_sha256: str | None = None
 
 
 def _preverified_3mf_from_args(args: argparse.Namespace, source_path: str) -> _Cached3mfInspection | None:
@@ -236,6 +241,8 @@ def _init_job_state(
         "would_upload": False,
         "would_print": False,
     }
+    temp_dirs: list[str] = []
+    summary["_temp_dirs"] = temp_dirs  # stripped by support._reportable, never emitted
     return _JobState(
         ctx=ctx,
         args=args,
@@ -244,6 +251,7 @@ def _init_job_state(
         source=source,
         summary=summary,
         control=control,
+        temp_dirs=temp_dirs,
     )
 
 
@@ -323,7 +331,21 @@ def _validate_job_inputs(state: _JobState) -> None:
 
     expected_plan = _namespace_get(args, "expect_plan")
     if expected_plan is not None or bool(_namespace_get(args, "json", False)):
-        summary["plan_fingerprint"] = plan_fingerprint(state.ctx, args, state.source)
+        source_sha256 = local_source_sha256(state.source)
+        fingerprint = plan_fingerprint(state.ctx, args, state.source, source_sha256=source_sha256)
+        if fingerprint is not None:
+            summary["plan_fingerprint"] = fingerprint
+        elif expected_plan is not None:
+            _job_fail(
+                args,
+                summary,
+                "validate",
+                EXIT_FILE_ERROR,
+                f"Could not read {_path_for_message(_expand_path(state.source))}, so the reviewed plan cannot be "
+                "checked. Nothing was sliced, uploaded or printed.",
+            )
+        if expected_plan is not None:
+            state.reviewed_sha256 = source_sha256
     if expected_plan is not None and str(expected_plan).strip().lower() != summary["plan_fingerprint"]:
         _job_fail(
             args,
@@ -334,6 +356,43 @@ def _validate_job_inputs(state: _JobState) -> None:
             f"Expected plan {str(expected_plan).strip().lower()}, this run is plan {summary['plan_fingerprint']}. "
             "Re-run with --dry-run, review it, and pass the new plan_fingerprint to --expect-plan.",
         )
+
+
+def _require_reviewed_source(state: _JobState) -> None:
+    """With --expect-plan, refuse when the local source changed after the plan was checked."""
+    if state.reviewed_sha256 is None or local_source_sha256(state.source) == state.reviewed_sha256:
+        return
+    done = "The file was uploaded but not printed." if state.summary["uploaded"] else "Nothing was uploaded or printed."
+    _job_fail(
+        state.args,
+        state.summary,
+        "validate",
+        EXIT_COMMAND_ERROR,
+        f"The source file changed while the job was running, so it is no longer the reviewed plan. {done} "
+        "Re-run with --dry-run and review it again.",
+    )
+
+
+def _require_printer_ready(state: _JobState, printer: Any) -> None:
+    """Before uploading a file this job will print, refuse when the printer is busy."""
+    check = state.steps.check_ready
+    if check is None:
+        return
+    try:
+        check(printer, _portable_basename(state.printable_path or ""))
+    except BambuError as exc:
+        detail = _last_error_for("print", state.ctx, exc)
+        state.summary["printable_path"] = state.printable_path
+        state.summary["next_command"] = build_next_command(["status", "--json"], args=state.args, ctx=state.ctx)
+        _emit_job_failure(
+            state.args,
+            state.summary,
+            "print",
+            _exit_code_from_error(exc),
+            error=detail.get("error") if detail else None,
+            detail=detail,
+        )
+        raise
 
 
 def _ensure_workdir(state: _JobState, *, allow_temp: bool) -> str | None:
@@ -533,6 +592,33 @@ def _inspect_zip_member(state: _JobState) -> tuple[zipfile.ZipInfo, str]:
     return info, member_filename
 
 
+def _peek_zip_3mf(state: _JobState, info: zipfile.ZipInfo, max_bytes: int) -> tuple[bool, list[int]]:
+    """``(is an unsliced project, sliced plates)`` of a 3MF inside the ZIP source.
+
+    A 3MF's extension does not say whether it is sliced, so a dry run has to look
+    inside. The copy is size-capped and deleted at once.
+    """
+    try:
+        with tempfile.TemporaryDirectory(prefix="bambu-peek-") as temp_dir:
+            copy = os.path.join(temp_dir, "member.3mf")
+            with (
+                zipfile.ZipFile(state.source_path) as archive,
+                open_bounded_member(archive, info, max_bytes) as member,
+                open(copy, "wb") as target,
+            ):
+                shutil.copyfileobj(member, target)
+            project, plates, _ = inspect_3mf(copy)
+            return project, plates
+    except _ZIP_MEMBER_ERRORS as exc:
+        _job_fail(
+            state.args,
+            state.summary,
+            "extract",
+            EXIT_FILE_ERROR,
+            f"Could not read ZIP member {_portable_basename(info.filename)}: {_exception_for_message(exc)}",
+        )
+
+
 def _dry_run_zip_member(
     state: _JobState,
     info: zipfile.ZipInfo,
@@ -562,8 +648,24 @@ def _dry_run_zip_member(
             EXIT_FILE_ERROR,
             f"Refusing to dry-run an empty ZIP member: {member_filename}",
         )
+    project, plates = _peek_zip_3mf(state, info, max_bytes) if member_ext == ".3mf" else (False, [])
+    if project:
+        # The real run extracts this member and slices it like an STL.
+        slice_refusal = dual_nozzle_slice_refusal(state.ctx.settings.printer_model)
+        if slice_refusal:
+            _job_fail(args, summary, "slice", EXIT_CONFIG_ERROR, slice_refusal)
+        _require_single_plate_for_slice(state)
+        predicted_remote_name = _predicted_sliced_remote_name(member_filename, getattr(args, "copies", 1))
+    elif member_ext == ".3mf":
+        summary["plate"] = _choose_plate(args, summary, member_filename, plates=plates)
+    # --copies only multiplies models during slicing; a printer-ready member prints once.
+    if not project and member_ext in PRINT_READY_EXTENSIONS and getattr(args, "copies", 1) != 1:
+        logger.warning(
+            "⚠️  --copies only applies when job slices a model; this printer-ready ZIP member will print once."
+        )
+        summary["copies_ignored"] = True
     # The real run's upload refuses a hot member; the dry run must say so too.
-    heater = zip_member_heater_problem(state.source_path, info)
+    heater = None if project else zip_member_heater_problem(state.source_path, info)
     if heater:
         _job_fail(
             args,
@@ -580,7 +682,7 @@ def _dry_run_zip_member(
         ),
         updates={
             "archive_entry": member_filename,
-            "would_slice": _ext_would_slice(member_ext),
+            "would_slice": project or _ext_would_slice(member_ext),
             "remote_name": predicted_remote_name,
         },
     )
@@ -612,15 +714,6 @@ def _handle_zip_source(state: _JobState) -> bool:
         predicted_remote_name,
         "ZIP member would produce unsafe printer filename",
     )
-    # --copies only multiplies models during slicing; a printer-ready ZIP
-    # member (.3mf/.gcode) prints once. Warn + flag, symmetric with the
-    # non-ZIP printer-ready branch. (Set before the dry-run emit so the
-    # dry-run summary carries it too.)
-    if member_ext in PRINT_READY_EXTENSIONS and getattr(args, "copies", 1) != 1:
-        logger.warning(
-            "⚠️  --copies only applies when job slices a model; this printer-ready ZIP member will print once."
-        )
-        summary["copies_ignored"] = True
     if getattr(args, "dry_run", False):
         _dry_run_zip_member(state, info, member_filename, member_ext, predicted_remote_name)
         return True
@@ -832,6 +925,9 @@ def _upload_printable(state: _JobState) -> str:
     printer = getattr(state.ctx, "_printer", None)
     if printer is not None and printer.last_size_verified is not None:
         summary["size_verified"] = printer.last_size_verified
+    replaced = getattr(printer, "last_upload_replaced", None)
+    if isinstance(replaced, bool):
+        summary["replaced"] = replaced
     return remote_name
 
 
@@ -860,6 +956,18 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
             _emit_job_ok(summary)
         return state.printable_path
 
+    if summary.get("size_verified") is False:
+        # The heater check read the local file; a truncated copy is not that file.
+        summary["next_command"] = _print_next_command(args, remote_name, plate=summary.get("plate"), ctx=state.ctx)
+        _job_fail(
+            args,
+            summary,
+            "upload",
+            EXIT_NETWORK_ERROR,
+            f"Uploaded {remote_name}, but the printer would not confirm its size, so the print was not started. "
+            "Check the file on the printer, then start it with 'plate print'.",
+        )
+    _require_reviewed_source(state)
     summary["would_print"] = True
     if state.control is not None:
         state.control.report("Starting the print", None, remote_name)
@@ -1015,7 +1123,10 @@ def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
                     held_printer = candidate
             except (BambuError, RuntimeError):
                 held_printer = None
+            if held_printer is not None:
+                _require_printer_ready(state, held_printer)
 
+        _require_reviewed_source(state)
         remote_name = _upload_printable(state)
         return _dispatch_print(state, remote_name)
     finally:

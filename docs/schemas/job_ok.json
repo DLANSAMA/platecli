@@ -32,6 +32,10 @@
       "description": "False when the printer omitted FTPS SIZE after upload.",
       "type": "boolean"
     },
+    "replaced": {
+      "description": "True when the upload replaced a file of the same name on the printer.",
+      "type": "boolean"
+    },
     "print_started": {
       "type": "boolean"
     },
