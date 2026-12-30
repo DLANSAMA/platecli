@@ -28,6 +28,9 @@ REFRESH_KEY = "ctrl+r"
 SWITCH_PROFILE_KEY = "ctrl+p"
 NEW_PRINT_KEY = "ctrl+n"
 MONITOR_KEY = "ctrl+w"
+PAUSE_RESUME_KEY = "alt+p"
+STOP_PRINT_KEY = "alt+x"
+TOGGLE_LIGHT_KEY = "alt+l"
 
 # --- Prepare keys (disjoint from Textual Input.BINDINGS) --------------------
 
@@ -69,6 +72,9 @@ SCREEN_SHORTCUT_BYTES: dict[str, str] = {
     SWITCH_PROFILE_KEY: "\x10",
     NEW_PRINT_KEY: "\x0e",
     MONITOR_KEY: "\x17",
+    PAUSE_RESUME_KEY: "\x1bp",
+    STOP_PRINT_KEY: "\x1bx",
+    TOGGLE_LIGHT_KEY: "\x1bl",
     SETTINGS_KEY: "\x14",
     ORIENT_KEY: "\x02",
 }

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock
 
+import pytest
+
 from bambu_cli.errors import PrinterStatusIncomplete
 from bambu_cli.printer import BambuPrinter
 from bambu_cli.protocols.mqtt import get_status, get_version, send_command
@@ -1836,3 +1838,49 @@ def test_issue_pending_and_on_publish_no_lock_inversion_deadlock():
         assert cmd_results == [True]
     finally:
         printer.release_mqtt()
+
+
+def test_fresh_status_waits_for_a_new_report_instead_of_the_cache():
+    running = {"print": dict(_FULL, gcode_state="RUNNING", subtask_name="old")}
+    changed = {"print": dict(_FULL, gcode_state="RUNNING", subtask_name="new")}
+    client = FakeBrokerClient(status_replies=[running, None, changed])
+    printer = _printer()
+    _held(printer, lambda _p: client)
+    try:
+        assert printer.status(timeout=1)["subtask_name"] == "old"
+        # The printer stays silent: the cache still answers a display read, never a fresh one.
+        assert printer.status(timeout=0.01, retries=0, fresh=True) is None
+        assert printer.status(timeout=1, fresh=True)["subtask_name"] == "new"
+        assert client.connects == 1
+    finally:
+        printer.release_mqtt()
+
+
+def test_fresh_status_does_not_accept_a_partial_report():
+    full = {"print": dict(_FULL)}
+    client = FakeBrokerClient(status_replies=[full, {"print": {"bed_temper": 61}}])
+    printer = _printer()
+    _held(printer, lambda _p: client)
+    try:
+        assert printer.status(timeout=1) is not None
+        assert printer.status(timeout=0.01, fresh=True) is None
+    finally:
+        printer.release_mqtt()
+
+
+def test_fresh_status_fails_closed_when_disconnected_or_closed():
+    printer = _printer()
+    _held(printer, lambda _p: FakeBrokerClient(connect_rc=4))
+    assert printer.status(timeout=0.01, fresh=True) is None
+    printer.release_mqtt()
+
+    class Down(FakeBrokerClient):
+        def connect(self, host, port, keepalive=10):
+            raise OSError("down")
+
+    printer = _printer()
+    session = _held(printer, lambda _p: Down())
+    with pytest.raises(OSError, match="down"):
+        printer.status(timeout=0.01, fresh=True)
+    printer.release_mqtt()
+    assert session.get_fresh_status(0.01) is None

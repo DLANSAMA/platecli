@@ -216,6 +216,7 @@ def test_print_dry_run_reports_missing_file_on_root_layout():
     from bambu_cli.protocols.mqtt_print import execute_print_command
 
     printer, ftp, _ = _printer_with_nlst([ftplib.error_perm("550 "), ["other.3mf"]])
+    printer.status = MagicMock(return_value={"gcode_state": "IDLE"})
     with pytest.raises(BambuError) as caught:
         execute_print_command(printer, "payload", "m.gcode.3mf", dry_run=True)
     assert caught.value.exit_code == 3

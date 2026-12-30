@@ -10,7 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 ### Behaviour changes to check before upgrading
 
 - **`plate tui` shortcuts changed: single letters are gone.** `q`, `r`, `n`, `m`, `o` and `s`
-  no longer do anything, and `?` no longer opens help. Quit is `ctrl+q`; help is
+  no longer do anything, and `?` only opens help in the file picker. Quit is `ctrl+q`; help is
   `F1` or `ctrl+g`; dashboard: `ctrl+r` refresh, `ctrl+n` new print, `ctrl+w` monitor, `ctrl+p`
   switch printer; prepare: `ctrl+r` AMS refresh, `ctrl+t` settings, `ctrl+b` orientation;
   settings: `ctrl+s` apply. The orientation keys (`f`/`F`, `x`/`y`/`z`, `[` `]`, `a`, `0`, `v`)
@@ -59,6 +59,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Added
 
+- **`plate tui` can pause, resume, and stop a print, and toggle the chamber light.** On the dashboard
+  and monitor, `alt+p` pauses or resumes, `alt+x` stops, and `alt+l` switches the light. Pause,
+  resume, and stop always ask for confirmation first, and the dialog defaults to Cancel. On confirm
+  the printer is read again: if it cannot be read, or the job ended, changed state or was replaced
+  while the dialog was open, nothing is sent.
 - **`plate ams` controls the AMS: status, filament settings, slot switch.** `plate ams status`
   shows the normalised tray view (the same shape `status --json` carries under `ams`): what
   filament is in which slot, what is active, and the external spool. `plate ams set --slot N

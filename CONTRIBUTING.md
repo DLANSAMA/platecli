@@ -24,6 +24,9 @@ default suite. The user-facing install is the separate `[tui]` extra
 # Unit + contract suite (no printer, no live network to a real machine)
 uv run python -m pytest tests/ -q -m "not live"
 
+# Same suite on all cores (pytest-xdist), for a much faster local run
+uv run python -m pytest tests/ -q -m "not live" -n auto
+
 # Match CI hardness (ResourceWarning as error + coverage floor)
 uv run python -W error::ResourceWarning -m pytest tests/ -m "not live" \
   --cov=bambu_cli --cov-report=term-missing --cov-fail-under=92

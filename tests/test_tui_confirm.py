@@ -715,6 +715,146 @@ async def test_confirm_modal_mid_upload_ignores_navigation_and_quit_keys(tmp_pat
         gate.set()
 
 
+async def test_failed_start_print_restores_focus_to_confirm_print_and_preserves_tab_order(tmp_path):
+    from textual.widgets import Button
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    job = Recorder(raises=BambuError("printer refused the print", exit_code=6))
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal, "#confirm-print")
+
+        assert isinstance(pilot.app.screen, ConfirmModal)
+        assert isinstance(modal.focused, Button)
+        assert modal.focused.id == "confirm-print"
+        assert app.focused is modal.focused
+        assert "printer refused the print" in _text(modal.query_one("#confirm-status", Static))
+
+        # Single Tab reaches Upload only directly without traversing #confirm-body.
+        await pilot.press("tab")
+        await pilot.pause()
+        assert modal.focused is not None
+        assert modal.focused.id == "confirm-upload"
+
+        # Shift+Tab returns to Start print, and Enter retries immediately.
+        await pilot.press("shift+tab")
+        await pilot.pause()
+        assert modal.focused is not None
+        assert modal.focused.id == "confirm-print"
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert len(job.calls) == 2
+        assert modal.focused is not None
+        assert modal.focused.id == "confirm-print"
+
+        await _press_button(pilot, modal, "#confirm-cancel")
+
+
+async def test_failed_upload_only_restores_focus_to_confirm_upload_and_preserves_tab_order(tmp_path):
+    from textual.widgets import Button
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    job = Recorder(raises=BambuError("FTPS upload timed out", exit_code=6))
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal, "#confirm-upload")
+
+        assert isinstance(pilot.app.screen, ConfirmModal)
+        assert isinstance(modal.focused, Button)
+        assert modal.focused.id == "confirm-upload"
+        assert app.focused is modal.focused
+        assert "FTPS upload timed out" in _text(modal.query_one("#confirm-status", Static))
+
+        # Single Tab advances directly to Cancel.
+        await pilot.press("tab")
+        await pilot.pause()
+        assert modal.focused is not None
+        assert modal.focused.id == "confirm-cancel"
+
+        await _press_button(pilot, modal, "#confirm-cancel")
+
+
+async def test_ams_refusal_restores_focus_to_confirm_print_for_keyboard_recovery(tmp_path):
+    from textual.widgets import Button
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    job = Recorder()
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
+    detector = _changing_detector(("PETG", 2), ("PLA", 2))
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=detector))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal, "#confirm-print")
+
+        assert isinstance(pilot.app.screen, ConfirmModal)
+        assert job.calls == []
+        assert isinstance(modal.focused, Button)
+        assert modal.focused.id == "confirm-print"
+        assert app.focused is modal.focused
+
+        # Keyboard user can Tab once to Upload only and press Enter to recover.
+        await pilot.press("tab")
+        await pilot.pause()
+        assert modal.focused is not None
+        assert modal.focused.id == "confirm-upload"
+        await pilot.press("enter")
+        await _settle(pilot)
+
+        assert isinstance(pilot.app.screen, PrepareScreen)
+        assert len(job.calls) == 1
+        assert job.calls[0].confirm is False
+
+
+async def test_focus_initial_control_skips_inactive_screen_and_disabled_widget(tmp_path):
+    from bambu_cli.tui.form_focus import focus_initial_control
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=Recorder())
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+
+        # Disabled target widget is not focused by the deferred callback.
+        upload_btn = modal.query_one("#confirm-upload")
+        modal.query_one("#confirm-cancel").focus()
+        await pilot.pause()
+        focus_initial_control(modal, "#confirm-upload")
+        upload_btn.disabled = True
+        await pilot.pause()
+        assert modal.focused is not None
+        assert modal.focused.id == "confirm-cancel"
+        upload_btn.disabled = False
+
+        # Inactive screen (covered by ConfirmModal) does not steal focus.
+        focus_initial_control(screen, "#source-input")
+        await pilot.pause()
+        assert app.screen is modal
+        assert app.focused is modal.focused
+        assert modal.focused.id == "confirm-cancel"
+
+        await _press_button(pilot, modal, "#confirm-cancel")
+
+
 # ---------------------------------------------------------------------------
 # Unified filament source selector in ConfirmModal
 # ---------------------------------------------------------------------------
