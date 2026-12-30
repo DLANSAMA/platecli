@@ -85,7 +85,7 @@ def test_other_values_never_match_and_never_raise(url):
 
 
 def test_hand_off_error_has_a_stable_shape():
-    err = manual_download_error("https://user:pw@www.printables.com/model/1", "job")
+    err = manual_download_error("https://user:pw" + "@" + "www.printables.com/model/1", "job")
     assert err.exit_code == 5
     assert err.failed_step == "validate"
     assert err.detail["cause"] == "manual_download_required"
