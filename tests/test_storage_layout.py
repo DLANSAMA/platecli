@@ -137,7 +137,7 @@ class _FakePrinter:
     def remote_file_path(self, filename, timeout=None):
         return f"{self.model_dir}{filename}"
 
-    def status(self, timeout=None, retries=2, *, require_complete=True):
+    def status(self, timeout=None, retries=2, *, require_complete=True, fresh=False):
         return {"gcode_state": "IDLE"}
 
     def upload_file(self, local, remote, **kwargs):
@@ -196,6 +196,20 @@ def test_files_listing_on_root_layout_hides_system_entries():
     names = [f["name"] for f in payload["files"]]
     assert names == ["vase.gcode.3mf"]
     assert payload["count"] == 1
+
+
+def test_files_listing_hides_half_finished_uploads_on_both_layouts():
+    import contextlib
+    import io as _io
+
+    from bambu_cli.commands.files import cmd_files
+
+    for layout in ("/model/", "/"):
+        printer = _FakePrinter(model_dir=layout, files=[f"{layout}plate-upload-ab12.part", f"{layout}vase.gcode.3mf"])
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_files(argparse.Namespace(json=True, path=None), ctx=argparse.Namespace(printer=lambda: printer))
+        assert [f["name"] for f in json.loads(buf.getvalue())["files"]] == ["vase.gcode.3mf"]
 
 
 def test_files_listing_on_model_layout_is_unfiltered():

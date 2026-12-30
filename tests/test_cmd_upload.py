@@ -2,6 +2,8 @@
 
 One module per command surface, so a failure names the command it broke."""
 
+import ftplib
+
 from tests.bambu_test_base import *  # noqa: F401,F403
 
 
@@ -153,9 +155,10 @@ class TestBambuCmdUploadEdgeCases(unittest.TestCase):
 
         mock_logger.info.assert_any_call("🔄 Resuming from 1KB...")
         mock_file().seek.assert_called_with(1024)
-        mock_ftp2.storbinary.assert_called_with(
-            "STOR /model/test.gcode", mock_file(), blocksize=1048576, rest=1024, callback=None
-        )
+        stor = mock_ftp2.storbinary.call_args
+        self.assertRegex(stor.args[0], r"^STOR /model/plate-upload-[0-9a-f]+\.part$")
+        self.assertEqual(stor.kwargs["rest"], 1024)
+        mock_ftp2.rename.assert_called_once_with(stor.args[0].split(" ", 1)[1], "/model/test.gcode")
 
     @patch("os.path.exists")
     @patch("os.path.getsize")
@@ -228,7 +231,14 @@ class TestBambuUploadRetry(unittest.TestCase):
         mock_ftp.storbinary.side_effect = [OSError("Timeout"), None]
         # First size() call is the mid-failure resume probe (mismatch keeps
         # uploaded_bytes at 0); second is the post-success verification.
-        mock_ftp.size.side_effect = [0, 2048]
+        temp_sizes = iter([0, 2048])
+
+        def _size(path):
+            if "plate-upload-" not in path:
+                raise ftplib.error_perm("550 No such file")
+            return next(temp_sizes)
+
+        mock_ftp.size.side_effect = _size
         mock_get_ftp = MagicMock()
         mock_get_ftp.return_value.__enter__.return_value = mock_ftp
         printer = _test_printer()

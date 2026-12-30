@@ -43,6 +43,15 @@ class _SimFtp:
     def delete(self, path):
         _SIM_FTP_FILES.pop(os.path.basename(path), None)
 
+    def rename(self, src, dst):
+        name = os.path.basename(src)
+        if name not in _SIM_FTP_FILES:
+            raise ftplib.error_perm("550 file not found")
+        _SIM_FTP_FILES[os.path.basename(dst)] = _SIM_FTP_FILES.pop(name)
+
+    def mlsd(self, path=None, facts=()):
+        return [(name, {"size": str(size), "type": "file"}) for name, size in sorted(_SIM_FTP_FILES.items())]
+
     def voidcmd(self, cmd):
         return "200 OK"
 

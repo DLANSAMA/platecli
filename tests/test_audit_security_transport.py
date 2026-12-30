@@ -264,17 +264,22 @@ def test_upload_file_sets_last_size_verified_on_recovery_path(tmp_path):
     ftp_transfer.storbinary.side_effect = ssl.SSLError("EOF without close-notify")
     ftp_probe = MagicMock()
     ftp_probe.size.return_value = len(payload)
+    ftp_final = MagicMock()
+    ftp_final.size.return_value = len(payload)
 
     cm_transfer = MagicMock()
     cm_transfer.__enter__.return_value = ftp_transfer
     cm_probe = MagicMock()
     cm_probe.__enter__.return_value = ftp_probe
+    cm_final = MagicMock()
+    cm_final.__enter__.return_value = ftp_final
 
-    with patch.object(printer, "get_ftp_client", side_effect=[cm_transfer, cm_probe]):
+    with patch.object(printer, "get_ftp_client", side_effect=[cm_transfer, cm_probe, cm_final]):
         ok = printer.upload_file(str(local_file), "/model/model.3mf", sleep=lambda _s: None)
 
     assert ok is True
     assert printer.last_size_verified is True
+    ftp_final.rename.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
