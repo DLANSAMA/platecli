@@ -626,12 +626,12 @@ def test_ams_set_reports_unapplied_when_report_never_shows_it(capsys):
 def test_ams_change_reports_applied_when_active_tray_moves(capsys):
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer(
+    fake, sent = _obedient(
         {
             "gcode_state": "PAUSE",
             "nozzle_target_temper": 220,
             "ams": {
-                "tray_now": "2",
+                "tray_now": "1",
                 "ams": [{"id": "0", "humidity": "5", "temp": "25.0", "tray": [{"id": "2"}]}],
             },
         }
@@ -746,7 +746,7 @@ def test_ams_retry_load_reports_resumed_when_print_restarts(capsys):
     """The live-verified flow: PAUSE -> ams_control resume -> RUNNING."""
     from bambu_cli import commands as commands_mod
 
-    fake, _ = _printer({"gcode_state": "RUNNING", "mc_percent": 82})
+    fake, _ = _obedient({"gcode_state": "PAUSE", "mc_percent": 82})
     args = MagicMock()
     args.ams_action = "retry-load"
     args.confirm = True
@@ -849,11 +849,11 @@ def test_ams_change_multi_unit_label_and_flat_slot(slot_arg, capsys, caplog):
         "gcode_state": "PAUSE",
             "nozzle_target_temper": 220,
         "ams": {
-            "tray_now": "5",
+            "tray_now": "4",
             "ams": [{"id": "1", "humidity": "4", "temp": "25.0", "tray": [{"id": "1"}]}],
         },
     }
-    fake, sent = _printer(snapshot)
+    fake, sent = _obedient(snapshot)
     args = build_parser().parse_args(["ams", "change", "--slot", slot_arg, "--confirm", "--json"])
     with caplog.at_level(logging.INFO, logger="bambu"):
         commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
@@ -946,11 +946,11 @@ def test_ams_commands_reject_invalid_conflicting_and_ht_addresses(argv):
         ),
         (
             ["--sim", "ams", "change", "--slot", "2", "--temp", "220", "--confirm", "--json"],
-            {"ams": {"tray_now": "2", "ams": [{"id": "0", "tray": [{"id": "2"}]}]}},
+            {"ams": {"tray_now": "1", "ams": [{"id": "0", "tray": [{"id": "2"}]}]}},
         ),
         (
             ["--sim", "ams", "retry-load", "--confirm", "--json"],
-            {"gcode_state": "RUNNING"},
+            {"gcode_state": "PAUSE", "ams": {}},
         ),
     ],
 )
@@ -969,6 +969,8 @@ def test_ams_observe_falls_back_to_partial_status_on_incomplete_snapshot(argv, p
             return partial
 
         def send_command(self, payload, **_kw):
+            partial["gcode_state"] = "RUNNING"
+            partial["ams"]["tray_now"] = "2"
             return True
 
     monkeypatch.setattr("sys.argv", ["plate", *argv])
@@ -1007,8 +1009,8 @@ def test_ams_observe_returns_unapplied_when_partial_status_also_incomplete(argv,
     with pytest.raises(SystemExit) as caught:
         cli.main()
     payload = _json(capsys)
-    if "change" in argv:  # nothing goes out when the slot cannot be read
-        assert (caught.value.code, payload["sent"]) == (4, False)
+    if "set" not in argv:  # nothing goes out when the printer's state cannot be read
+        assert (caught.value.code, payload["sent"], payload["failed_step"]) == (2, False, "mqtt")
     else:
         assert (caught.value.code, payload["sent"], payload["applied"]) == (6, True, False)
     assert True in calls and False in calls
@@ -1359,6 +1361,8 @@ def test_ctrl_c_after_an_ams_command_went_out_says_sent(while_sending):
 
         def status(self, **_kw):
             polls.append(1)
+            if len(polls) == 1:
+                return {"gcode_state": "PAUSE"}  # read before sending
             raise KeyboardInterrupt
 
     args = MagicMock(ams_action="retry-load", confirm=True, json=False)
@@ -1366,4 +1370,77 @@ def test_ctrl_c_after_an_ams_command_went_out_says_sent(while_sending):
         commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: _Interrupted()))
     assert caught.value.extra["sent"] is True
     assert caught.value.extra["resumed"] is None
-    assert len(polls) == (0 if while_sending else 1)  # Ctrl-C stops, it does not start a new wait
+    assert len(polls) == (1 if while_sending else 2)  # Ctrl-C stops, it does not start a new wait
+
+
+@pytest.mark.parametrize("state", ["RUNNING", "IDLE", "FINISH"])
+def test_ams_retry_load_refuses_when_nothing_is_paused(state):
+    # A print that is already running must not be reported as resumed by this command.
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": state})
+    args = MagicMock(ams_action="retry-load", confirm=True, json=False)
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 4
+    assert "not paused" in str(caught.value)
+    assert sent == []
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_ams_change_to_the_active_tray_sends_nothing(as_json, capsys):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _obedient({"gcode_state": "PAUSE", "nozzle_target_temper": 220})
+    fake.status()["ams"]["tray_now"] = "1"
+    args = MagicMock(ams_action="change", unit=0, slot=1, temp=None, confirm=True, json=as_json)
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert sent == []
+    if as_json:
+        payload = _json(capsys)
+        assert (payload["changed"], payload["applied"]) == (False, True)
+
+
+@pytest.mark.parametrize("action", ["change", "retry-load"])
+def test_ams_commands_that_feed_report_an_unreachable_printer_as_such(action):
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer(None)
+    args = MagicMock(ams_action=action, unit=0, slot=1, temp=220, confirm=True, json=False)
+    with pytest.raises(BambuError) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert (caught.value.exit_code, caught.value.failed_step) == (2, "mqtt")
+    assert caught.value.extra["sent"] is False
+    assert sent == []
+
+
+def test_ctrl_c_before_ams_change_sends_anything_is_a_plain_interrupt():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer(None)
+    reports = iter([{"gcode_state": "PAUSE"}])
+
+    def status(**_kw):
+        for report in reports:
+            return report
+        raise KeyboardInterrupt
+
+    fake.status = status
+    args = MagicMock(ams_action="change", unit=0, slot=1, temp=220, confirm=True, json=False)
+    with pytest.raises(KeyboardInterrupt):
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert sent == []
+
+
+def test_an_interrupted_ams_command_suggests_checking_the_same_printer():
+    from bambu_cli import commands as commands_mod
+    from bambu_cli.cliparse import build_parser
+    from bambu_cli.errors import CommandUnconfirmed
+    from bambu_cli.protocols.mqtt_cmd import _unconfirmed
+
+    fake, _ = _printer({"gcode_state": "PAUSE"})
+    fake.send_command = MagicMock(side_effect=_unconfirmed(5, interrupted=True))
+    args = build_parser().parse_args(["--printer", "garage", "ams", "retry-load", "--confirm"])
+    with pytest.raises(CommandUnconfirmed) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert "garage" in caught.value.next_command

@@ -33,6 +33,8 @@ class MemServer:
         self.rename_reply_lost = False
         self.stor_truncate_to: int | None = None
 
+        self.stor_cut: int | None = None  # bytes that land before the line drops; -1 = STOR never arrived
+        self.delete_error: BaseException | None = None  # for the moved-aside file
         self.refuse_stor: str | None = None  # error text for STOR to any name
         self.rename_onto_final_error: BaseException | None = None  # once the name is free
         self.connect_errors: list[BaseException] = []
@@ -85,6 +87,10 @@ class MemFtp:
             raise ftplib.error_perm(self.s.refuse_stor)
         if self.s.refuse_temp_stor and is_upload_temp_name(path):
             raise ftplib.error_perm(self.s.refuse_temp_stor)
+        if self.s.stor_cut is not None:  # lost inside the first block: ftplib has not called back yet
+            if self.s.stor_cut >= 0:
+                self.s.files[path] = fp.read(self.s.stor_cut)
+            raise TimeoutError("timed out")
         data = fp.read()
         if rest:
             data = self.s.files.get(path, b"")[:rest] + data
@@ -120,6 +126,8 @@ class MemFtp:
     def delete(self, path):
         if path not in self.s.files:
             raise ftplib.error_perm("550 No such file")
+        if self.s.delete_error and "plate-replaced-" in path:
+            raise self.s.delete_error
         del self.s.files[path]
 
     def close(self):
@@ -420,3 +428,78 @@ def test_cmd_upload_reports_replaced_in_json_and_warns(monkeypatch, tmp_path, ca
     payload = json.loads(capsys.readouterr().out)
     assert payload["replaced"] is True
     assert any("Replaced the existing model.3mf" in r.message for r in caplog.records)
+
+
+def _direct_printer():
+    printer = BambuPrinter(ip="127.0.0.1", serial="SN", access_code="12345678")
+    printer._temp_upload_unsupported = True
+    return printer
+
+
+@pytest.mark.parametrize("before", [{}, {FINAL: b"old"}])
+@pytest.mark.parametrize("landed", [0, 700])
+def test_a_direct_upload_cut_in_its_first_block_leaves_no_partial_file(monkeypatch, local, before, landed):
+    other = {"/model/other.3mf": b"x"}  # an empty listing would not prove the name was free
+    server = MemServer({**before, **other})
+    server.stor_cut = landed
+    _, ok = _upload(monkeypatch, server, local, printer=_direct_printer())
+    assert ok is False
+    assert server.files == other
+
+
+def test_a_direct_upload_that_never_arrived_keeps_the_old_file(monkeypatch, local):
+    server = MemServer({FINAL: b"old"})
+    server.stor_cut = -1
+    _, ok = _upload(monkeypatch, server, local, printer=_direct_printer())
+    assert ok is False
+    assert server.files == {FINAL: b"old"}
+
+
+def test_the_old_size_is_read_even_when_the_first_connection_fails(monkeypatch, local):
+    server = MemServer({FINAL: b"old"})
+    server.stor_cut = -1
+    server.connect_errors = [OSError("busy")]
+    _, ok = _upload(monkeypatch, server, local, printer=_direct_printer())
+    assert ok is False
+    assert server.files == {FINAL: b"old"}
+
+
+def test_an_unknown_leftover_is_kept_with_a_warning(monkeypatch, local, caplog):
+    # No way to read sizes: deleting could cost a good file, so say it instead.
+    server = MemServer({FINAL: b"old"})
+    server.size_supported = False
+    server.stor_cut = -1
+    _, ok = _upload(monkeypatch, server, local, printer=_direct_printer())
+    assert ok is False
+    assert server.files == {FINAL: b"old"}
+    assert "may be incomplete" in caplog.text
+
+
+def test_a_second_ctrl_c_names_the_moved_file_and_still_cleans_up(monkeypatch, local, caplog):
+    server = MemServer({FINAL: b"old"})
+    server.refuse_rename_to_existing = True
+    server.rename_onto_final_error = KeyboardInterrupt()
+    printer = BambuPrinter(ip="127.0.0.1", serial="SN", access_code="12345678")
+    put_back = printer._put_back
+
+    def interrupted(*args):
+        with monkeypatch.context() as m:
+            m.setattr(printer, "get_ftp_client", lambda **_k: (_ for _ in ()).throw(KeyboardInterrupt()))
+            put_back(*args)
+
+    monkeypatch.setattr(printer, "_put_back", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _upload(monkeypatch, server, local, printer=printer)
+    (aside,) = server.files  # the new file's temporary copy is gone
+    assert server.files[aside] == b"old"
+    assert aside in caplog.text
+
+
+def test_a_replaced_file_that_cannot_be_deleted_is_named(monkeypatch, local, caplog):
+    server = MemServer({FINAL: b"old"})
+    server.refuse_rename_to_existing = True
+    server.delete_error = OSError("dropped")
+    _, ok = _upload(monkeypatch, server, local)
+    assert ok is True
+    (aside,) = set(server.files) - {FINAL}
+    assert f"still on the printer as {aside}" in caplog.text

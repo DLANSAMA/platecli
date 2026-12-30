@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import http.client
 import os
-import ssl
 import tempfile
 import time
 import urllib.error
@@ -39,7 +38,7 @@ from bambu_cli.download.extract import (
     _is_zip_content_type,
     list_zip_files,
 )
-from bambu_cli.download.failures import Failure, http_failure, network_failure
+from bambu_cli.download.failures import NETWORK_ERRORS, Failure, http_failure, network_failure
 from bambu_cli.download.naming import (
     _download_filename_with_extension,
     _download_target_filename,
@@ -80,15 +79,6 @@ from bambu_cli.utils import _ensure_output_dir, _record_download_success, emit_j
 
 _ARCHIVE_TEMP_PREFIX = ".bambu-download-"
 _CHUNK_SIZE = 65536  # 64KB chunks
-# Everything the network can raise. The last three are OSErrors, so these are
-# caught before a plain OSError, which means the local disk.
-_NETWORK_ERRORS = (
-    urllib.error.URLError,
-    http.client.HTTPException,
-    TimeoutError,
-    ConnectionError,
-    ssl.SSLError,
-)
 
 
 class DownloadResult(str):
@@ -175,9 +165,26 @@ def _read_chunk(resp, size: int) -> bytes:
     server dripping one byte at a time would keep the deadline check from ever
     running.
     """
-    if isinstance(resp, http.client.HTTPResponse):
-        return resp.read1(size)
-    return resp.read(size)
+    with _network_origin():
+        if isinstance(resp, http.client.HTTPResponse):
+            return resp.read1(size)
+        return resp.read(size)
+
+
+@contextmanager
+def _network_origin() -> Iterator[None]:
+    """Mark what a socket raises as a network error, so "no route to host" is not blamed on the disk."""
+    try:
+        yield
+    except NETWORK_ERRORS:
+        raise
+    except OSError as exc:
+        raise urllib.error.URLError(exc) from exc
+
+
+def _open(opener, req):
+    with _network_origin():
+        return polite_open(opener, req, timeout=DOWNLOAD_TIMEOUT)
 
 
 def _raise_if_stopped(dog: TransferWatchdog, deadline: float, received: int = 0) -> None:
@@ -224,7 +231,7 @@ def _stream_url_to_temp_for_catalog(
     tmp_path: str | None = None
     started = _clock()
     try:
-        with _watched(deadline) as dog, polite_open(safe_opener, req, timeout=DOWNLOAD_TIMEOUT) as resp:
+        with _watched(deadline) as dog, _open(safe_opener, req) as resp:
             final_url = _response_url(resp) or url
             if final_url != url:
                 _validate_http_url_or_exit(final_url)
@@ -427,7 +434,7 @@ def _list_files(args, source: _Source, *, opener_factory, clock) -> None:
         raise
     except urllib.error.HTTPError as exc:
         _fail_with_failure(args, source, http_failure(exc), download_url=_redact_url_credentials(url))
-    except _NETWORK_ERRORS as exc:
+    except NETWORK_ERRORS as exc:
         failure = network_failure(exc, allow_private_ips=_allow_private_ips())
         _fail_with_failure(args, source, failure, download_url=_redact_url_credentials(url))
     except (ValueError, OSError) as exc:
@@ -571,7 +578,7 @@ class _DownloadRun:
         except urllib.error.HTTPError as exc:
             self._cleanup()
             self._fail_with_failure(http_failure(exc))
-        except _NETWORK_ERRORS as exc:
+        except NETWORK_ERRORS as exc:
             self._cleanup()
             self._fail_with_failure(network_failure(exc, allow_private_ips=_allow_private_ips()))
         except OSError as exc:
@@ -603,7 +610,7 @@ class _DownloadRun:
         started = self.clock()
         with (
             _watched(self.deadline_seconds, self.control) as dog,
-            polite_open(self.opener, req, timeout=DOWNLOAD_TIMEOUT) as resp,
+            _open(self.opener, req) as resp,
         ):
             self._follow_redirect(resp)
             content_type = _response_header(resp, "Content-Type")

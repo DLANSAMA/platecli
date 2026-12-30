@@ -258,6 +258,8 @@ def monitor_status(args, printer):
                         finish(state)
                     elif already_over_at[0] is None:
                         already_over_at[0] = time.monotonic()
+                else:
+                    already_over_at[0] = None  # not over after all: something is starting
         except Exception as e:
             logger.warning(f"MQTT message handling error: {e}")
 

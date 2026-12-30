@@ -527,7 +527,8 @@ Without it the A1 (01.05.00.00) silently ignores the setting.
 command Bambu Studio sends). Because filament moves it requires `--confirm`,
 like pause/resume. `--temp` pre-heats the nozzle for the new filament; without
 it the printer feeds at the nozzle's current target, and a target that is off or
-below what the filament needs is refused, because feeding cold grinds it. On the tested A1
+below what the filament needs is refused, because feeding cold grinds it. If that
+slot is already the active one, nothing is sent. On the tested A1
 (01.05.00.00) the command was accepted while idle-printing could not be
 exercised end-to-end; during a runout pause the firmware ignored it — the
 A1's own pause screen is the reliable path for a mid-print switch after a
@@ -545,7 +546,8 @@ with a BMCU (a community AMS Lite clone; the printer reports it as an AMS
 Lite): a runout-paused print at 81% resumed on another slot's PLA and finished.
 The `--json` payload reports `"resumed"` and `"applied"`, both true when the
 read-back saw the print running again. If it does not, for example because no
-backup spool matches, the command exits `6`.
+backup spool matches, the command exits `6`. It is refused (exit `4`) unless the
+printer is paused.
 
 AMS commands get no MQTT acknowledgement, so plate verifies them by reading
 the tray state back (`"applied": true` in the `--json` payload). When the change

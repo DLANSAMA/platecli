@@ -47,6 +47,7 @@ from bambu_cli.errors import (
     abort,
 )
 from bambu_cli.logging_utils import logger, safe_log_error
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json, get_sequence_id
 
 # Colour wire format: the printer reports and accepts 8 hex digits, RRGGBBAA.
@@ -113,7 +114,7 @@ def _wire_color(raw: str) -> str:
     return hexpart.upper().ljust(_WIRE_COLOR_WIDTH, "F")
 
 
-def _send_ams_command(printer, payload: dict, *, extra: dict) -> str:
+def _send_ams_command(printer, payload: dict, *, extra: dict, args=None, ctx=None) -> str:
     """Send one ``print``-topic payload.
 
     Returns ``"acked"`` or ``"unconfirmed"``; aborts with the network envelope
@@ -128,7 +129,8 @@ def _send_ams_command(printer, payload: dict, *, extra: dict) -> str:
     except CommandUnconfirmed as exc:
         if exc.interrupted:
             # Unknown now, no longer the "not done" these fields say before sending.
-            _abort_unseen(payload["command"], {k: None if v is False else v for k, v in extra.items()})
+            unknown = {k: None if v is False else v for k, v in extra.items()}
+            _abort_unseen(payload["command"], unknown, args=args, ctx=ctx)
         logger.info(f"📡 {payload['command']} sent (AMS commands get no MQTT ack; verifying by read-back)")
         return "unconfirmed"
     if not sent:
@@ -154,6 +156,21 @@ def _abort_unseen(what: str, extra: dict, hint: str = "", *, args=None, ctx=None
     )
 
 
+def _abort_no_status(what: str, extra: dict) -> NoReturn:
+    abort(
+        f"{what}: the printer did not report its state. Nothing was sent.",
+        exit_code=EXIT_NETWORK_ERROR,
+        failed_step="mqtt",
+        extra={**extra, "sent": False},
+        command="ams",
+    )
+
+
+def _confirmed_before(printer, data, predicate) -> bool:
+    """Whether the effect was there before sending, so seeing it later proves nothing."""
+    return getattr(printer, "simulation_mode", False) is not True and isinstance(data, dict) and predicate(data)
+
+
 def _observe(printer, predicate, *, attempts=5):
     """Poll ``printer.status()`` until ``predicate(data)`` holds.
 
@@ -169,7 +186,7 @@ def _observe(printer, predicate, *, attempts=5):
         return None
 
 
-def _poll_status(printer, predicate, attempts):
+def _poll_status(printer, predicate, attempts=5):
     for attempt in range(attempts):
         if attempt:
             time.sleep(AMS_POLL_INTERVAL)
@@ -338,6 +355,8 @@ def cmd_ams_set(args, ctx=None):
         printer,
         payload,
         extra={"unit": unit, "slot": slot, "tray_type": tray_type},
+        args=args,
+        ctx=ctx,
     )
 
     # The firmware usually does not ack ams_filament_setting; the change shows
@@ -416,7 +435,17 @@ def cmd_ams_change(args, ctx=None):
     if getattr(printer, "simulation_mode", False) is not True and tray_record(data, unit, slot) is None:
         # The AMS block comes and goes on the A1. Without it the tray's own
         # minimum is unknown, and 170 °C is cold for ABS.
-        data = _observe(printer, lambda report: tray_record(report, unit, slot) is not None)
+        # Nothing is sent yet, so Ctrl-C here is just Ctrl-C.
+        answered = isinstance(data, dict)
+
+        def _has_tray(report):
+            nonlocal answered
+            answered = True
+            return tray_record(report, unit, slot) is not None
+
+        data = _poll_status(printer, _has_tray)
+        if not answered:
+            _abort_no_status(f"Not feeding from AMS {label}", {"unit": unit, "slot": slot, "changed": False})
         if data is None:
             abort(
                 f"Not feeding from AMS {label}: the printer does not report that slot, so what it needs is unknown. "
@@ -426,6 +455,13 @@ def cmd_ams_change(args, ctx=None):
                 extra={"unit": unit, "slot": slot, "changed": False, "sent": False},
                 next_command=build_next_command(["ams", "status", "--json"], args=args, ctx=ctx),
             )
+    if _confirmed_before(printer, data, lambda report: (parse_ams(report) or {}).get("active_tray") == tray_key):
+        logger.info(f"🔄 AMS {label} is already the active tray; nothing was sent")
+        if bool(_namespace_get(args, "json", False)):
+            from bambu_cli.contracts import AmsChange
+
+            emit_json(AmsChange(status="ams_tray_changed", command="ams", changed=False, applied=True))
+        return
     curr_temp = 210
     if isinstance(data, dict) and data.get("nozzle_temper") is not None:
         try:
@@ -454,6 +490,8 @@ def cmd_ams_change(args, ctx=None):
         printer,
         payload,
         extra={"unit": unit, "slot": slot, "changed": False},
+        args=args,
+        ctx=ctx,
     )
 
     # Verify the switch took: the report's active tray moves to the target.
@@ -504,10 +542,25 @@ def cmd_ams_retry_load(args, ctx=None):
         abort("", exit_code=EXIT_COMMAND_ERROR)
 
     printer = ctx.printer()
+    if getattr(printer, "simulation_mode", False) is not True:
+        # A print that is already running would look like a successful retry.
+        data = _poll_status(printer, lambda report: bool(report.get("gcode_state")))
+        if data is None:
+            _abort_no_status("Not retrying the load", {"resumed": False})
+        state = str(data["gcode_state"]).strip().upper()
+        if state != "PAUSE":
+            abort(
+                f"Not retrying the load: the printer is not paused (state {display_safe(state)}). Nothing was sent.",
+                exit_code=EXIT_PRINTER_ERROR,
+                failed_step="ams",
+                extra={"resumed": False, "sent": False, "gcode_state": state},
+            )
     _send_ams_command(
         printer,
         {"sequence_id": get_sequence_id(), "command": "ams_control", "param": "resume"},
         extra={"resumed": False},
+        args=args,
+        ctx=ctx,
     )
 
     # Feeding (and any purge) takes longer than the default read-back window:

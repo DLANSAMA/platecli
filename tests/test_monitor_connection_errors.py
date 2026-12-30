@@ -250,6 +250,20 @@ def test_a_leftover_finish_does_not_end_a_print_that_is_starting(monkeypatch, ca
     assert events[-1]["job_seen"] is True
 
 
+def test_an_unknown_state_after_a_leftover_finish_is_not_reported_as_an_ending(monkeypatch, capsys):
+    monkeypatch.setattr(mqtt_monitor, "START_GRACE_S", 0.0)
+    monkeypatch.setattr(mqtt_monitor, "SILENCE_S", 0.01)
+
+    def deliver(c):
+        c.on_connect(c, c.userdata, None, 0)
+        # Both arrive before the wait loop looks again.
+        _reports("FINISH", "INIT")(c)
+
+    with pytest.raises(PrinterConnectionError, match="no status"):
+        _run(_Client(on_loop_start=deliver))
+    assert "terminal" not in [e["event"] for e in _events(capsys)]
+
+
 def test_a_connection_that_stays_down_ends_with_a_network_error(monkeypatch):
     from bambu_cli.protocols import mqtt_monitor
 

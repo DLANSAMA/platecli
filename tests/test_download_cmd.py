@@ -379,8 +379,12 @@ class TestDownloadLoopBranches(unittest.TestCase):
     @patch("bambu_cli.logging_utils._BACKEND")
     def test_oserror_reported_as_local_file_error(self, mock_logger):
 
-        self.mock_open.side_effect = OSError("No space left on device")
-        with self.assertRaises((SystemExit, BambuError)) as cm:
+        self._respond(_FakeResp([b"stl bytes", b""]))
+        disk_full = OSError("No space left on device")
+        with (
+            patch("bambu_cli.download.downloader._DownloadRun._transfer", side_effect=disk_full),
+            self.assertRaises((SystemExit, BambuError)) as cm,
+        ):
             self._run_download(self._args())
         self.assertEqual(getattr(cm.exception, "exit_code", getattr(cm.exception, "code", None)), 3)
         self.assertTrue(any("Local file error" in c[0][0] for c in mock_logger.error.call_args_list))

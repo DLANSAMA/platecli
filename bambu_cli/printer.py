@@ -450,6 +450,32 @@ class BambuPrinter:
         except _ftp_ssl_os_errors():
             pass
 
+    def _delete_aside(self, ftp, aside: str) -> None:
+        """Drop the replaced file; say so when it stays behind under its temporary name."""
+        try:
+            ftp.delete(aside)
+        except _ftp_ssl_os_errors() as exc:
+            logger.warning(f"⚠️ The replaced file is still on the printer as {aside} ({exc}).")
+
+    def _cleanup_cut_overwrite(self, remote_path: str, old_size: int | None, timeout: float | None) -> None:
+        """After a direct upload that broke before its first block was confirmed.
+
+        The printer may have emptied the old file already, or never have opened
+        it. An unchanged size means it is still the old file; anything else is a
+        partial file that must not be left where it could be printed.
+        """
+        try:
+            with self.get_ftp_client(timeout=min(timeout or self.ftps_timeout, 10.0)) as ftp:
+                size = self._probe_remote_size(ftp, remote_path)
+                if size is not None and size == old_size:
+                    return
+                if size is not None and (old_size is not None or self.last_upload_replaced is False):
+                    ftp.delete(remote_path)
+                    return
+        except Exception as exc:  # noqa: BLE001 -- cleanup must not mask the real error
+            logger.debug(f"Could not check {remote_path} on the printer: {exc}")
+        logger.warning(f"⚠️ {remote_path} on the printer may be incomplete. Do not print it; upload it again.")
+
     def _cleanup_remote(self, remote_path: str, timeout: float | None) -> None:
         """Best-effort delete on a fresh short-lived session (the upload's own
         control channel may be mid-transfer or dead). Never raises."""
@@ -460,12 +486,18 @@ class BambuPrinter:
             logger.debug(f"Could not remove {remote_path} from the printer: {exc}")
 
     def _put_back(self, aside: str, remote_path: str, timeout: float | None) -> None:
-        """Give the old file its name back after an upload that did not finish. Never raises."""
+        """Give the old file its name back after an upload that did not finish.
+
+        Only a second Ctrl-C escapes, after the message that names the file.
+        """
         try:
             with self.get_ftp_client(timeout=min(timeout or self.ftps_timeout, 10.0)) as ftp:
                 ftp.rename(aside, remote_path)
-        except Exception as exc:  # noqa: BLE001 -- must not mask the real error
-            logger.warning(f"⚠️ The file that was being replaced may still be on the printer as {aside} ({exc}).")
+        except BaseException as exc:  # noqa: BLE001 -- must not mask the real error
+            reason = exc if str(exc) else type(exc).__name__
+            logger.warning(f"⚠️ The file that was being replaced may still be on the printer as {aside} ({reason}).")
+            if not isinstance(exc, Exception):
+                raise
 
     @staticmethod
     def _temp_remote_path(remote_path: str) -> str:
@@ -556,6 +588,8 @@ class BambuPrinter:
         rename_sent = False  # RNFR/RNTO was issued on some connection
         aside: list[str] = []  # where the old file was moved, once it was
         sent_any = False  # a data block really left this machine
+        maybe_opened = False  # the printer may have started writing ``work``
+        old_size: int | None = None  # what a direct upload is about to overwrite
         finished = False
         skip_cleanup = False
 
@@ -578,7 +612,11 @@ class BambuPrinter:
                                     f.seek(uploaded_bytes)
                                 if attempt > 0 and on_resume:
                                     on_resume(uploaded_bytes)
+                                overwriting = temp_path is None and self.last_upload_replaced is not False
+                                if overwriting and not attempted_transfer:
+                                    old_size = self._probe_remote_size(ftp, remote_path)
                                 attempted_transfer = True
+                                opened_before, maybe_opened = maybe_opened, True
                                 try:
                                     ftp.storbinary(
                                         f"STOR {work}",
@@ -588,6 +626,8 @@ class BambuPrinter:
                                         callback=_count,
                                     )
                                 except ftplib.error_perm as e:
+                                    if not sent_any:
+                                        maybe_opened = opened_before  # this STOR was refused
                                     if uploaded_bytes > 0 and _is_rest_perm_error(e):
                                         logger.warning(
                                             f"⚠️ Printer rejected FTPS resume ({e}); restarting upload from byte 0..."
@@ -618,7 +658,7 @@ class BambuPrinter:
                             landed = self._probe_remote_size(ftp, remote_path)
                             if landed == filesize:
                                 for old in aside:
-                                    self._delete_remote_quiet(ftp, old)
+                                    self._delete_aside(ftp, old)
                                 self.last_size_verified = True
                                 self.last_upload_error = None
                                 finished = True
@@ -747,11 +787,15 @@ class BambuPrinter:
                     logger.error(f"Upload failed: {e}")
             return False
         finally:
-            if not finished and aside:
-                self._put_back(aside[0], remote_path, timeout)
-            # Written directly and refused before any byte: the old file is untouched.
-            if not finished and attempted_transfer and not skip_cleanup and (temp_path is not None or sent_any):
-                self._cleanup_remote(work, timeout)
+            try:
+                if not finished and aside:
+                    self._put_back(aside[0], remote_path, timeout)
+            finally:
+                if not finished and attempted_transfer and not skip_cleanup:
+                    if temp_path is not None or sent_any:
+                        self._cleanup_remote(work, timeout)
+                    elif maybe_opened:
+                        self._cleanup_cut_overwrite(work, old_size, timeout)
 
     def _finish_rename(self, ftp, temp_path: str, remote_path: str, aside: list[str]) -> None:
         """Move the finished temporary file onto its final name.
@@ -787,7 +831,7 @@ class BambuPrinter:
         if refused is not None:
             raise _TempUploadUnsupported(str(refused).strip() or "rename refused")
         for old in aside:
-            self._delete_remote_quiet(ftp, old)
+            self._delete_aside(ftp, old)
 
     def download_file(
         self, remote_path: str, local_path: str, timeout: float | None = None, progress_callback=None

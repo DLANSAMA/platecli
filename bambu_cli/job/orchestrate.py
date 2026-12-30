@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import http.client
 import os
 import shutil
 import tempfile
@@ -45,7 +44,7 @@ from bambu_cli.download import (
     emit_file_catalog,
     inspect_source_catalog,
 )
-from bambu_cli.download.failures import http_failure, network_failure
+from bambu_cli.download.failures import NETWORK_ERRORS, http_failure, network_failure
 from bambu_cli.errors import BambuError
 from bambu_cli.gcode_limits import (
     FileFingerprint,
@@ -1070,7 +1069,7 @@ def _handle_list_files(state: _JobState) -> None:
     except urllib.error.HTTPError as exc:
         failure = http_failure(exc)
         _fail_job_with_failure(args, summary, failure)
-    except (urllib.error.URLError, http.client.HTTPException) as exc:
+    except NETWORK_ERRORS as exc:
         failure = network_failure(exc, allow_private_ips=state.ctx.settings.allow_private_ips)
         _fail_job_with_failure(args, summary, failure)
     except (ValueError, OSError) as exc:

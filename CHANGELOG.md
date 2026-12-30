@@ -21,6 +21,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   `applied` instead of always being `true`, and an effect the printer never shows exits `6`
   (`"sent": true`). `ams change` refuses to feed cold: `--temp`, or the
   nozzle's current target without it, must reach the tray's minimum (170 °C when it has none).
+  It sends nothing when that tray is already active (`"changed": false`), and `ams retry-load`
+  refuses (exit `4`) unless the printer is paused.
 - **`status --monitor` exits with the print's outcome:** `4` after `FAILED` or `STOP`, or when a
   running print goes idle without finishing, `5` when you stop it with Ctrl-C, `2` when
   the connection is lost for 60 seconds or the printer goes silent. An old finished job no longer

@@ -34,24 +34,25 @@ in `pyproject.toml`, including `tests/test_slice_override_safety.py` and
 
 ## Current score
 
-Measured 2026-12-20 on a clean tree (`FORCE_CLEAN=1 ./scripts/run_mutation_baseline.sh`):
-**2811 killed of 2992 mutants, 94.0%** (`0` timeout, `0` suspicious, `0` no_tests; 181 survived).
+Measured 2026-12-30 on a clean tree (`FORCE_CLEAN=1 ./scripts/run_mutation_baseline.sh`):
+**3021 killed of 3248 mutants, 93.0%** (`15` timeout, `0` suspicious, `0` no_tests; 212 survived).
 
-| Module | Score | Killed / Total | Survived |
-|--------|------:|---------------:|---------:|
-| `bambu_cli/job/predict.py` | 98.1% | 457 / 466 | 9 |
-| `bambu_cli/slicer/output.py` | 96.4% | 583 / 605 | 22 |
-| `bambu_cli/netsafety.py` | 96.2% | 354 / 368 | 14 |
-| `bambu_cli/job/payload.py` | 95.9% | 234 / 244 | 10 |
-| `bambu_cli/slicer/options.py` | 93.4% | 651 / 697 | 46 |
-| `bambu_cli/download/naming.py` | 90.7% | 206 / 227 | 21 |
-| `bambu_cli/download/validation.py` | 84.7% | 326 / 385 | 59 |
+| Module | Score | Killed / Total | Survived | Timeout |
+|--------|------:|---------------:|---------:|--------:|
+| `bambu_cli/job/predict.py` | 98.1% | 456 / 465 | 9 | 0 |
+| `bambu_cli/job/payload.py` | 95.2% | 236 / 248 | 12 | 0 |
+| `bambu_cli/slicer/output.py` | 94.4% | 603 / 639 | 36 | 0 |
+| `bambu_cli/slicer/options.py` | 93.4% | 667 / 714 | 47 | 0 |
+| `bambu_cli/download/naming.py` | 90.7% | 206 / 227 | 21 | 0 |
+| `bambu_cli/download/validation.py` | 89.4% | 445 / 498 | 53 | 0 |
+| `bambu_cli/netsafety.py` | 89.3% | 408 / 457 | 34 | 15 |
 
-These rows cover all 2992 mutants (0 unattributed). Quote the overall score, not the rows.
+These rows cover all 3248 mutants (0 unattributed). The 15 timeouts are in the download
+watchdog, where a broken change makes the test hang instead of fail. Quote the overall score, not the rows.
 
 `_finalize_slice` and `slicer/output.py` decision paths are directly asserted via
-`tests/test_slicer_output_mutants.py` (`96.4%`, 22 survived), leaving
-`download/validation.py` (59 survived) and `slicer/options.py` (46 survived) as
+`tests/test_slicer_output_mutants.py` (`94.4%`, 36 survived), leaving
+`download/validation.py` (53 survived) and `slicer/options.py` (47 survived) as
 the largest remaining groups of surviving mutants.
 
 ## CI floor

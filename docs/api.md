@@ -660,7 +660,8 @@ Three subcommands. `ams set` does not require `--confirm` (metadata only);
   the printer reported the new active tray, or `"status": "confirmation_required"` with `"changed": false` plus
   `next_command` when `--confirm` is absent. Refused with exit `5` when it would
   feed cold: `--temp` (or, without it, the nozzle's current target) must reach the
-  tray's minimum, or 170 °C when the tray does not say. During a runout pause the tested
+  tray's minimum, or 170 °C when the tray does not say. When that tray is already the
+  active one nothing is sent and the result is `"changed": false`, `"applied": true`. During a runout pause the tested
   A1 ignores the switch; use `ams retry-load` there
 - [`ams_retry_load.json`](schemas/ams_retry_load.json): dual envelope —
   `"status": "ams_retry_load"` with `"resumed"` and `"applied"` (both true
@@ -673,7 +674,9 @@ Three subcommands. `ams set` does not require `--confirm` (metadata only);
 When the printer never shows the effect, all three exit `6` with `"sent": true`,
 `"confirmed": false`, `"applied": false`, `null` for `set` / `changed` / `resumed`, and
 `next_command: ["ams", "status", "--json"]`. `ams change` sends nothing and exits `4`
-when the printer does not report the tray it was asked for.
+when the printer does not report the tray it was asked for, and so does `ams retry-load`
+when the printer is not paused. Both send nothing and exit `2` (`failed_step: "mqtt"`)
+when the printer does not answer.
 
 ### `snapshot`
 

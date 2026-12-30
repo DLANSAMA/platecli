@@ -8,6 +8,7 @@ address or a dead connection reads the same everywhere.
 from __future__ import annotations
 
 import http.client
+import ssl
 import urllib.error
 from dataclasses import dataclass, field
 from typing import Any
@@ -15,6 +16,16 @@ from typing import Any
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.netsafety import BlockedAddressError
 from bambu_cli.textsafe import display_safe
+
+# Everything the network can raise. The last three are OSErrors, so catch these
+# before a plain OSError, which means the local disk.
+NETWORK_ERRORS = (
+    urllib.error.URLError,
+    http.client.HTTPException,
+    TimeoutError,
+    ConnectionError,
+    ssl.SSLError,
+)
 
 # The site said no. platecli accepts that answer: no retry, no second route.
 REFUSAL_STATUS_CODES = frozenset({401, 403, 429})

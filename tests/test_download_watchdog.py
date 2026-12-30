@@ -150,3 +150,39 @@ def test_a_connection_made_after_the_deadline_is_cut_at_once():
         assert right.recv(1) == b""
     left.close()
     right.close()
+
+
+@pytest.mark.parametrize("where", ["open", "read"])
+def test_no_route_to_host_is_not_blamed_on_the_disk(monkeypatch, tmp_path, where):
+    lost = OSError(113, "No route to host")
+    response = types.SimpleNamespace(read=lambda _n: (_ for _ in ()).throw(lost))
+
+    def fail(*_a):
+        raise lost
+
+    with pytest.raises(D.urllib.error.URLError) as ei:
+        if where == "read":
+            D._read_chunk(response, 10)
+        else:
+            monkeypatch.setattr(D, "polite_open", lambda *_a, **_k: fail())
+            D._open(None, None)
+    assert ei.value.reason is lost
+
+
+@pytest.mark.parametrize("error", [TimeoutError("slow"), ConnectionResetError(104, "reset")])
+def test_job_list_files_reports_a_lost_connection_as_the_network(monkeypatch, capsys, error):
+    import json
+    import sys
+
+    from bambu_cli import cli
+    from bambu_cli.job import orchestrate
+
+    def lost(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(orchestrate, "inspect_source_catalog", lost)
+    monkeypatch.setattr(sys, "argv", ["plate", "job", "https://example.com/parts.zip", "--list-files", "--json"])
+    with pytest.raises(SystemExit) as ei:
+        cli.main()
+    assert ei.value.code == EXIT_NETWORK_ERROR
+    assert json.loads(capsys.readouterr().out)["failed_step"] == "download"
