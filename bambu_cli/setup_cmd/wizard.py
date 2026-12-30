@@ -368,8 +368,9 @@ def _resolve_existing_profile(existing, printer_name=None):
             existing_profile = printers[resolved_name]
     elif resolved_name is None or resolved_name == "default":
         existing_profile = existing
-    if existing_profile.get("nozzle") is None and existing_profile.get("nozzle_size") is not None:
-        existing_profile = {**existing_profile, "nozzle": existing_profile["nozzle_size"]}  # documented alias
+    for key, alias in (("model", "printer_model"), ("nozzle", "nozzle_size")):  # documented aliases
+        if existing_profile.get(key) is None and existing_profile.get(alias) is not None:
+            existing_profile = {**existing_profile, key: existing_profile[alias]}
     return resolved_name, existing_profile
 
 

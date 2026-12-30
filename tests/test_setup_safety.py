@@ -149,13 +149,13 @@ def test_a_config_that_cannot_be_opened_stops_setup_and_is_left_alone(env, monke
     assert sorted(p.name for p in env.dir.iterdir()) == ["config.json"]
 
 
-def test_setup_keeps_the_nozzle_written_as_nozzle_size(env):
-    data = _base(nozzle_size="0.6", access_code_file="access_code")
-    del data["nozzle"], data["access_code"]
+def test_setup_keeps_a_model_and_nozzle_written_with_their_other_names(env):
+    data = _base(printer_model="P1S", nozzle_size="0.6", access_code_file="access_code")
+    del data["model"], data["nozzle"], data["access_code"]
     (env.dir / "access_code").write_text("12345678\n", encoding="utf-8")
     env.write(data)
     env.run("--printer-ip", "192.0.2.20")
-    assert env.load()["nozzle"] == "0.6"
+    assert (env.load()["model"], env.load()["nozzle"]) == ("P1S", "0.6")
 
 
 def test_an_identical_config_makes_no_backup(env):
