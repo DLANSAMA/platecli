@@ -75,7 +75,7 @@ OBJECTIVE_SNIPPETS = {
         "Runs on **Linux, macOS, and Windows**",
     },
     "docs/manual.md": {
-        "Use `job` when an agent or user gives either a website URL or a local file path",
+        "Use `job` when an agent or user gives either a direct download link or a local file path",
     },
     "AGENTS.md": {"Runs on Linux, macOS, and Windows."},
     "pyproject.toml": {'plate = "bambu_cli.bambu:main"'},
