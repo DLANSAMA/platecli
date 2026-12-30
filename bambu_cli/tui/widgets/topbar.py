@@ -15,6 +15,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal
 from textual.widgets import Static
 
+from bambu_cli.textsafe import display_safe
 from bambu_cli.tui.services import StateBadge, printer_descriptor
 
 TONES = ("active", "paused", "done", "error", "busy", "idle")
@@ -36,18 +37,37 @@ class TopBar(Horizontal):
     def compose(self) -> ComposeResult:
         yield Static("plate", id="topbar-brand", markup=False)
         yield Static(self._title, id="topbar-title", markup=False)
-        yield Static(printer_descriptor(), id="topbar-printer", markup=False)
+        yield Static(self._printer_label(), id="topbar-printer", markup=False)
         badge = Static("", id="topbar-badge", markup=False)
         badge.display = False
         yield badge
 
+    def _switching_to(self) -> str | None:
+        """The profile being switched to, while a switch is in flight."""
+        try:
+            return getattr(self.app, "profile_switch_target", None)
+        except Exception:  # noqa: BLE001 -- not attached to an app yet
+            return None
+
+    def _printer_label(self) -> str:
+        """The printer label. While a switch is in flight the active printer is changing under us,
+        so it names the switch rather than mixing one printer's label with another's status."""
+        target = self._switching_to()
+        if target:
+            return f"Switching to {display_safe(target)}…"
+        return printer_descriptor()
+
     def refresh_printer(self) -> None:
         """Re-render the printer label from the active RuntimeContext."""
-        self.query_one("#topbar-printer", Static).update(printer_descriptor())
+        self.query_one("#topbar-printer", Static).update(self._printer_label())
 
     def show_status(self, badge: StateBadge | None, extra: str | None = None) -> None:
         """Show the state badge (hidden for ``None``) and an optional extra fact."""
-        printer = printer_descriptor()
+        switching = self._switching_to() is not None
+        if switching:
+            # A status that arrives mid-switch belongs to the printer being left.
+            badge, extra = None, None
+        printer = self._printer_label()
         self.query_one("#topbar-printer", Static).update(f"{printer} · {extra}" if extra else printer)
         widget = self.query_one("#topbar-badge", Static)
         widget.display = badge is not None

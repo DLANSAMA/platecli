@@ -112,7 +112,7 @@ def test_setup_rerun_preserves_unmanaged_keys(tmp_path, monkeypatch):
         json.dumps(
             {
                 "printer_ip": "192.168.0.9",
-                "serial": "OLDSERIAL",
+                "serial": "SNABC",  # the same printer: its settings carry over
                 "access_code": "99998888",
                 "camera_direct_only": True,
                 "camera_allow_streamer": True,
@@ -525,7 +525,7 @@ def test_merge_with_existing_expands_tilde_and_env_var_paths(path_kind, tmp_path
         json.dumps(
             {
                 "printer_ip": "192.168.1.10",
-                "serial": "OLDSERIAL",
+                "serial": "NEWSERIAL",  # same printer, new address
                 "camera_port": "127.0.0.1:1985:1984",
                 "camera_direct_only": True,
                 "network_timeout": 30,
@@ -707,7 +707,7 @@ def test_merge_profile_with_existing_edge_cases(tmp_path):
                 "printers": {
                     "workshop": {
                         "printer_ip": "10.0.0.1",
-                        "serial": "OLD",
+                        "serial": "NEW",
                         "insecure_tls": True,
                         "camera_port": "127.0.0.1:1985:1984",
                     }
@@ -729,7 +729,7 @@ def test_merge_profile_with_existing_edge_cases(tmp_path):
 
     # 4. Flat config upgrade for printer_name="default" preserves unmanaged profile keys
     cfg_path.write_text(
-        json.dumps({"printer_ip": "10.0.0.1", "serial": "OLD", "camera_port": "127.0.0.1:1986:1984"}),
+        json.dumps({"printer_ip": "10.0.0.1", "serial": "NEWDEFAULT", "camera_port": "127.0.0.1:1986:1984"}),
         encoding="utf-8",
     )
     upgraded = common_mod._merge_profile_with_existing(
@@ -749,7 +749,7 @@ def test_merge_profile_with_existing_edge_cases(tmp_path):
         path=str(cfg_path),
     )
     assert upgraded_named["default_printer"] == "default"
-    assert upgraded_named["printers"]["default"]["serial"] == "OLD"
+    assert upgraded_named["printers"]["default"]["serial"] == "NEWDEFAULT"
     assert upgraded_named["printers"]["studio"]["serial"] == "SNSTUDIO"
 
 

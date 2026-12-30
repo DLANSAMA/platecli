@@ -575,22 +575,22 @@ class TestBambuCmdSliceEdgeCases(unittest.TestCase):
 
         with settings_ctx(profiles_dir="/tmp"):
             mock_listdir.return_value = ["0.20mm Standard @BBL P1P.json"]
-            result = _discover_process_profile("standard", quality_map)
+            result = _discover_process_profile("standard", quality_map, "P1P")
             self.assertTrue("0.20mm Standard @BBL P1P.json" in result)
 
             mock_listdir.return_value = ["0.20mm Extra @BBL P1P.json"]
-            result = _discover_process_profile("missing", quality_map)
+            result = _discover_process_profile("missing", quality_map, "P1P")
             self.assertTrue("0.20mm Extra @BBL P1P.json" in result)
 
             # Test fallback to 0.20mm when requested layer height is not found
             mock_listdir.return_value = ["0.20mm Extra @BBL P1P.json"]
-            result = _discover_process_profile("0.16mm", quality_map)
+            result = _discover_process_profile("0.16mm", quality_map, "P1P")
             self.assertTrue("0.20mm Extra @BBL P1P.json" in result)
             mock_logger.warning.assert_called_with("⚠️  Requested quality not found, using: 0.20mm Extra @BBL P1P.json")
 
             # Test no slicer profiles found at all
             mock_listdir.return_value = []
-            result = _discover_process_profile("standard", quality_map)
+            result = _discover_process_profile("standard", quality_map, "P1P")
             self.assertIsNone(result)
             mock_logger.error.assert_called_with(
                 f"No slicer profiles for P1P found in {os.path.join('/tmp', 'process')}"
@@ -598,7 +598,7 @@ class TestBambuCmdSliceEdgeCases(unittest.TestCase):
 
             # Test directory does not exist
             mock_isdir.return_value = False
-            result = _discover_process_profile("standard", quality_map)
+            result = _discover_process_profile("standard", quality_map, "P1P")
             self.assertIsNone(result)
 
     @patch("subprocess.Popen")

@@ -35,6 +35,7 @@ from bambu_cli.tui.screens.monitor import MonitorScreen
 from bambu_cli.tui.screens.prepare import PreflightErrorScreen, PrepareScreen
 from bambu_cli.tui.screens.profiles import ProfileSwitchModal
 from bambu_cli.tui.theme import THEMES, resolve_theme
+from bambu_cli.tui.widgets.topbar import TopBar
 
 _CSS_PATH = Path(__file__).with_name("styles.tcss")
 
@@ -74,6 +75,7 @@ class PlateApp(App):
         self._job_in_flight = False
         self._profile_switch_in_flight = False
         self._profile_switch_epoch = 0
+        self._profile_switch_target: str | None = None
 
     def on_mount(self) -> None:
         self.push_screen(
@@ -91,6 +93,16 @@ class PlateApp(App):
         from bambu_cli.context import current_printer_name, current_raw_config
 
         return current_printer_name() is None and has_unresolved_multi_printer(current_raw_config())
+
+    @property
+    def profile_switch_target(self) -> str | None:
+        """The profile a switch is moving to, or ``None`` when none is in flight."""
+        return self._profile_switch_target if self._profile_switch_in_flight else None
+
+    def _refresh_topbars(self) -> None:
+        for screen in self.screen_stack:
+            if isinstance(screen, DashboardScreen) and screen.is_mounted:
+                screen.query_one("#topbar", TopBar).refresh_printer()
 
     def _can_switch_profile(self) -> bool:
         """Refuse profile switching during an in-flight job/switch or active prepare/confirm/monitor flow."""
@@ -121,7 +133,9 @@ class PlateApp(App):
         if chosen == current_printer_name():
             return
         self._profile_switch_in_flight = True
+        self._profile_switch_target = chosen
         self._profile_switch_epoch += 1
+        self._refresh_topbars()
         epoch = self._profile_switch_epoch
         had_printer_attr = hasattr(self._args, "printer")
         prev_printer = getattr(self._args, "printer", None)
@@ -196,6 +210,7 @@ class PlateApp(App):
                 self._args.printer = prev_printer
             elif hasattr(self._args, "printer"):
                 delattr(self._args, "printer")
+            self._refresh_topbars()
             self.notify(display_safe(error), severity="error", markup=False)
             return
         self._args.printer = printer_name

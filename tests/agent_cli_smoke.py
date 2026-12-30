@@ -272,7 +272,10 @@ def smoke_setup_json(root):
         [
             "setup",
             "--printer-ip",
-            "printer.local",
+            "192.0.2.10",
+            # An explicit pin means setup opens no connection to the address.
+            "--cert-fingerprint",
+            "ab" * 32,
             "--serial",
             serial,
             "--access-code-env",

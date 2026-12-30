@@ -301,7 +301,19 @@ def cmd_slice(
     try:
         # Never slice for a missing or guessed printer: G-code built for another
         # model's bed and start sequence can drive the head into the frame.
-        require_printer_model(settings)
+        if not settings.printer_model:
+            try:
+                require_printer_model(settings)
+            except BambuError as exc:
+                emit_json_error(
+                    args,
+                    "slice",
+                    exc.exit_code,
+                    str(exc),
+                    failed_step="config",
+                    file=source_filepath,
+                    model=settings.printer_model,
+                )
         model_info = MODEL_MAPPING.get(settings.printer_model)
         if model_info is None:
             emit_json_error(

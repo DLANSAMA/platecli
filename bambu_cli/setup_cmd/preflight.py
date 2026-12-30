@@ -327,8 +327,13 @@ def _collect_profile_checks(cfg, profile_name=None):
     if access_file is not None and not isinstance(access_file, str):
         access_file = None  # not a path: treated as unset, as at runtime
     if access_file:
-        expanded = _expand_path(access_file)
-        if _safe_exists(expanded):
+        from bambu_cli.config import access_code_cwd_hint, resolve_access_code_path
+
+        expanded = resolve_access_code_path(access_file)
+        cwd_hint = access_code_cwd_hint(access_file)
+        if cwd_hint:
+            checks.append(_tag_check(_preflight_result("error", "access-code", cwd_hint), profile_name))
+        elif _safe_exists(expanded):
             try:
                 with open(expanded, encoding="utf-8-sig") as f:
                     access_code_problem = _access_code_value_problem(f.read().strip())

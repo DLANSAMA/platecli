@@ -718,12 +718,44 @@ def _enforce_secret_file_permissions(path, display):
         logger.warning(f"Could not tighten permissions on {display}: {exc}")
 
 
+def resolve_access_code_path(raw, config_path=None):
+    """The absolute path of an ``access_code_file`` value.
+
+    A relative path is looked up next to config.json, never in the current
+    directory, so a command gives the same answer from every directory and the
+    secret file stays beside the config that names it.
+    """
+    from bambu_cli.paths import expand_path as _expand_path
+
+    expanded = _expand_path(raw)
+    if os.path.isabs(expanded):
+        return expanded
+    base = os.path.dirname(os.path.abspath(_expand_path(config_path or CONFIG_PATH)))
+    return os.path.join(base, expanded)
+
+
+def access_code_cwd_hint(raw, config_path=None):
+    """A hint when a relative ``access_code_file`` exists only in the current directory, else ``None``."""
+    from bambu_cli.paths import expand_path as _expand_path
+
+    expanded = _expand_path(raw)
+    if os.path.isabs(expanded):
+        return None
+    resolved = resolve_access_code_path(raw, config_path)
+    if os.path.exists(resolved) or not os.path.exists(expanded):
+        return None
+    return (
+        f"access_code_file {raw!r} is relative, so it is looked up next to config.json "
+        f"({os.path.dirname(resolved)}), but a file with that name exists in the current directory. "
+        "Move it next to config.json or set access_code_file to its full path."
+    )
+
+
 def load_access_code():
     from bambu_cli.constants import EXIT_CONFIG_ERROR
     from bambu_cli.context import current_config
     from bambu_cli.paths import display_path as _display_path
     from bambu_cli.paths import exception_for_message as _exception_for_message
-    from bambu_cli.paths import expand_path as _expand_path
 
     cfg = current_config()
     # Precedence: when BOTH keys are present, the FILE wins. The migration story
@@ -755,7 +787,11 @@ def load_access_code():
         if not code_file.strip():
             logger.error("access_code_file must be a non-empty path string.")
             abort("", exit_code=EXIT_CONFIG_ERROR)
-        path = _expand_path(code_file)
+        path = resolve_access_code_path(code_file)
+        hint = access_code_cwd_hint(code_file)
+        if hint:
+            logger.error(hint)
+            abort("", exit_code=EXIT_CONFIG_ERROR)
         _enforce_secret_file_permissions(path, _display_path(path))
         try:
             # utf-8-sig: a hand-created secret file may carry a BOM that .strip()

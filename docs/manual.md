@@ -81,6 +81,18 @@ plate config remove <name> --confirm  # remove a named printer profile
 plate doctor                     # connectivity + cert-pin check (add -v for the LAN IP and full fingerprint)
 ```
 
+Setup keeps your old config safe. Before it replaces a config that changed or
+cannot be read, it saves a dated copy (`config.json.bak-<date>`, mode 0600) and
+says where. A readable copy leaves out inline access codes; a copy of an unreadable
+file is exact, so it may hold the code. If you point setup at a different printer
+(a new serial), the settings tied to the old one (camera stream URL, ports,
+container, certificate pin) are reset and setup lists them. The same printer at a
+new IP keeps them. Non-interactive setup reads the printer's certificate once
+(3 seconds at most), pins it, and prints it (short form, then in full; also
+`cert_fingerprint` in `--json`). If the printer cannot be reached, setup still
+finishes and warns that no pin was stored. An access code given on the command line
+goes into a mode-0600 file next to `config.json`, not into `config.json`.
+
 ### Multiple printers
 
 To manage more than one printer, pass `--printer <name>` to `plate setup`. Adding a named profile automatically migrates an existing single-printer `config.json` into the multi-printer `printers` mapping (preserving your existing printer as `default`) without touching your access-code files:
@@ -95,6 +107,8 @@ PLATE_PRINTER=office plate status  # or target via environment variable
 plate config show --printer garage # show redacted effective config for "garage"
 plate config remove office --confirm  # remove a profile (requires --confirm)
 ```
+
+`config remove` also deletes the profile's `access_code` / `access_code_<name>` file when it sits next to `config.json` and no other profile uses it. A secret file you placed elsewhere is never deleted. Removing the last profile leaves your shared settings (such as the slicer path) and no `printers` entry.
 
 Target resolution precedence: `--printer <name>` > `PLATE_PRINTER` > `default_printer` in `config.json` > the sole profile when only one exists. If you remove the active `default_printer` while two or more profiles remain, `default_printer` is cleared so subsequent commands require `--printer <name>`, `PLATE_PRINTER`, or `plate config use <name>`.
 
@@ -620,7 +634,7 @@ or manually.
 |-----|----------|---------|-------------|
 | `printer_ip` | ✅ | — | Printer's LAN IP address |
 | `serial` | ✅ | — | Printer serial number |
-| `access_code_file` | ✅* | — | Path to file containing access code (**recommended**) |
+| `access_code_file` | ✅* | — | Path to file containing access code (**recommended**). A relative path is looked up next to `config.json`, never in the current directory |
 | `access_code` | ✅* | — | Inline access code (**deprecated**; migrate with `plate setup --migrate-access-code`) |
 | `cert_fingerprint` | recommended | — | SHA-256 of the printer TLS cert (no separators or colon form both accepted) |
 | `insecure_tls` | no | `false` | Disable TLS verification (last resort; CLI warns when true) |

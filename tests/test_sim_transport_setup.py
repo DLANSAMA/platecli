@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from bambu_cli import fsutil  # noqa: E402
+from bambu_cli.protocols import mqtt_tls as mqtt_tls_mod  # noqa: E402
 from bambu_cli import netsafety  # noqa: E402
 from bambu_cli.download import extract as extract_mod  # noqa: E402
 from bambu_cli.download import naming as naming_mod  # noqa: E402
@@ -98,7 +99,7 @@ def test_probe_cert_fingerprint_reads_der():
         patch("bambu_cli.protocols.mqtt_tls.socket.create_connection", return_value=raw_cm),
         patch("ssl.SSLContext", return_value=ctx),
     ):
-        fp = mqtt_mod.probe_cert_fingerprint("10.0.0.1", 990, timeout=1)
+        fp = mqtt_tls_mod.probe_cert_fingerprint("10.0.0.1", 990, timeout=1)
     assert fp == expected
 
 # --- FTPS sim / naming --------------------------------------------------------
