@@ -1,14 +1,14 @@
 """Regression tests for two download-path defects (deep audit):
 
 1. ``partial_path`` left ``None`` when a ``Content-Disposition`` header upgrades a
-   resolved-name (stl_name) download to an archive — the transfer body then did
+   download of a model-named URL to an archive — the transfer body then did
    ``open(None, "wb")`` and crashed with a TypeError reported as a network error.
 2. 0-byte placeholder files (reserved by ``_noncolliding_path`` via O_CREAT|O_EXCL)
    left on disk on failure/retarget paths.
 
 These run against a REAL temp directory (real ``_noncolliding_path`` and real
 ``open``) so the placeholder-creation and archive-temp behaviour is exercised for
-real; only the HTTP opener and the Printables resolver are faked.
+real; only the HTTP opener is faked.
 """
 
 from __future__ import annotations
@@ -80,15 +80,15 @@ def _zip_bytes(member="model.stl", data=b"solid x\nendsolid x\n"):
     return buf.getvalue()
 
 
-def _run(args, opener, resolve=None):
+def _run(args, opener):
     return cmd_download(args, opener_factory=lambda: opener)
 
 
-# --- Finding 1: Content-Disposition archive upgrade of a resolved-name download ---
+# --- Finding 1: Content-Disposition archive upgrade of a download ---
 
 
-def test_content_disposition_archive_upgrade_with_stl_name(tmp_path):
-    """A resolved-name (stl_name) download whose server sends a non-.zip URL,
+def test_content_disposition_archive_upgrade_of_a_non_archive_url(tmp_path):
+    """A download whose server sends a non-.zip URL,
     ambiguous content-type, but ``Content-Disposition: filename="pack.zip"`` must
     NOT crash: the archive temp is created and the zip is extracted. Before the
     fix, ``partial_path`` stayed None → ``open(None, "wb")`` TypeError.
@@ -102,9 +102,9 @@ def test_content_disposition_archive_upgrade_with_stl_name(tmp_path):
         },
     )
     opener = _FakeOpener([resp])
-    # stl_name set (as if from a Printables/HTML hint), no --name, non-archive URL.
+    # No --name, non-archive URL.
     args = _args("https://cdn.example.com/download?id=42", tmp_path, name=None)
-    result = _run(args, opener, resolve=("https://cdn.example.com/download?id=42", "widget.stl"))
+    result = _run(args, opener)
 
     assert result is not None
     assert os.path.exists(result)
@@ -118,18 +118,18 @@ def test_content_disposition_archive_upgrade_with_stl_name(tmp_path):
 
 
 def test_no_placeholder_left_on_http_error(tmp_path):
-    """A failed request must not leave a 0-byte file with the resolved name."""
+    """A failed request must not leave a 0-byte file behind."""
     opener = _FakeOpener([urllib.error.HTTPError("http://x/f.stl", 404, "Not Found", {}, None)])
     args = _args("https://cdn.example.com/f.stl", tmp_path)
     with pytest.raises(BambuError):
-        _run(args, opener, resolve=(None, None))
+        _run(args, opener)
     survivors = os.listdir(tmp_path)
     assert survivors == [], f"placeholder(s) leaked after failure: {survivors}"
 
 
 def test_no_placeholder_left_on_archive_upgrade(tmp_path):
-    """When a resolved-name download upgrades to an archive, the reserved
-    resolved-name placeholder must be cleaned up (not orphaned as 0 bytes)."""
+    """When a download upgrades to an archive, the reserved placeholder must
+    be cleaned up (not orphaned as 0 bytes)."""
     payload = _zip_bytes()
     resp = _FakeResp(
         [payload, b""],
@@ -140,7 +140,7 @@ def test_no_placeholder_left_on_archive_upgrade(tmp_path):
     )
     opener = _FakeOpener([resp])
     args = _args("https://cdn.example.com/download?id=7", tmp_path, name=None)
-    result = _run(args, opener, resolve=("https://cdn.example.com/download?id=7", "gadget.stl"))
+    result = _run(args, opener)
     assert os.path.exists(result)
     # Only the one extracted model file should remain; no 0-byte placeholder,
     # no archive temp.

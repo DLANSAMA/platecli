@@ -213,3 +213,18 @@ def test_noninteractive_commands_never_open_a_browser(monkeypatch, tmp_path, cap
     exc = run_main(monkeypatch, tmp_path, ["job", PAGES[0][0], "--json"])
     assert exc is not None and exc.code == 5
     capsys.readouterr()
+
+
+# --- payloads match the published schemas -----------------------------------------
+
+
+@pytest.mark.parametrize(("command", "schema_name"), [("download", "error_envelope.json"), ("job", "job_error.json")])
+def test_hand_off_payload_matches_the_published_error_schema(monkeypatch, tmp_path, capsys, command, schema_name):
+    from tests.contracts.test_schema_validation import _load_schema, _validate
+
+    exc = run_main(monkeypatch, tmp_path, [command, PAGES[0][0], "--json"])
+    assert exc is not None and exc.code == 5
+    payload = read_json(capsys)
+    _validate(payload, _load_schema(schema_name))
+    assert payload["detail"]["cause"] == "manual_download_required"
+    assert payload["failed_step"] == "validate"

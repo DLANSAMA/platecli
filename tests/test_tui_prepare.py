@@ -3041,12 +3041,22 @@ async def test_pose_worker_left_screen_and_missing_fetched_on_failed_reprepare(t
         screen._left_screen = False
 
 
-async def test_model_site_link_offers_the_browser_and_opens_it_only_on_yes(tmp_path):
+async def test_model_site_link_offers_the_browser_and_opens_it_only_on_yes(tmp_path, monkeypatch):
+    import socket
+
     from bambu_cli.tui.screens.open_page import OpenPageModal
 
+    def _no_network(*_a, **_k):
+        raise AssertionError("network access attempted")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _no_network)
     _install_ready_settings(tmp_path)
     opened: list[str] = []
     deps = _deps(GoSteps(open_url=opened.append))
+    pipeline = deps.get_pipeline()
+    pipeline.fetch = lambda *a, **k: pytest.fail("a model-site link must not be fetched")
+    pipeline.inspect_files = lambda *a, **k: pytest.fail("a model-site link must not be inspected")
+    pipeline.prepare = lambda *a, **k: pytest.fail("a model-site link must not be prepared")
     app = PlateApp(_args(), deps)
     async with app.run_test(size=(120, 36)) as pilot:
         await _settle(pilot)

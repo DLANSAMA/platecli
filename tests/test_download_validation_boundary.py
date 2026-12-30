@@ -157,8 +157,8 @@ def test_clearly_unsupported_content_types_are_named(content_type):
         None,
         "application/octet-stream",
         "model/stl",
-        # text/html must pass: it is the HTML-scrape path, where the page is
-        # parsed for a direct model-file link rather than refused.
+        # text/html passes this check: a web page is refused separately, with
+        # its own message, once the response arrives.
         "text/html",
     ],
 )

@@ -10,7 +10,7 @@ on:
   # Lint still runs on drafts (see the lint job).
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # Weekly drift detector: firmware, the Printables GraphQL API, OrcaSlicer
+  # Weekly drift detector: firmware, OrcaSlicer
   # flags and new CVEs (pip-audit) all move without a commit in this repo.
   schedule:
     # 07:00 UTC Mondays (mutation.yml already owns 06:15 daily).

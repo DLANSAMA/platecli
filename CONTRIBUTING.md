@@ -160,7 +160,7 @@ A green `pytest` does **not** mean lint/types/security gates are green.
   last tested commit, which happens when `main` moved while the PR was open. A tag push
   (a release) always runs the full matrix.
 - The weekly scheduled run still tests `main` with nothing changed, to catch firmware,
-  OrcaSlicer, Printables and CVE drift.
+  OrcaSlicer and CVE drift.
 
 ## Releases (maintainers)
 

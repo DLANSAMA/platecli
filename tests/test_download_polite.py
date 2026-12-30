@@ -228,3 +228,73 @@ def test_catalog_requests_identify_platecli(tmp_path):
         pass
     request = opener.open.call_args[0][0]
     assert request.get_header("User-agent") == netsafety.platecli_user_agent()
+
+
+# --- the real redirect refusal travels out of opener.open as one clean error ---------
+
+
+@pytest.mark.parametrize(
+    ("target", "cause"),
+    [
+        ("http://example.com/cube.stl", "insecure_redirect"),
+        ("https://www.printables.com/model/1", "manual_download_required"),
+    ],
+)
+def test_refusal_raised_inside_the_opener_reaches_the_caller_cleanly(tmp_path, target, cause):
+    refusal = netsafety.redirect_refusal("https://example.com/go.stl", target)
+    assert refusal is not None
+    opener = MagicMock()
+    opener.open.side_effect = refusal
+    with pytest.raises(BambuError) as excinfo:
+        D._cmd_download(_args(tmp_path, "https://example.com/go.stl"), opener_factory=lambda: opener)
+    assert excinfo.value.exit_code == 5
+    assert excinfo.value.detail["cause"] == cause
+    assert opener.open.call_count == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("target", "cause"),
+    [
+        ("http://example.com/cube.stl", "insecure_redirect"),
+        ("https://makerworld.com/en/models/1", "manual_download_required"),
+    ],
+)
+def test_job_reports_a_refused_redirect_as_one_json_envelope(monkeypatch, tmp_path, capsys, target, cause):
+    import json
+
+    from tests.json_contract_base import run_main
+
+    refusal = netsafety.redirect_refusal("https://example.com/go.stl", target)
+    opener = MagicMock()
+    opener.open.side_effect = refusal
+    monkeypatch.setattr(D, "build_safe_opener", lambda: opener)
+    out = tmp_path / "out"
+    out.mkdir()
+    exc = run_main(monkeypatch, tmp_path, ["job", "https://example.com/go.stl", "--output", str(out), "--json"])
+    assert exc is not None and exc.code == 5
+    payload = json.loads(capsys.readouterr().out)  # exactly one JSON document
+    assert payload["status"] == "error"
+    assert payload["failed_step"] in ("download", "validate")
+    found = payload.get("detail") or payload.get("download_error", {}).get("detail")
+    assert found["cause"] == cause
+    assert list(out.iterdir()) == []
+
+
+# --- server-controlled text is neutralised ---------------------------------------
+
+
+def test_retry_after_text_is_neutralised_and_bounded():
+    canary = "\x1b[31mCANARY_ESC\x1b[0m‮CANARY_BIDI" + "x" * 500
+    failure = failures.http_failure(_http_error(429, retry_after=canary))
+    assert "\x1b" not in failure.message and "‮" not in failure.message
+    detail_value = failure.extra["detail"]["retry_after"]
+    assert "\x1b" not in detail_value and "‮" not in detail_value
+    assert len(detail_value) <= 64
+
+
+def test_content_disposition_filename_is_neutralised(tmp_path):
+    from bambu_cli.download.naming import _filename_from_content_disposition
+
+    name = _filename_from_content_disposition('attachment; filename="\x1b[31mCANARY_ESC_‮CANARY_BIDI.stl"')
+    assert name is None or ("\x1b" not in name and "‮" not in name)

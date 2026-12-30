@@ -420,7 +420,7 @@ A redirect that lands on one of those sites fails the same way. Other `detail.ca
 values on a URL download: `site_refused` (the server answered 401, 403 or 429; not
 retried; `http_status`, and `retry_after` when sent), `not_a_file` (the address is a
 web page), `insecure_redirect` (https redirected to http), `download_deadline`
-(exit `2`; the whole download took longer than the 60 second network timeout plus
+(exit `2`; the whole download took longer than the 60 second download timeout plus
 the size limit at 128 KiB/s).
 
 `--list-files` (a [`file_list.json`](schemas/file_list.json) envelope) lists the
@@ -657,7 +657,7 @@ sending the image to a user.
   - `--upload-timeout <seconds>`
 - **Security & confinement**:
   - `--allow-private-ips`: opt in to private/LAN model fetches (default deny). Not sticky config.
-  - `--max-download-mb`: size cap for URL download and ZIP members (default 2048). A URL download also has an overall deadline: the 60 second network timeout plus the size limit at 128 KiB/s (exit `2`, `"detail": {"cause": "download_deadline"}`).
+  - `--max-download-mb`: size cap for URL download and ZIP members (default 2048). A URL download also has an overall deadline: the 60 second download timeout plus the size limit at 128 KiB/s (exit `2`, `"detail": {"cause": "download_deadline"}`).
 - **Simulation**:
   - `--sim`: no real printer traffic for supported paths.
 
