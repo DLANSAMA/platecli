@@ -176,7 +176,7 @@ plate slice 3dbenchy.stl --rotate z=45    # slice it turned 45° on the bed
 
 Every command except the two interactive ones emits machine-readable `--json` output backed by published [JSON Schemas](https://github.com/DLANSAMA/platecli/tree/main/docs/schemas/), and `--sim` provides a canned printer (not a protocol test) for development without hardware.
 
-For review-then-run workflows, `job` / `send` emit a SHA-256 `plan_fingerprint` covering the printer, the source, local file bytes, and every slicing and print option. Pass it back with `--expect-plan` and the run refuses to start if anything changed:
+For review-then-run workflows, `job` / `send` emit a SHA-256 `plan_fingerprint` covering the printer, the slicer and profile folder, the source, local file bytes, and every slicing and print option. Pass it back with `--expect-plan` and the run refuses to start if anything changed:
 
 ```bash
 plate job 3dbenchy.stl --dry-run --json                              # review plan_fingerprint
@@ -189,11 +189,11 @@ plate job 3dbenchy.stl --json --confirm --expect-plan <fingerprint>  # exits 5 i
 
 ## Security
 
-`plate` talks straight to the printer over your LAN. Printer connections use TLS certificate pinning; model downloads are guarded against SSRF and archive extraction is size-capped; raw G-code and pre-sliced files are checked against heater limits; and printer commands are sent at most once, never silently resent on reconnect. The threat model, reporting channel and known limitations are in [SECURITY.md](https://github.com/DLANSAMA/platecli/blob/main/SECURITY.md).
+`plate` talks straight to the printer over your LAN. Printer connections use TLS certificate pinning; model downloads are guarded against SSRF and archive extraction is size-capped; raw G-code and pre-sliced files are checked against heater limits; and `plate` never resends a printer command by itself: when the printer does not answer, it says the command may have run and leaves the next step to you. The threat model, reporting channel and known limitations are in [SECURITY.md](https://github.com/DLANSAMA/platecli/blob/main/SECURITY.md).
 
 ## Quality
 
-5,287 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 98.59% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules are also mutation-tested, catching 94.0% of injected faults against a floor of 48%.
+5,287 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 98.59% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules are also mutation-tested, catching 94.0% of injected faults against a floor of 90%.
 
 ## How it compares
 

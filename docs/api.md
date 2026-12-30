@@ -84,11 +84,22 @@ exits `6` with `failed_step: "mqtt"`, `"sent": true`, `"acknowledged": false` an
 `next_command: ["status", "--json"]`. Check the printer state before sending it
 again. An exit `2` with `"sent": false` still means nothing reached the printer.
 
+For `pause`, `resume`, `stop` and `light`, the acknowledgement is not the result.
+After sending, `plate` reads the printer's status until it shows the effect
+(`PAUSE`; `RUNNING` or `PREPARE`; a stopped state; the chamber light's mode) and
+only then reports success. If the effect does not show within about 8 reads, the
+error exits `6` with `"sent": true`, `"confirmed": false` and `paused` / `resumed` /
+`stopped` / `changed` set to `null`: not known, so neither `true` nor `false`.
+`gcode` success means the printer accepted the line; it does not report whether
+the line ran.
+
 **Print refusals by model and mode:**
 
 | Situation | Exit | `failed_step` | Notes |
 |-----------|------|---------------|-------|
 | Dual-nozzle printer (H2D, H2D Pro, H2C, X2D) asked to slice, `print`, or `job` / `send` with `--confirm` (without `--upload-only`) | `1` | `config` | Refused before any download, slice, upload or network work. `print` checks this before the `--confirm` gate, so it exits `1`, not `5`, even without `--confirm`. A `job` / `send` that only uploads is not refused |
+| Print start (or its dry run) while the printer is not in `IDLE`, `FINISH`, `FAILED` or `STOP` | `4` | `print` | `detail.cause` is `"printer_busy"`, `"sent": false`. `job --confirm` checks before the upload and again before the start |
+| Print start when the printer's state cannot be read | `2` | `print` | `detail.cause` is `"printer_state_unknown"`, `"sent": false` |
 | Print start while Developer Mode is off | `4` | `print` | `detail.cause` is `"developer_mode_off"` |
 | Print start never acknowledged | `6` | | The message adds a Developer Mode hint unless Developer Mode was seen on |
 
@@ -237,6 +248,17 @@ Streams one JSON object per line until a terminal state. Schema:
 {"event":"update","command":"status","gcode_state":"RUNNING","mc_percent":42}
 {"event":"terminal","command":"status","gcode_state":"FINISH","mc_percent":100}
 ```
+
+The `terminal` event carries `job_seen`: whether a print was seen running. A printer
+keeps reporting its last job's state, so a first report that is already terminal is
+given 20 seconds for a print to start; if none does, the stream ends with
+`"job_seen": false`.
+
+| How it ended | Exit |
+|--------------|------|
+| `FINISH`, or `IDLE` | `0` |
+| `FAILED` or `STOP` (after the `terminal` event) | `4` |
+| Connection lost for 60 s, or no report for 3 minutes; no `terminal` event | `2` |
 
 Use `--sim` to exercise the shape without a printer.
 
@@ -455,11 +477,13 @@ Success / dry-run: [`job_ok.json`](schemas/job_ok.json).
 Failure: [`job_error.json`](schemas/job_error.json).
 
 Every `job` / `send` envelope (dry-run, success and failure) carries `plan_fingerprint`:
-a SHA-256 of the printer serial and model, the source, the content of a local source
+a SHA-256 of the printer serial, model and nozzle, the slicer and profile folder, the source, the content of a local source
 file, and every slicing and print-start option (not `--confirm`, `--dry-run`, `--json`,
 `--output` or `--threads`). Review a `--dry-run`, then pass its value to
 `--expect-plan` on the real run. If the plan differs, the run exits `5`
 (`failed_step: validate`) before anything is downloaded, sliced, uploaded or printed.
+A local source is hashed again before the upload and before the print start, and a change
+refuses the rest of the run. A source that cannot be read has no fingerprint.
 A URL source is bound to the URL, not to the bytes it serves later. The fingerprint
 shows that a run is the one that was reviewed; it does not show that a person reviewed it.
 
@@ -601,18 +625,21 @@ Three subcommands. `ams set` does not require `--confirm` (metadata only);
   carries the same normalised view `status --json` puts under `ams` (null on
   printers without an AMS)
 - [`ams_set.json`](schemas/ams_set.json): `"status": "ams_filament_set"`,
-  `"unit"`, `"slot"`, `"tray_type"`, `"set": true`, and `"applied"` — true when
-  the read-back saw the change in the printer's report. AMS commands get no
+  `"unit"`, `"slot"`, `"tray_type"`, and `"set"` / `"applied"` — both true when
+  the read-back saw every requested field (type, colour, temperatures) in the
+  printer's report. AMS commands get no
   MQTT acknowledgement, so `applied: false` means sent but not yet observed;
   pass `--tray-info-idx` (the filament profile code, e.g. `GFA01` for Bambu
   PLA Matte) or the tested A1 firmware ignores the setting
 - [`ams_change.json`](schemas/ams_change.json): dual envelope —
-  `"status": "ams_tray_changed"` with `"changed": true` plus `"applied"` on
-  success, or `"status": "confirmation_required"` with `"changed": false` plus
-  `next_command` when `--confirm` is absent. During a runout pause the tested
+  `"status": "ams_tray_changed"` with `"changed"` and `"applied"`, both true when
+  the printer reported the new active tray, or `"status": "confirmation_required"` with `"changed": false` plus
+  `next_command` when `--confirm` is absent. Refused with exit `5` when it would
+  feed cold: `--temp` (or, without it, the nozzle's current target) must reach the
+  tray's minimum, or 170 °C when the tray does not say. During a runout pause the tested
   A1 ignores the switch; use `ams retry-load` there
 - [`ams_retry_load.json`](schemas/ams_retry_load.json): dual envelope —
-  `"status": "ams_retry_load"` with `"resumed": true` plus `"applied"` (true
+  `"status": "ams_retry_load"` with `"resumed"` and `"applied"` (both true
   when the printer went back to printing: it auto-matched a backup spool —
   same filament type, nearest colour — and resumed), or
   `"status": "confirmation_required"` with `"resumed": false` plus

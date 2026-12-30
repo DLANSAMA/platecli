@@ -58,11 +58,11 @@ the largest remaining groups of surviving mutants.
 
 | Setting | Value |
 |---------|------:|
-| `MUTATION_SCORE_FLOOR` | **48** |
+| `MUTATION_SCORE_FLOOR` | **90** |
 | Formula | `100 * killed / (killed + survived + timeout + suspicious + no_tests)` |
 
-The floor sits just under the measured score, so a real regression fails the
-nightly run without one equivalent mutant flaking it. The value lives in
+The floor sits a few points under the measured score, so a real regression fails
+the nightly run without a handful of new equivalent mutants flaking it. The value lives in
 `scripts/run_mutation_baseline.sh` and `.github/workflows/mutation.yml`; change
 both, and this file, together. Re-run before moving it.
 

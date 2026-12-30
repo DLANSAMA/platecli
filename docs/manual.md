@@ -422,6 +422,11 @@ plate status --monitor --json
 {"event":"terminal","command":"status","gcode_state":"FINISH","mc_percent":100,"layer_num":200,"total_layer_num":200,"mc_remaining_time":0,"nozzle_temper":38,"nozzle_target_temper":0,"bed_temper":31,"bed_target_temper":0,"gcode_file":"model.gcode"}
 ```
 
+The command's exit code is the print's outcome: `0` when it finished, `4` when it
+ended as `FAILED` or `STOP`, and `2` when the connection was lost for a minute. If
+no print is running it waits 20 seconds for one to start, then ends with
+`"job_seen": false` in the `terminal` event.
+
 Each line is a self-contained JSON object, so an agent can consume the stream
 incrementally and stop once it sees `"event":"terminal"`. Pair with `--sim` to
 exercise the exact event shape without a printer. Schema: [`docs/schemas/status_event.json`](https://github.com/DLANSAMA/platecli/blob/main/docs/schemas/status_event.json).
@@ -503,7 +508,8 @@ Without it the A1 (01.05.00.00) silently ignores the setting.
 `ams change` tells the printer to feed another slot (the `ams_change_filament`
 command Bambu Studio sends). Because filament moves it requires `--confirm`,
 like pause/resume. `--temp` pre-heats the nozzle for the new filament; without
-it the printer feeds at the current nozzle temperature. On the tested A1
+it the printer feeds at the nozzle's current target, and a target that is off or
+below what the filament needs is refused, because feeding cold grinds it. On the tested A1
 (01.05.00.00) the command was accepted while idle-printing could not be
 exercised end-to-end; during a runout pause the firmware ignored it — the
 A1's own pause screen is the reliable path for a mid-print switch after a
@@ -519,7 +525,7 @@ spool** — same filament type, nearest colour — feeds it, and resumes printin
 the slot choice is the firmware's, not an argument. Verified live on the A1
 with a BMCU (a community AMS Lite clone; the printer reports it as an AMS
 Lite): a runout-paused print at 81% resumed on another slot's PLA and finished.
-The `--json` payload reports `"resumed": true` and `"applied"` — true when the
+The `--json` payload reports `"resumed"` and `"applied"`, both true when the
 read-back saw the print running again (feeding takes a while; `false` means
 sent but not yet observed, e.g. when no backup spool matches).
 
@@ -665,7 +671,7 @@ plate job model.3mf --dry-run --json          # note "plan_fingerprint" in the o
 plate job model.3mf --json --confirm --expect-plan <plan_fingerprint>
 ```
 
-If the file, the printer or any slicing or print option changed in between, the second command exits `5` before it downloads, slices, uploads or prints. A URL is bound to the URL, not to what it serves later.
+If the file, the printer, its nozzle, the slicer or any slicing or print option changed in between, the second command exits `5` before it downloads, slices, uploads or prints. A URL is bound to the URL, not to what it serves later.
 
 ## Features in depth
 

@@ -2,12 +2,12 @@
 
 ## Preconditions
 
-- **`main` is a protected branch.** Every change lands via pull request; direct pushes are
-  rejected by the branch ruleset. Each `test` matrix leg and the `lint` job are required
-  status checks, and merges are squash-only. There are 0 bypass actors, so no one can skip
-  the gate — including for a release. If you add or rename a job in `ci.yml`, update the
-  ruleset's required checks to match, or PRs will block forever waiting on a check that no
-  longer reports.
+- **`main` has no branch ruleset.** Changes normally land by pull request with every
+  `test` matrix leg and the `lint` job green, but GitHub does not enforce that, so check the
+  commit yourself. Release tags are protected: `vX.Y.Z` cannot be moved or deleted.
+- **The `pypi` environment has no required reviewer,** so pushing a release tag publishes as
+  soon as CI is green. To add a manual approval: repository Settings, Environments, `pypi`,
+  Required reviewers.
 - The commit you are about to tag is **green on CI** (`gh run list --branch main --limit 1`).
   A run whose test jobs were skipped because "this merge was already tested" counts: the
   same tree passed the required checks on the PR. The tag push re-runs the matrix anyway.
@@ -26,8 +26,9 @@
    required checks, then squash-merge. `release.yml` compares the tag to
    `pyproject.toml` exactly, so a `vX.Y.Z` tag against an `X.Y.Z.dev0` version
    fails the build.
-2. `git tag vX.Y.Z && git push --tags`
-3. `release.yml` runs: CI matrix -> build (sdist+wheel, `twine check`, tag/version match)
+2. `git tag vX.Y.Z && git push origin vX.Y.Z` — that one tag, not `--tags`, which would push
+   every local tag. `release.yml` refuses a tag whose commit is not on `main`.
+3. `release.yml` runs: CI matrix -> build (tag is on `main`, sdist+wheel, `twine check`, tag/version match)
    -> publish to PyPI via trusted publishing (`pypi` environment, `id-token: write`)
    -> GitHub Release with the dist artifacts attached.
 4. Verify: `pip install --no-cache-dir platecli==X.Y.Z && plate --version`. Verify the

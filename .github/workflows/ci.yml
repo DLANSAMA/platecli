@@ -202,7 +202,7 @@ jobs:
         run: uvx ruff@0.16.0 format --check bambu_cli
       - name: bandit (blocking medium+)
         run: uvx bandit@1.9.4 -c pyproject.toml -r bambu_cli -ll
-      - name: pip-audit (blocking high+)
+      - name: pip-audit (blocking; any known vulnerability)
         run: |
           uv export --frozen --no-emit-project --format requirements-txt > audit-requirements.txt
           uvx pip-audit@2.10.1 -r audit-requirements.txt
