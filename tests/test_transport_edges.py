@@ -20,6 +20,7 @@ import urllib.request
 from unittest.mock import Mock
 
 import pytest
+from bambu_cli.errors import BambuError
 
 from bambu_cli import netsafety
 from bambu_cli.protocols import ftps
@@ -312,6 +313,9 @@ def test_monitor_status_tears_down_mqtt_before_stopping_progress(raise_exc, monk
 
     if isinstance(raise_exc, RuntimeError):
         with pytest.raises(RuntimeError, match="boom"):
+            mqtt_monitor.monitor_status(args, printer)
+    elif raise_exc is not None:
+        with pytest.raises(BambuError, match="may still be running"):
             mqtt_monitor.monitor_status(args, printer)
     else:
         mqtt_monitor.monitor_status(args, printer)

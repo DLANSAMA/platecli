@@ -202,10 +202,11 @@ class CommandUnconfirmed(TimeoutError):
     The printer may already have run it, so it is never re-sent automatically
     and must not be reported as "not sent": a caller that retries could run a
     move or an extrusion twice. ``extra`` carries ``sent=True`` and
-    ``acknowledged=False``.
+    ``acknowledged=False``. ``interrupted`` is true when Ctrl-C ended the wait.
     """
 
     failed_step = "mqtt"
+    interrupted = False
 
 
 class PrinterError(BambuError):

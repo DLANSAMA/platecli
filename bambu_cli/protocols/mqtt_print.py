@@ -82,12 +82,13 @@ def abort_developer_mode_off(basename=None, *, before_send=False):
     )
 
 
-def _abort_unconfirmed(basename, detail, exit_code, *, developer_mode_hint=False):
+def _abort_unconfirmed(basename, detail, *, developer_mode_hint=False) -> NoReturn:
     """The print command went out but its acknowledgement never came.
 
     The printer may well be printing, so the outcome is unknown, not "not
     printed": an agent reading ``printed: false`` would retry and start a second
-    print. Report ``printed: null`` with ``sent: true`` and point at status.
+    print. Report ``printed: null`` with ``sent: true`` and point at status. Always
+    exit 6, whatever cut the wait short: callers tell "unknown" from "failed" by it.
     """
     from bambu_cli.constants import EXIT_TIMEOUT
     from bambu_cli.errors import CommandUnconfirmed
@@ -103,19 +104,17 @@ def _abort_unconfirmed(basename, detail, exit_code, *, developer_mode_hint=False
         message += _DEVELOPER_MODE_TIMEOUT_HINT
     logger.error(message)
     fields = {"file": basename, "printed": None, "sent": True, "acknowledged": False}
-    record_error_detail("print", exit_code, message, failed_step="print", next_command=next_command, **fields)
+    record_error_detail("print", EXIT_TIMEOUT, message, failed_step="print", next_command=next_command, **fields)
     # The exception carries the fields too: the CLI builds the --json envelope
     # and the job summary from the raised error, not from the recorded detail.
-    if exit_code == EXIT_TIMEOUT:
-        raise CommandUnconfirmed(
-            message,
-            exit_code=exit_code,
-            failed_step="print",
-            next_command=next_command,
-            extra=fields,
-            logged=True,
-        )
-    abort(message, exit_code=exit_code, failed_step="print", next_command=next_command, extra=fields, logged=True)
+    raise CommandUnconfirmed(
+        message,
+        exit_code=EXIT_TIMEOUT,
+        failed_step="print",
+        next_command=next_command,
+        extra=fields,
+        logged=True,
+    )
 
 
 def _abort_print_error(
@@ -320,7 +319,7 @@ def execute_print_command(
         result = session.send_print_command(payload, timeout=print_ack_timeout, baseline_error=baseline_error)
         if result.error is not None:
             if result.published:
-                _abort_unconfirmed(basename, f"({result.error})", EXIT_NETWORK_ERROR)
+                _abort_unconfirmed(basename, f"({result.error})")
             _abort_print_error(basename, f"Error: {result.error}", EXIT_NETWORK_ERROR)
         if result.connect_failed:
             _abort_print_error(
@@ -341,7 +340,6 @@ def execute_print_command(
                 _abort_unconfirmed(
                     basename,
                     detail,
-                    EXIT_TIMEOUT,
                     developer_mode_hint=(not result.developer_on) and (not result.interrupted),
                 )
             _abort_print_error(
@@ -425,10 +423,10 @@ def execute_print_command(
                 raise
             if not collector.command_accepted.is_set():
                 # "Cancelled" would be untrue: the start is already on its way.
-                _abort_unconfirmed(basename, "because the wait for its answer was interrupted", EXIT_TIMEOUT)
+                _abort_unconfirmed(basename, "because the wait for its answer was interrupted")
         except Exception as e:
             if published[0]:
-                _abort_unconfirmed(basename, f"({e})", EXIT_NETWORK_ERROR)
+                _abort_unconfirmed(basename, f"({e})")
             _abort_print_error(basename, f"Error: {e}", EXIT_NETWORK_ERROR)
         finally:
             _teardown_mqtt_client(client)
@@ -454,7 +452,7 @@ def execute_print_command(
         ack_ok[0] or print_error[0] or reject_reason[0] or unrecognized_result[0] is not None
     ):
         if published[0]:
-            _abort_unconfirmed(basename, f"({publish_error[0]})", EXIT_NETWORK_ERROR)
+            _abort_unconfirmed(basename, f"({publish_error[0]})")
         _abort_print_error(basename, f"Error: {publish_error[0]}", EXIT_NETWORK_ERROR)
 
     if reject_reason[0] and "verify failed" in reject_reason[0].lower():
@@ -510,7 +508,6 @@ def execute_print_command(
         _abort_unconfirmed(
             basename,
             f"with unrecognized result {display_safe(unrecognized_result[0])}",
-            EXIT_PRINTER_ERROR,
             developer_mode_hint=not developer_on[0],
         )
 
@@ -519,7 +516,6 @@ def execute_print_command(
             _abort_unconfirmed(
                 basename,
                 f"within {print_ack_timeout:g}s",
-                EXIT_TIMEOUT,
                 developer_mode_hint=not developer_on[0],
             )
         _abort_print_error(

@@ -270,3 +270,34 @@ def test_a_connected_but_silent_printer_ends_with_a_network_error(monkeypatch):
     monkeypatch.setattr(mqtt_monitor, "SILENCE_S", 0.01)
     with pytest.raises(PrinterConnectionError, match="no status"):
         _run(_Client(on_loop_start=_reports("RUNNING")))
+
+
+def _states(*states):
+    import json
+
+    def deliver(c):
+        c.on_connect(c, c.userdata, None, 0)
+        for state in states:
+            c.on_message(c, c.userdata, SimpleNamespace(payload=json.dumps({"print": {"gcode_state": state}}).encode()))
+
+    return _Client(on_loop_start=deliver)
+
+
+@pytest.mark.parametrize(
+    ("states", "message"),
+    [
+        (("RUNNING", "IDLE"), "went idle without reporting"),
+        (("RUNNING", "FAILED"), "did not finish"),
+        # Left over from an earlier print: say so, do not blame a print that is not there.
+        (("FAILED",), "No print is running"),
+        # INIT is not a print, so this FAILED is a leftover too.
+        (("INIT", "FAILED"), "No print is running"),
+    ],
+)
+def test_an_ending_other_than_finish_is_not_a_success(states, message, monkeypatch):
+    from bambu_cli.errors import PrinterError
+
+    monkeypatch.setattr(mqtt_monitor, "ALREADY_OVER_GRACE_S", 0.0, raising=False)
+    with pytest.raises(PrinterError, match=message) as caught:
+        _run(_states(*states))
+    assert caught.value.exit_code == 4

@@ -44,6 +44,31 @@ def _printer(snapshot, commands=None):
     return _Printer(), sent
 
 
+def _obedient(snapshot, commands=None):
+    """A fake printer with two full AMS units whose report shows each command's effect."""
+    state = {"ams": {"ams": [{"id": str(u), "tray": [{"id": str(t)} for t in range(4)]} for u in range(2)]}, **snapshot}
+    sent = commands if commands is not None else []
+
+    class _Printer:
+        def status(self, **_kw):
+            return state
+
+        def send_command(self, payload, **_kw):
+            sent.append(json.loads(payload))
+            cmd = sent[-1]["print"]
+            if cmd["command"] == "ams_filament_setting":
+                state["ams"]["ams"][cmd["ams_id"]]["tray"][cmd["tray_id"]].update(
+                    {k: cmd[k] for k in cmd if k.startswith(("tray_", "nozzle_")) and k != "tray_id"}
+                )
+            elif cmd["command"] == "ams_change_filament":
+                state["ams"]["tray_now"] = str(cmd["target"])
+            else:
+                state["gcode_state"] = "RUNNING"
+            return True
+
+    return _Printer(), sent
+
+
 # --- ams status ----------------------------------------------------------------------------------
 
 
@@ -208,7 +233,7 @@ def test_ams_status_cli_unreachable_json_error_envelope(monkeypatch, capsys):
 def test_ams_set_sends_ams_filament_setting():
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "IDLE"})
+    fake, sent = _obedient({"gcode_state": "IDLE"})
     args = MagicMock()
     args.ams_action = "set"
     args.unit = 0
@@ -234,7 +259,7 @@ def test_ams_set_sends_ams_filament_setting():
 def test_ams_set_color_normalizes_hash_and_alpha():
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "IDLE"})
+    fake, sent = _obedient({"gcode_state": "IDLE"})
     args = MagicMock()
     args.ams_action = "set"
     args.unit = 0
@@ -305,7 +330,7 @@ def test_ams_set_rejects_invalid_or_inverted_nozzle_temps(temp_min, temp_max):
 def test_ams_set_accepts_boundary_and_equal_nozzle_temps(temp_min, temp_max):
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "IDLE"})
+    fake, sent = _obedient({"gcode_state": "IDLE"})
     args = MagicMock()
     args.ams_action = "set"
     args.unit = 0
@@ -400,7 +425,7 @@ def test_ams_change_requires_confirm():
 def test_ams_change_sends_ams_change_with_confirm():
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "PAUSE"})
+    fake, sent = _obedient({"gcode_state": "PAUSE"})
     args = MagicMock()
     args.ams_action = "change"
     args.unit = 0
@@ -423,7 +448,7 @@ def test_ams_change_sends_ams_change_with_confirm():
 def test_ams_change_without_temp_uses_the_current_target():
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "PAUSE", "nozzle_temper": 140, "nozzle_target_temper": 220})
+    fake, sent = _obedient({"gcode_state": "PAUSE", "nozzle_temper": 140, "nozzle_target_temper": 220})
     args = MagicMock()
     args.ams_action = "change"
     args.unit = 0
@@ -462,7 +487,7 @@ def test_ams_change_rejects_out_of_range_temp(temp, confirm):
 def test_ams_change_accepts_boundary_temps(temp):
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "IDLE", "nozzle_temper": 215})
+    fake, sent = _obedient({"gcode_state": "IDLE", "nozzle_temper": 215})
     args = MagicMock()
     args.ams_action = "change"
     args.unit = 0
@@ -480,7 +505,7 @@ def test_ams_change_accepts_boundary_temps(temp):
 def test_ams_change_json_envelope(capsys):
     from bambu_cli import commands as commands_mod
 
-    fake, _ = _printer({"gcode_state": "PAUSE", "nozzle_target_temper": 220, "ams": {"tray_now": "1", "ams": [{"id": "0"}]}})
+    fake, _ = _obedient({"gcode_state": "PAUSE", "nozzle_target_temper": 220})
     args = MagicMock()
     args.ams_action = "change"
     args.unit = 0
@@ -502,7 +527,7 @@ def test_ams_set_sends_tray_info_idx_when_given():
     """The A1 (01.05.00.00) silently ignores ams_filament_setting without it."""
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "IDLE"})
+    fake, sent = _obedient({"gcode_state": "IDLE"})
     args = MagicMock()
     args.ams_action = "set"
     args.unit = 0
@@ -521,7 +546,7 @@ def test_ams_set_sends_tray_info_idx_when_given():
 def test_ams_set_omits_tray_info_idx_when_not_given():
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "IDLE"})
+    fake, sent = _obedient({"gcode_state": "IDLE"})
     args = MagicMock()
     args.ams_action = "set"
     args.unit = 0
@@ -574,6 +599,7 @@ def test_ams_set_reports_applied_when_report_shows_the_change(capsys):
 
 def test_ams_set_reports_unapplied_when_report_never_shows_it(capsys):
     from bambu_cli import commands as commands_mod
+    from bambu_cli.errors import CommandUnconfirmed
 
     # Snapshot never shows the change -> sent but unverified.
     fake, sent = _printer({"gcode_state": "IDLE"})
@@ -587,9 +613,14 @@ def test_ams_set_reports_unapplied_when_report_never_shows_it(capsys):
     args.nozzle_temp_min = None
     args.nozzle_temp_max = None
     args.json = True
-    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
-    payload = _json(capsys)
-    assert payload["applied"] is False
+    with pytest.raises(CommandUnconfirmed) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 6
+    assert capsys.readouterr().out == ""  # the envelope is the CLI's to write
+    extra = caught.value.extra
+    assert (extra["sent"], extra["confirmed"], extra["applied"]) == (True, False, False)
+    assert caught.value.next_command == ["ams", "status", "--json"]
+    assert extra["set"] is None
 
 
 def test_ams_change_reports_applied_when_active_tray_moves(capsys):
@@ -601,7 +632,7 @@ def test_ams_change_reports_applied_when_active_tray_moves(capsys):
             "nozzle_target_temper": 220,
             "ams": {
                 "tray_now": "2",
-                "ams": [{"id": "0", "humidity": "5", "temp": "25.0", "tray": []}],
+                "ams": [{"id": "0", "humidity": "5", "temp": "25.0", "tray": [{"id": "2"}]}],
             },
         }
     )
@@ -620,8 +651,9 @@ def test_ams_change_reports_applied_when_active_tray_moves(capsys):
 
 def test_ams_change_reports_unapplied_when_active_tray_never_moves(capsys):
     from bambu_cli import commands as commands_mod
+    from bambu_cli.errors import CommandUnconfirmed
 
-    fake, _ = _printer({"gcode_state": "IDLE", "nozzle_target_temper": 220})
+    fake, _ = _printer({"gcode_state": "IDLE", "nozzle_target_temper": 220, "ams": {"ams": [{"id": "0", "tray": [{"id": "1"}]}]}})
     args = MagicMock()
     args.ams_action = "change"
     args.unit = 0
@@ -629,10 +661,14 @@ def test_ams_change_reports_unapplied_when_active_tray_never_moves(capsys):
     args.temp = None
     args.confirm = True
     args.json = True
-    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
-    payload = _json(capsys)
-    assert payload["applied"] is False
-    assert payload["changed"] is False
+    with pytest.raises(CommandUnconfirmed) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 6
+    assert capsys.readouterr().out == ""  # the envelope is the CLI's to write
+    extra = caught.value.extra
+    assert (extra["sent"], extra["confirmed"], extra["applied"]) == (True, False, False)
+    assert caught.value.next_command == ["ams", "status", "--json"]
+    assert extra["changed"] is None
 
 
 def test_ams_set_survives_the_no_ack_timeout_and_verifies_by_read_back(capsys):
@@ -695,7 +731,7 @@ def test_ams_retry_load_requires_confirm():
 def test_ams_retry_load_sends_ams_control_resume():
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "PAUSE"})
+    fake, sent = _obedient({"gcode_state": "PAUSE"})
     args = MagicMock()
     args.ams_action = "retry-load"
     args.confirm = True
@@ -725,17 +761,21 @@ def test_ams_retry_load_reports_resumed_when_print_restarts(capsys):
 
 def test_ams_retry_load_reports_unresumed_when_print_never_restarts(capsys):
     from bambu_cli import commands as commands_mod
+    from bambu_cli.errors import CommandUnconfirmed
 
     fake, _ = _printer({"gcode_state": "PAUSE"})
     args = MagicMock()
     args.ams_action = "retry-load"
     args.confirm = True
     args.json = True
-    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
-    payload = _json(capsys)
-    assert payload["status"] == "ams_retry_load"
-    assert payload["resumed"] is False
-    assert payload["applied"] is False  # never saw the print running again
+    with pytest.raises(CommandUnconfirmed) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 6
+    assert capsys.readouterr().out == ""  # the envelope is the CLI's to write
+    extra = caught.value.extra
+    assert (extra["sent"], extra["confirmed"], extra["applied"]) == (True, False, False)
+    assert caught.value.next_command == ["ams", "status", "--json"]
+    assert extra["resumed"] is None
 
 
 def test_ams_retry_load_confirmation_envelope(capsys):
@@ -810,7 +850,7 @@ def test_ams_change_multi_unit_label_and_flat_slot(slot_arg, capsys, caplog):
             "nozzle_target_temper": 220,
         "ams": {
             "tray_now": "5",
-            "ams": [{"id": "1", "humidity": "4", "temp": "25.0", "tray": []}],
+            "ams": [{"id": "1", "humidity": "4", "temp": "25.0", "tray": [{"id": "1"}]}],
         },
     }
     fake, sent = _printer(snapshot)
@@ -861,7 +901,7 @@ def test_ams_set_accepts_explicit_matching_unit_and_label():
     from bambu_cli import commands as commands_mod
     from bambu_cli.cliparse import build_parser
 
-    fake, sent = _printer({"gcode_state": "IDLE"})
+    fake, sent = _obedient({"gcode_state": "IDLE"})
     args = build_parser().parse_args(["ams", "set", "--unit", "1", "--slot", "B2", "--type", "PETG"])
     commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
     assert sent[0]["print"]["ams_id"] == 1
@@ -906,7 +946,7 @@ def test_ams_commands_reject_invalid_conflicting_and_ht_addresses(argv):
         ),
         (
             ["--sim", "ams", "change", "--slot", "2", "--temp", "220", "--confirm", "--json"],
-            {"ams": {"tray_now": "2", "ams": [{"id": "0", "tray": []}]}},
+            {"ams": {"tray_now": "2", "ams": [{"id": "0", "tray": [{"id": "2"}]}]}},
         ),
         (
             ["--sim", "ams", "retry-load", "--confirm", "--json"],
@@ -964,16 +1004,20 @@ def test_ams_observe_returns_unapplied_when_partial_status_also_incomplete(argv,
 
     monkeypatch.setattr("sys.argv", ["plate", *argv])
     monkeypatch.setattr(RuntimeContext, "printer", lambda self: _AlwaysIncompletePrinter())
-    cli.main()
+    with pytest.raises(SystemExit) as caught:
+        cli.main()
     payload = _json(capsys)
-    assert payload["applied"] is False
+    if "change" in argv:  # nothing goes out when the slot cannot be read
+        assert (caught.value.code, payload["sent"]) == (4, False)
+    else:
+        assert (caught.value.code, payload["sent"], payload["applied"]) == (6, True, False)
     assert True in calls and False in calls
 
 
 def test_ams_change_infinite_nozzle_temper_reports_210_as_current(capsys):
     from bambu_cli import commands as commands_mod
 
-    fake, sent = _printer({"gcode_state": "IDLE", "nozzle_temper": float("inf"), "nozzle_target_temper": 230})
+    fake, sent = _obedient({"gcode_state": "IDLE", "nozzle_temper": float("inf"), "nozzle_target_temper": 230})
     args = MagicMock()
     args.ams_action = "change"
     args.unit = 0
@@ -990,7 +1034,7 @@ def test_ams_change_infinite_nozzle_temper_reports_210_as_current(capsys):
     assert cmd["tar_temp"] == 230
     payload = _json(capsys)
     assert payload["status"] == "ams_tray_changed"
-    assert payload["changed"] is False
+    assert payload["changed"] is True
 
 
 def test_ams_observe_fails_fast_on_tls_error():
@@ -1126,6 +1170,7 @@ def test_ams_unknown_action_aborts():
 
 def test_ams_set_readback_mismatch_returns_unapplied(capsys):
     from bambu_cli import commands as commands_mod
+    from bambu_cli.errors import CommandUnconfirmed
 
     fake, _ = _printer(
         {
@@ -1153,10 +1198,14 @@ def test_ams_set_readback_mismatch_returns_unapplied(capsys):
         nozzle_temp_max=None,
         json=True,
     )
-    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
-    payload = _json(capsys)
-    assert payload["status"] == "ams_filament_set"
-    assert payload["applied"] is False
+    with pytest.raises(CommandUnconfirmed) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 6
+    assert capsys.readouterr().out == ""  # the envelope is the CLI's to write
+    extra = caught.value.extra
+    assert (extra["sent"], extra["confirmed"], extra["applied"]) == (True, False, False)
+    assert caught.value.next_command == ["ams", "status", "--json"]
+    assert extra["set"] is None
 
 
 def test_ams_change_requires_confirm_human_mode(caplog):
@@ -1239,7 +1288,7 @@ def test_ams_change_refuses_to_feed_cold(status, extra, words):
 
 
 def test_ams_change_feeds_at_a_target_inside_the_trays_range():
-    fake, sent = _printer(_tray_status(nozzle_temp_min="230", nozzle_temp_max="270", target=250))
+    fake, sent = _obedient(_tray_status(nozzle_temp_min="230", nozzle_temp_max="270", target=250))
     _change(fake)
     assert sent[0]["print"]["tar_temp"] == 250
 
@@ -1260,7 +1309,61 @@ def test_ams_set_applied_needs_every_requested_field(tray, applied, capsys):
     fake, _ = _printer({"gcode_state": "IDLE", "ams": {"ams": [{"id": "0", "tray": [{"id": "0", **tray}]}]}})
     argv = ["ams", "set", "--slot", "0", "--type", "PLA", "--color", "FF0000", "--nozzle-temp-min", "190"]
     argv += ["--nozzle-temp-max", "230", "--json"]
-    commands_mod.cmd_ams(build_parser().parse_args(argv), ctx=MagicMock(printer=lambda: fake))
-    payload = _json(capsys)
-    assert payload["applied"] is applied
-    assert payload["set"] is applied
+    args, ctx = build_parser().parse_args(argv), MagicMock(printer=lambda: fake)
+    if applied:
+        commands_mod.cmd_ams(args, ctx=ctx)
+        payload = _json(capsys)
+        assert payload["applied"] is payload["set"] is True
+    else:
+        with pytest.raises(BambuError) as caught:
+            commands_mod.cmd_ams(args, ctx=ctx)
+        assert caught.value.exit_code == 6
+
+
+def test_ams_change_refuses_when_the_printer_never_reports_the_slot():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _printer({"gcode_state": "PAUSE", "nozzle_target_temper": 220})
+    args = MagicMock(ams_action="change", unit=0, slot=1, temp=175, confirm=True, json=False)
+    with pytest.raises(BambuError, match="does not report that slot") as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert caught.value.exit_code == 4
+    assert sent == []
+
+
+def test_ams_change_waits_for_an_ams_block_that_comes_and_goes():
+    from bambu_cli import commands as commands_mod
+
+    fake, sent = _obedient({"gcode_state": "PAUSE", "nozzle_target_temper": 220})
+    full = fake.status
+    reports = [{"gcode_state": "PAUSE"}, {"gcode_state": "PAUSE"}]
+    fake.status = lambda **kw: reports.pop() if reports else full(**kw)
+    args = MagicMock(ams_action="change", unit=0, slot=1, temp=None, confirm=True, json=False)
+    commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: fake))
+    assert sent[0]["print"]["tar_temp"] == 220
+
+
+@pytest.mark.parametrize("while_sending", [True, False])
+def test_ctrl_c_after_an_ams_command_went_out_says_sent(while_sending):
+    from bambu_cli import commands as commands_mod
+    from bambu_cli.errors import CommandUnconfirmed
+    from bambu_cli.protocols.mqtt_cmd import _unconfirmed
+
+    polls = []
+
+    class _Interrupted:
+        def send_command(self, payload, **_kw):
+            if while_sending:
+                raise _unconfirmed(5, interrupted=True)
+            return True
+
+        def status(self, **_kw):
+            polls.append(1)
+            raise KeyboardInterrupt
+
+    args = MagicMock(ams_action="retry-load", confirm=True, json=False)
+    with pytest.raises(CommandUnconfirmed) as caught:
+        commands_mod.cmd_ams(args, ctx=MagicMock(printer=lambda: _Interrupted()))
+    assert caught.value.extra["sent"] is True
+    assert caught.value.extra["resumed"] is None
+    assert len(polls) == (0 if while_sending else 1)  # Ctrl-C stops, it does not start a new wait

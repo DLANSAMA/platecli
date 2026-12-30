@@ -244,11 +244,13 @@ def _unconfirmed(timeout, *, interrupted=False):
         if interrupted
         else f"but the printer did not acknowledge it within {timeout:g}s"
     )
-    return CommandUnconfirmed(
+    error = CommandUnconfirmed(
         f"The command was sent, {why}. It may already have run; check `{status_cmd}` before sending it again.",
         extra={"sent": True, "acknowledged": False},
         next_command=next_command,
     )
+    error.interrupted = interrupted
+    return error
 
 
 def status_is_complete(data):

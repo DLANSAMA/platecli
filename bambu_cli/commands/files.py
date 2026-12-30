@@ -1,6 +1,7 @@
 """File ops: upload, list, delete on the printer."""
 
 import os
+import re
 import sys
 
 from bambu_cli.argutils import build_next_command
@@ -31,8 +32,9 @@ from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json
 
-# gcode_state values for which the printer is using its current file.
-_ACTIVE_GCODE_STATES = frozenset({"PREPARE", "RUNNING", "PAUSE", "SLICING"})
+# What the firmware reports as the file when it prints a plate of a 3MF: it does
+# not say which 3MF.
+_PLATE_MEMBER_RE = re.compile(r"plate_\d+")
 
 
 def _print_name_key(name):
@@ -61,6 +63,8 @@ def _printing_state(printer, filename):
     partial report must not let the guard pass while printing. TLS-pin and
     login failures are real errors and propagate.
     """
+    from bambu_cli.protocols.mqtt_cmd import READY_GCODE_STATES
+
     try:
         data = printer.status(retries=1, require_complete=True, fresh=True)
     except (AuthError, TLSError):
@@ -68,12 +72,14 @@ def _printing_state(printer, filename):
     except Exception as exc:  # noqa: BLE001 -- any other failure means "cannot tell"
         logger.debug(f"Could not read the printer's current job: {exc}")
         return "unknown"
-    if not isinstance(data, dict) or not str(data.get("gcode_state") or "").strip():
+    state = str(data.get("gcode_state") or "").strip().upper() if isinstance(data, dict) else ""
+    if not state:
         return "unknown"
-    if str(data.get("gcode_state")).upper() not in _ACTIVE_GCODE_STATES:
+    if state in READY_GCODE_STATES:
         return "other"
+    # Any other state, a new one included, counts as printing.
     names = {_print_name_key(data.get("subtask_name")), _print_name_key(data.get("gcode_file"))} - {""}
-    if not names:
+    if not any(not _PLATE_MEMBER_RE.fullmatch(name) for name in names):
         return "unnamed"
     return "this" if _print_name_key(filename) in names else "other"
 

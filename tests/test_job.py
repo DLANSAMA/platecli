@@ -1360,7 +1360,7 @@ def test_unacknowledged_print_start_leaves_printed_unknown(tmp_path, capsys):
     args = _parse(["job", str(ready), "--confirm", "--json"])
 
     def unacknowledged_print(_args):
-        mqtt_print._abort_unconfirmed("model.3mf", "within 30s", EXIT_TIMEOUT)
+        mqtt_print._abort_unconfirmed("model.3mf", "within 30s")
 
     steps = default_steps(upload=fake_upload("model.3mf"), print_=unacknowledged_print)
     with pytest.raises((SystemExit, BambuError)):

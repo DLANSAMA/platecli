@@ -49,6 +49,13 @@
       "description": "Plate of a pre-sliced 3MF chosen for printing.",
       "type": "integer"
     },
+    "plates": {
+      "description": "Plates of the sliced file when the copies did not fit on one.",
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
     "plan_fingerprint": {
       "description": "SHA-256 of the canonical plan (printer, source, local file content, slice and print options). Pass it to --expect-plan on the real run to refuse if anything changed since review.",
       "type": "string"

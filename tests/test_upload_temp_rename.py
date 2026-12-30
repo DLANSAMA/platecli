@@ -33,7 +33,13 @@ class MemServer:
         self.rename_reply_lost = False
         self.stor_truncate_to: int | None = None
 
+        self.refuse_stor: str | None = None  # error text for STOR to any name
+        self.rename_onto_final_error: BaseException | None = None  # once the name is free
+        self.connect_errors: list[BaseException] = []
+
     def connect(self, printer, timeout=60):
+        if self.connect_errors:
+            raise self.connect_errors.pop()
         return MemFtp(self)
 
 
@@ -75,6 +81,8 @@ class MemFtp:
     def storbinary(self, command, fp, blocksize=8192, rest=None, callback=None):
         path = command.partition(" ")[2]
         self.s.stor_paths.append(path)
+        if self.s.refuse_stor:
+            raise ftplib.error_perm(self.s.refuse_stor)
         if self.s.refuse_temp_stor and is_upload_temp_name(path):
             raise ftplib.error_perm(self.s.refuse_temp_stor)
         data = fp.read()
@@ -101,6 +109,8 @@ class MemFtp:
             raise ftplib.error_perm("553 File exists")
         if src not in self.s.files:
             raise ftplib.error_perm("550 No such file or directory")
+        if self.s.rename_onto_final_error and dst == FINAL and is_upload_temp_name(src):
+            raise self.s.rename_onto_final_error
         self.s.renames.append((src, dst))
         self.s.files[dst] = self.s.files.pop(src)
         if self.s.rename_reply_lost:
@@ -199,7 +209,7 @@ def test_size_mismatch_is_a_failure_and_removes_the_temp(monkeypatch, local):
     assert server.files == {FINAL: b"old"}
 
 
-def test_rename_onto_existing_refused_deletes_target_then_renames(monkeypatch, local):
+def test_rename_onto_existing_refused_swaps_the_old_file_out(monkeypatch, local):
     server = MemServer({FINAL: b"old"})
     server.refuse_rename_to_existing = True
     printer, ok = _upload(monkeypatch, server, local)
@@ -241,6 +251,41 @@ def test_refused_rename_falls_back_to_direct(monkeypatch, local):
     assert server.files == {FINAL: b"N" * 2048}
     assert printer._temp_upload_unsupported is True
     assert _temp_files(server) == []
+
+
+def test_nothing_is_lost_when_the_printer_refuses_every_new_file(monkeypatch, local):
+    from bambu_cli.errors import UploadError
+
+    server = MemServer({FINAL: b"old"})
+    server.refuse_stor = "553 Storage is read-only"
+    with pytest.raises(UploadError):
+        _upload(monkeypatch, server, local)
+    assert server.files == {FINAL: b"old"}
+
+
+@pytest.mark.parametrize("error", [OSError("reset"), KeyboardInterrupt()])
+def test_the_old_file_comes_back_when_the_swap_is_cut_short(monkeypatch, local, error):
+    # The old file is out of the way and the new one never gets the name.
+    server = MemServer({FINAL: b"old"})
+    server.refuse_rename_to_existing = True
+    server.rename_onto_final_error = error
+    if isinstance(error, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            _upload(monkeypatch, server, local)
+    else:
+        _, ok = _upload(monkeypatch, server, local)
+        assert ok is False
+    assert server.files == {FINAL: b"old"}
+
+
+def test_a_direct_upload_never_resumes_onto_the_old_file(monkeypatch, local):
+    server = MemServer({FINAL: b"old"})
+    printer = BambuPrinter(ip="127.0.0.1", serial="SN", access_code="12345678")
+    printer._temp_upload_unsupported = True
+    server.connect_errors = [OSError("busy")]
+    _, ok = _upload(monkeypatch, server, local, printer=printer)
+    assert ok is True
+    assert server.files == {FINAL: b"N" * 2048}
 
 
 def test_failed_direct_fallback_deletes_the_partial(monkeypatch, local):

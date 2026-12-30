@@ -125,6 +125,12 @@
     "copies_ignored": {
       "type": "boolean"
     },
+    "plates": {
+      "items": {
+        "type": "integer"
+      },
+      "type": "array"
+    },
     "plan_fingerprint": {
       "type": "string"
     }

@@ -807,6 +807,8 @@ def _prepare_sliceable_source(state: _JobState) -> bool:
         state.printable_path = str(slice_result)
         if slice_result.orientation:
             summary["orientation"] = slice_result.orientation
+        if slice_result.plates and len(slice_result.plates) > 1:
+            summary["plates"] = list(slice_result.plates)
         if (
             slice_result.plates
             and slice_result.heater_summary is not None
@@ -976,6 +978,18 @@ def _dispatch_print(state: _JobState, remote_name: str) -> str | None:
             "Check the file on the printer, then start it with 'plate print'.",
         )
     _require_reviewed_source(state)
+    plates = summary.get("plates")
+    if plates:
+        # One start prints one plate: "printed" would hide that the rest was not.
+        summary["next_command"] = _print_next_command(args, remote_name, plate=plates[0], ctx=state.ctx)
+        _job_fail(
+            args,
+            summary,
+            "print",
+            EXIT_COMMAND_ERROR,
+            f"Uploaded {remote_name}, but the copies do not fit on one plate: it has {len(plates)} plates and a "
+            "print runs one at a time, so none was started. Start each with 'plate print --plate N'.",
+        )
     summary["would_print"] = True
     if state.control is not None:
         state.control.report("Starting the print", None, remote_name)
@@ -1091,7 +1105,7 @@ def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
         return None
     _validate_job_inputs(state)
 
-    held_printer = None
+    held_printer = ready_printer = None
     try:
         if getattr(args, "dry_run", False) and _is_http_url(state.source):
             _dry_run_url_source(state)
@@ -1124,14 +1138,16 @@ def _run_job(ctx, args, steps=None, *, control: OperationControl | None = None):
         ):
             try:
                 candidate = ctx.printer()
+                ready_printer = candidate if callable(getattr(candidate, "hold_mqtt", None)) else None
                 hold_mqtt = getattr(candidate, "hold_mqtt", None)
-                if callable(hold_mqtt):
+                # A connection somebody else holds (the TUI) is theirs to close.
+                if callable(hold_mqtt) and not getattr(candidate, "mqtt_held", False):
                     hold_mqtt()
                     held_printer = candidate
             except (BambuError, RuntimeError):
-                held_printer = None
-            if held_printer is not None:
-                _require_printer_ready(state, held_printer)
+                held_printer = ready_printer = None
+            if ready_printer is not None:
+                _require_printer_ready(state, ready_printer)
 
         _require_reviewed_source(state)
         remote_name = _upload_printable(state)

@@ -590,7 +590,7 @@ def test_send_print_command_socket_error_after_publish_aborts_unconfirmed_and_re
 
     import pytest
 
-    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.constants import EXIT_TIMEOUT
     from bambu_cli.errors import BambuError
     from bambu_cli.protocols import mqtt_print
     from bambu_cli.protocols.print_ack import PrintAckCollector
@@ -623,7 +623,7 @@ def test_send_print_command_socket_error_after_publish_aborts_unconfirmed_and_re
             pytest.raises(BambuError) as caught,
         ):
             mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.2)
-        assert caught.value.exit_code == EXIT_NETWORK_ERROR
+        assert caught.value.exit_code == EXIT_TIMEOUT
         assert caught.value.extra["printed"] is None
         assert caught.value.extra["sent"] is True
         assert caught.value.extra["acknowledged"] is False
@@ -1495,9 +1495,9 @@ def test_print_ack_collector_result_types_and_deferred_wake():
         printer_false.release_mqtt()
 
     # End-to-end: unknown non-string results (-1, 0, {}) abort fail-safely via _abort_unconfirmed
-    # (printed=None, sent=True, acknowledged=False, EXIT_PRINTER_ERROR) with "unrecognized result"
-    # rather than falsely reporting a timeout ("within ...s" / EXIT_TIMEOUT).
-    from bambu_cli.errors import CommandUnconfirmed, PrinterError
+    # (printed=None, sent=True, acknowledged=False, exit 6) with "unrecognized result"
+    # rather than blaming a timeout ("within ...s").
+    from bambu_cli.errors import CommandUnconfirmed
 
     for unknown_result in (-1, 0, {}):
         printer_unk = _printer()
@@ -1515,10 +1515,9 @@ def test_print_ack_collector_result_types_and_deferred_wake():
             assert res_unk.reject_reason is None
             assert res_unk.unrecognized_result == repr(unknown_result)
 
-            with pytest.raises(PrinterError) as caught_unk:
+            with pytest.raises(CommandUnconfirmed) as caught_unk:
                 mqtt_print.execute_print_command(printer_unk, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.5)
-            assert not isinstance(caught_unk.value, CommandUnconfirmed)
-            assert caught_unk.value.exit_code == EXIT_PRINTER_ERROR
+            assert caught_unk.value.exit_code == 6
             assert caught_unk.value.extra["printed"] is None
             assert caught_unk.value.extra["sent"] is True
             assert caught_unk.value.extra["acknowledged"] is False
@@ -1883,7 +1882,6 @@ def test_fresh_status_fails_closed_when_disconnected_or_closed():
 
     printer = _printer()
     session = _held(printer, lambda _p: Down())
-    with pytest.raises(OSError, match="down"):
-        printer.status(timeout=0.01, fresh=True)
+    assert printer.status(timeout=0.01, fresh=True) is None
     printer.release_mqtt()
     assert session.get_fresh_status(0.01) is None

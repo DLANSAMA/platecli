@@ -215,7 +215,7 @@ def test_a_network_error_after_publishing_is_also_unconfirmed():
     client = _SilentPrinterClient(fail_after_publish=OSError("connection reset"))
     exc, payload = _run_print(client)
     assert len(client.published) == 1
-    assert exc.exit_code == EXIT_NETWORK_ERROR
+    assert exc.exit_code == EXIT_TIMEOUT
     assert payload["printed"] is None
     assert payload["sent"] is True
 

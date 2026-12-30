@@ -18,7 +18,7 @@ from bambu_cli.utils import emit_json, get_sequence_id
 def _developer_mode_is_off(printer) -> bool:
     """Whether the printer reports that it ignores commands from LAN tools."""
     try:
-        data = printer.status(retries=0, require_complete=False, fresh=True)
+        data = printer.status(retries=0, fresh=True)
     except BambuError:
         return False  # unknown: the line went out and nothing says it was dropped
     return isinstance(data, dict) and developer_mode(data) is False
@@ -89,7 +89,11 @@ def cmd_gcode(args, ctx=None):
             failed_step="mqtt",
             extra={"gcode": gcode, "sent": False},
         )
-    if printer.simulation_mode is not True and _developer_mode_is_off(printer):
+    try:
+        ignored = printer.simulation_mode is not True and _developer_mode_is_off(printer)
+    except KeyboardInterrupt:
+        ignored = False  # the line is already out; "cancelled" would be untrue
+    if ignored:
         raise CommandUnconfirmed(
             f"The G-code was sent, but it has probably not run.{DEVELOPER_MODE_OFF_NOTE}",
             failed_step="gcode",

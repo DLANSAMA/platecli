@@ -55,11 +55,15 @@ def _reportable(summary):
     temp_dirs = data.pop("_temp_dirs", None) or []
     if os.environ.get("BAMBU_KEEP_WORKDIR") == "1":
         return data
-    for key in ("workdir", "downloaded_path", "extracted_path", "printable_path"):
-        value = data.get(key)
-        if value and any(value == d or str(value).startswith(os.path.join(d, "")) for d in temp_dirs):
-            data[key] = None
-    return data
+
+    def scrub(value):
+        if isinstance(value, dict):
+            return {key: scrub(item) for key, item in value.items()}
+        if isinstance(value, str) and any(value == d or value.startswith(os.path.join(d, "")) for d in temp_dirs):
+            return None
+        return value
+
+    return scrub(data)
 
 
 def _emit_job_ok(summary):
@@ -85,7 +89,7 @@ def _emit_job_failure(args, summary, failed_step, exit_code, error=None, detail=
         return
     from bambu_cli.contracts import JobError
 
-    payload = _reportable(summary)
+    payload = dict(summary)
     payload.update(
         {
             "status": "error",
@@ -96,7 +100,7 @@ def _emit_job_failure(args, summary, failed_step, exit_code, error=None, detail=
     )
     if detail:
         payload[f"{failed_step}_error"] = detail
-    emit_json(_contract_from_mapping(JobError, payload))
+    emit_json(_contract_from_mapping(JobError, _reportable(payload)))
 
 
 def _job_fail(args, summary, failed_step, exit_code, message) -> NoReturn:

@@ -76,6 +76,11 @@ def _upload(tmp_path, printer, name="model.3mf"):
         # Printing, but the report names no file: it may be this one.
         {"gcode_state": "RUNNING", "mc_percent": 4, "bed_temper": 60, "nozzle_temper": 220},
         {"gcode_state": "PAUSE", "subtask_name": "", "gcode_file": None},
+        # The plate inside the 3MF, not which 3MF.
+        {"gcode_state": "RUNNING", "gcode_file": "/data/Metadata/plate_1.gcode"},
+        # A state this version does not know is not "idle".
+        {"gcode_state": "CALIBRATING", "subtask_name": "model.3mf"},
+        {"gcode_state": " running ", "subtask_name": "model.3mf"},
     ],
 )
 def test_refuses_to_replace_the_file_being_printed(tmp_path, status):

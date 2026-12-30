@@ -8,8 +8,8 @@ import sys
 import threading
 import time
 
-from bambu_cli.constants import EXIT_NETWORK_ERROR
-from bambu_cli.errors import PrinterConnectionError, PrinterError
+from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_NETWORK_ERROR
+from bambu_cli.errors import PrinterConnectionError, PrinterError, abort
 from bambu_cli.fault_catalog import (
     decode_report_alerts,
     format_alert_line,
@@ -39,6 +39,8 @@ RECONNECT_LIMIT_S = 60.0
 SILENCE_S = 60.0
 #: Terminal states that mean the print did not complete.
 _UNSUCCESSFUL_STATES = frozenset({"FAILED", "STOP"})
+#: States that show a print under way. Others (``INIT``, ``OFFLINE``, none yet) do not.
+_WORKING_STATES = frozenset({"PREPARE", "RUNNING", "PAUSE", "SLICING"})
 
 
 def _coerce_int(value, default=0):
@@ -197,7 +199,7 @@ def monitor_status(args, printer):
                 merged.update(normalize_report(data["print"]))
                 p = merged
                 state = p.get("gcode_state", "UNKNOWN")
-                if state != "UNKNOWN" and state not in terminal_states:
+                if state in _WORKING_STATES:
                     job_seen[0] = True
                 pct = _coerce_int(p.get("mc_percent", 0))
                 alerts = decode_report_alerts(p)
@@ -318,7 +320,14 @@ def monitor_status(args, printer):
                     asked_again_at = now
                     request_full_report(client)
     except KeyboardInterrupt:
-        logger.info("\n🛑 Monitor loop stopped by user.")
+        # Exit 0 means "the print finished"; stopping the monitor does not say that.
+        if final_state[0] is None:
+            abort(
+                "Monitoring stopped. The print may still be running.",
+                exit_code=EXIT_COMMAND_ERROR,
+                failed_step="interrupted",
+                extra={"job_seen": job_seen[0]},
+            )
     finally:
         _teardown_mqtt_client(client)
         if userdata.get("progress"):
@@ -339,9 +348,15 @@ def monitor_status(args, printer):
             exit_code=EXIT_NETWORK_ERROR,
             failed_step="mqtt",
         )
-    if final_state[0] in _UNSUCCESSFUL_STATES:
+    if final_state[0] in _UNSUCCESSFUL_STATES or (job_seen[0] and final_state[0] == "IDLE"):
+        if not job_seen[0]:
+            message = f"No print is running; the last one ended as {final_state[0]}."
+        elif final_state[0] == "IDLE":
+            message = "The printer went idle without reporting that the print finished. Check the result."
+        else:
+            message = f"The print did not finish: the printer reports {final_state[0]}."
         raise PrinterError(
-            f"The print did not finish: the printer reports {final_state[0]}.",
+            message,
             failed_step="print",
             extra={"gcode_state": final_state[0], "job_seen": job_seen[0]},
         )

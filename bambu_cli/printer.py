@@ -49,6 +49,10 @@ def _ftp_size_errors() -> tuple[type[BaseException], ...]:
 # the size checks out, so a failed transfer never touches an existing file.
 UPLOAD_TEMP_PREFIX = "plate-upload-"
 UPLOAD_TEMP_SUFFIX = ".part"
+# Where the old file waits while the new one takes its name, on a printer that
+# will not rename onto an existing file. Deliberately not hidden from ``files``:
+# if one is ever left behind, it is somebody's file.
+UPLOAD_ASIDE_PREFIX = "plate-replaced-"
 
 # FTP replies that mean "the server will not do this command" (as opposed to
 # a full disk or a lost login), so a plain upload under the final name may
@@ -455,6 +459,14 @@ class BambuPrinter:
         except Exception as exc:  # noqa: BLE001 -- cleanup must not mask the real error
             logger.debug(f"Could not remove {remote_path} from the printer: {exc}")
 
+    def _put_back(self, aside: str, remote_path: str, timeout: float | None) -> None:
+        """Give the old file its name back after an upload that did not finish. Never raises."""
+        try:
+            with self.get_ftp_client(timeout=min(timeout or self.ftps_timeout, 10.0)) as ftp:
+                ftp.rename(aside, remote_path)
+        except Exception as exc:  # noqa: BLE001 -- must not mask the real error
+            logger.warning(f"⚠️ The file that was being replaced may still be on the printer as {aside} ({exc}).")
+
     @staticmethod
     def _temp_remote_path(remote_path: str) -> str:
         directory = remote_path.rpartition("/")[0]
@@ -477,7 +489,7 @@ class BambuPrinter:
         a failed or interrupted transfer never damages an existing file. If
         the printer refuses the temporary name or the rename, the upload falls
         back to writing the final name directly (remembered for this printer
-        instance).
+        instance); only then can a connection lost mid-transfer cost the old file.
 
         Sets ``last_size_verified`` (None until checked), ``last_upload_replaced``
         and ``last_upload_error``.
@@ -542,6 +554,7 @@ class BambuPrinter:
         rest_supported = True
         transfer_done = False  # every byte is in ``work``
         rename_sent = False  # RNFR/RNTO was issued on some connection
+        aside: list[str] = []  # where the old file was moved, once it was
         sent_any = False  # a data block really left this machine
         finished = False
         skip_cleanup = False
@@ -556,11 +569,8 @@ class BambuPrinter:
             for attempt in range(max_retries + 1):
                 try:
                     with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp:
-                        if attempt == 0:
-                            if probe_existing:
-                                self.last_upload_replaced = self._remote_exists(ftp, remote_path)
-                            if temp_path is None:
-                                self._delete_remote_quiet(ftp, remote_path)
+                        if attempt == 0 and probe_existing:
+                            self.last_upload_replaced = self._remote_exists(ftp, remote_path)
                         if not transfer_done:
                             with open(local_path, "rb") as f:
                                 if uploaded_bytes > 0:
@@ -607,6 +617,8 @@ class BambuPrinter:
                             # and the final name holds the full file.
                             landed = self._probe_remote_size(ftp, remote_path)
                             if landed == filesize:
+                                for old in aside:
+                                    self._delete_remote_quiet(ftp, old)
                                 self.last_size_verified = True
                                 self.last_upload_error = None
                                 finished = True
@@ -649,7 +661,7 @@ class BambuPrinter:
 
                         if temp_path is not None:
                             rename_sent = True
-                            self._finish_rename(ftp, temp_path, remote_path, replaced=self.last_upload_replaced)
+                            self._finish_rename(ftp, temp_path, remote_path, aside)
                         self.last_upload_error = None
                         finished = True
                         return True
@@ -687,7 +699,11 @@ class BambuPrinter:
                             probe_timeout = min(timeout or self.ftps_timeout, self.ftps_timeout)
                             with self.get_ftp_client(timeout=probe_timeout) as ftp_check:
                                 remote_size = self._probe_remote_size(ftp_check, work)
-                                if remote_size is not None:
+                                if temp_path is None and not sent_any:
+                                    # Whatever has the final name now is the old file:
+                                    # do not trust it, resume onto it or delete it.
+                                    uploaded_bytes = 0
+                                elif remote_size is not None:
                                     if remote_size == filesize:
                                         if attempted_transfer:
                                             if temp_path is None:
@@ -703,8 +719,7 @@ class BambuPrinter:
                                             transfer_done = True
                                             continue
                                         # Same-size remote file but we haven't actually
-                                        # transferred anything yet this run (e.g. the
-                                        # attempt-0 delete failed silently) — don't trust
+                                        # transferred anything yet this run: don't trust
                                         # a stale file; restart the transfer from zero.
                                         self._delete_remote_quiet(ftp_check, work)
                                         uploaded_bytes = 0
@@ -732,34 +747,47 @@ class BambuPrinter:
                     logger.error(f"Upload failed: {e}")
             return False
         finally:
-            if not finished and attempted_transfer and not skip_cleanup:
+            if not finished and aside:
+                self._put_back(aside[0], remote_path, timeout)
+            # Written directly and refused before any byte: the old file is untouched.
+            if not finished and attempted_transfer and not skip_cleanup and (temp_path is not None or sent_any):
                 self._cleanup_remote(work, timeout)
 
-    def _finish_rename(self, ftp, temp_path: str, remote_path: str, *, replaced: bool | None) -> None:
+    def _finish_rename(self, ftp, temp_path: str, remote_path: str, aside: list[str]) -> None:
         """Move the finished temporary file onto its final name.
 
-        If the printer will not rename onto an existing file, the old file is
-        deleted only at that point, then the rename is tried once more. A
-        second refusal raises ``_TempUploadUnsupported``.
+        A printer that will not rename onto an existing file gets the old file
+        moved aside first (recorded in ``aside`` before it is asked, so an
+        interruption can put it back) and deleted only after the new one has the
+        name. Raises ``_TempUploadUnsupported`` when renaming does not work.
         """
         import ftplib
 
-        try:
-            ftp.rename(temp_path, remote_path)
-            return
-        except ftplib.error_perm as e:
-            first = e
-        if str(first).strip().startswith("530"):
-            raise first
-        if replaced is not False:
-            logger.debug(f"Rename refused ({first}); removing the old file and renaming again.")
-            self._delete_remote_quiet(ftp, remote_path)
-        try:
-            ftp.rename(temp_path, remote_path)
-        except ftplib.error_perm as second:
-            if str(second).strip().startswith("530"):
-                raise
-            raise _TempUploadUnsupported(str(second).strip() or "rename refused") from second
+        def rename(source: str, target: str) -> ftplib.error_perm | None:
+            try:
+                ftp.rename(source, target)
+            except ftplib.error_perm as e:
+                if str(e).strip().startswith("530"):
+                    raise
+                return e
+            return None
+
+        refused = rename(temp_path, remote_path)
+        if refused is not None and self.last_upload_replaced is not False:
+            directory = remote_path.rpartition("/")[0]
+            prefix = f"{directory}/" if "/" in remote_path else ""
+            name = f"{UPLOAD_ASIDE_PREFIX}{secrets.token_hex(3)}-{remote_path.rpartition('/')[2]}"
+            first_try = not aside
+            if first_try:
+                aside.append(prefix + name)
+            if rename(remote_path, aside[0]) is None:
+                refused = rename(temp_path, remote_path)
+            elif first_try:
+                aside.clear()  # refused: the old file still has its name
+        if refused is not None:
+            raise _TempUploadUnsupported(str(refused).strip() or "rename refused")
+        for old in aside:
+            self._delete_remote_quiet(ftp, old)
 
     def download_file(
         self, remote_path: str, local_path: str, timeout: float | None = None, progress_callback=None

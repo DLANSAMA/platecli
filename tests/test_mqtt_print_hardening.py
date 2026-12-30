@@ -114,8 +114,8 @@ def test_oneshot_print_rejects_non_string_failure_results_and_defers_wake_until_
 
     import pytest
 
-    from bambu_cli.constants import EXIT_PRINTER_ERROR
-    from bambu_cli.errors import BambuError, CommandUnconfirmed, PrinterError
+    from bambu_cli.constants import EXIT_PRINTER_ERROR, EXIT_TIMEOUT
+    from bambu_cli.errors import BambuError, CommandUnconfirmed
 
     class _ReplyClient:
         def __init__(self, messages):
@@ -160,12 +160,12 @@ def test_oneshot_print_rejects_non_string_failure_results_and_defers_wake_until_
     assert "False" in str(caught.value)
 
     # 1b) Unknown non-string non-bool results (-1, 0, {}) must abort via _abort_unconfirmed
-    #     with EXIT_PRINTER_ERROR and printed=None ("unrecognized result", never "within" / timeout),
+    #     with EXIT_TIMEOUT and printed=None ("unrecognized result", never "within" / timeout),
     #     never ack_ok and never printed=False.
     for unknown_result in (-1, 0, {}):
         printer_u = _test_printer(simulation_mode=False)
         client_u = _ReplyClient([{"print": {"command": "project_file", "result": unknown_result}}])
-        with pytest.raises(PrinterError) as caught_u:
+        with pytest.raises(CommandUnconfirmed) as caught_u:
             mqtt_print.execute_print_command(
                 printer_u,
                 '{"print": {"command": "project_file"}}',
@@ -173,8 +173,7 @@ def test_oneshot_print_rejects_non_string_failure_results_and_defers_wake_until_
                 command_timeout=0.5,
                 client_factory=lambda _p, _cid="", c=client_u: c,
             )
-        assert not isinstance(caught_u.value, CommandUnconfirmed)
-        assert caught_u.value.exit_code == EXIT_PRINTER_ERROR
+        assert caught_u.value.exit_code == EXIT_TIMEOUT
         assert caught_u.value.extra["printed"] is None
         assert caught_u.value.extra["sent"] is True
         assert caught_u.value.extra["acknowledged"] is False
@@ -420,8 +419,8 @@ def test_execute_print_command_dry_run_and_session_and_oneshot_error_edges(monke
             command_timeout=0.5,
             client_factory=lambda _p, _cid="": _ReconnectSubFailClient(),
         )
-    assert not isinstance(caught_reconn.value, CommandUnconfirmed)
-    assert caught_reconn.value.exit_code == EXIT_NETWORK_ERROR
+    assert isinstance(caught_reconn.value, CommandUnconfirmed)
+    assert caught_reconn.value.exit_code == EXIT_TIMEOUT
     assert caught_reconn.value.extra["printed"] is None
     assert caught_reconn.value.extra["sent"] is True
 

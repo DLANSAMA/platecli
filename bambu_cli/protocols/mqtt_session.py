@@ -518,7 +518,8 @@ class MqttSession:
                 tls_err = classify_tls_error(exc, transport="mqtt", during_connect=True)
                 if tls_err is not None:
                     raise tls_err from exc
-                raise
+                logger.debug(f"MQTT fresh status failed: {exc}")
+                return None  # no answer, like the one-shot path: the state is unknown
             finally:
                 with self._state_lock:
                     self._fresh_state = None

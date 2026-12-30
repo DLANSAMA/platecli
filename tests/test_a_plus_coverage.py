@@ -123,10 +123,13 @@ def test_monitor_human_logger_and_keyboard_interrupt():
         patch.object(mqtt_mod, "_mqtt_connect"),
         patch("sys.stdout.isatty", return_value=False),
         patch.object(monitor_mod.logger, "info") as info,
+        pytest.raises(BambuError) as caught,
     ):
         mqtt_mod.monitor_status(args, printer)
-    texts = " ".join(str(c) for c in info.call_args_list)
-    assert "RUNNING" in texts or "stopped by user" in texts.lower() or "🛑" in texts
+    # Exit 0 would mean "the print finished".
+    assert caught.value.exit_code == 5
+    assert "may still be running" in str(caught.value)
+    assert "RUNNING" in " ".join(str(c) for c in info.call_args_list)
 
 
 def test_status_event_coerces_bad_ints():

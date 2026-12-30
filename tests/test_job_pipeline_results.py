@@ -365,3 +365,51 @@ def test_zip_dry_run_says_a_project_3mf_will_be_sliced(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["would_slice"] is True
     assert payload["remote_name"] == "part_3mf_sliced.3mf"
+
+
+def test_paths_inside_an_error_detail_are_cleared_too(tmp_path, capsys):
+    from bambu_cli.job.support import _emit_job_failure
+
+    gone = str(tmp_path / "work")
+    summary = {"command": "job", "_temp_dirs": [gone], "workdir": gone}
+    detail = {"file": f"{gone}/part.stl", "nested": {"output": gone}, "note": "kept"}
+    _emit_job_failure(argparse.Namespace(json=True, cmd="job"), summary, "slice", 5, "no", detail=detail)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["slice_error"] == {"file": None, "nested": {"output": None}, "note": "kept"}
+
+
+def test_copies_that_spill_onto_more_plates_are_uploaded_but_not_started(tmp_path, capsys):
+    model = tmp_path / "part.stl"
+    model.write_bytes(b"solid x\nendsolid x\n")
+
+    def slice_(args):
+        out = Path(args.output) / "part.3mf"
+        out.write_bytes(_sliced_3mf_bytes())
+        return SliceResult(str(out), plates=[1, 2])
+
+    calls = []
+    steps = JobSteps(slice=slice_, upload=lambda _a: "part.3mf", print_=lambda _a: calls.append("print"))
+    argv = ["job", str(model), "--copies", "20", "--output", str(tmp_path), "--confirm", "--json"]
+    with pytest.raises(BambuError):
+        _run_job(_ctx(), _parse(argv), steps)
+    payload = json.loads(capsys.readouterr().out)
+    assert calls == []
+    assert (payload["uploaded"], payload["printed"], payload["plates"]) == (True, False, [1, 2])
+    assert payload["failed_step"] == "print"
+    assert payload["next_command"][:2] == ["print", "part.3mf"]
+
+
+def test_a_connection_somebody_else_holds_is_not_closed_by_the_job(tmp_path):
+    ctx = _ctx()
+    printer = ctx.printer()
+    held, released, checked = [], [], []
+    printer.hold_mqtt = lambda: held.append(1)
+    printer.release_mqtt = lambda: released.append(1)
+    steps = JobSteps(upload=lambda _a: "part.3mf", print_=lambda _a: None, check_ready=lambda *_a: checked.append(1))
+    argv = ["job", str(_ready_file(tmp_path)), "--confirm"]
+    printer._mqtt_session = object()
+    _run_job(ctx, _parse(argv), steps)
+    assert (held, released, checked) == ([], [], [1])
+    printer._mqtt_session = None
+    _run_job(ctx, _parse(argv), steps)
+    assert (held, released, checked) == ([1], [1], [1, 1])
