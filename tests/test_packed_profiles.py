@@ -821,8 +821,8 @@ def test_tui_precheck_accepts_a_packed_install_and_reports_an_unreadable_one(tmp
     good = opc.build_packed_install(str(tmp_path / "good"))
     bad = opc.build_packed_install(str(tmp_path / "bad"), opc.wrap(_BODY, format_version=3))
 
-    assert slicer_preflight_problem(argparse.Namespace(orca_slicer=launcher, profiles_dir=good)) is None
-    problem = slicer_preflight_problem(argparse.Namespace(orca_slicer=launcher, profiles_dir=bad))
+    assert slicer_preflight_problem(argparse.Namespace(printer_model="P1P", orca_slicer=launcher, profiles_dir=good)) is None
+    problem = slicer_preflight_problem(argparse.Namespace(printer_model="P1P", orca_slicer=launcher, profiles_dir=bad))
     assert problem is not None and "not supported yet" in problem
 
 

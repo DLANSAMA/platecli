@@ -445,6 +445,7 @@ class TestPrintStructuredErrors(unittest.TestCase):
             settings=context_mod.Settings(
                 printer_ip="192.168.1.50",
                 serial="01P00A000000000",
+                printer_model="P1P",
             )
         )
         ctx.printer = lambda: printer
@@ -484,7 +485,7 @@ class TestPrintStructuredErrors(unittest.TestCase):
         from pathlib import Path
 
         from bambu_cli import utils as utils_mod
-        from bambu_cli.context import RuntimeContext
+        from tests.bambu_test_base import model_context
         from bambu_cli.job import JobSteps, _run_job
         from bambu_cli.protocols import mqtt as mqtt_mod
 
@@ -532,7 +533,7 @@ class TestPrintStructuredErrors(unittest.TestCase):
                 max_download_mb=None,
             )
             steps = JobSteps(upload=lambda _upload_args: "cube.gcode.3mf", print_=fail_print)
-            ctx = RuntimeContext()
+            ctx = model_context()
             stdout = io.StringIO()
             utils_mod._JSON_EMITTED = False
             with (

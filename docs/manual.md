@@ -135,7 +135,10 @@ names, camera type and print-start format come from OrcaSlicer 2.5.2's
 profiles and from the open-source ha-bambulab and Bambuddy clients, not from
 hardware, so treat them as unverified. `plate setup --model` also accepts
 `A1 mini`, `X1 Carbon` and `H2D Pro` as spellings. A model that is not in the
-table is refused for slicing rather than guessed.
+table is refused for slicing and printing rather than guessed. So is a missing
+`model`: with none set, `slice`, `job`, `send`, `print`, `go` and `tui` stop with a
+config error and tell you to run `plate setup --model <MODEL>`. `status`,
+`files`, `upload`, `pause` and the like keep working. `--sim` uses a P1P.
 
 The 2025 printers (P2S, H2S, A2L, H2D, H2D Pro, H2C, X2D) have no profiles in
 OrcaSlicer older than 2.5.0. With an older OrcaSlicer, `plate preflight` and
@@ -623,7 +626,7 @@ or manually.
 | `insecure_tls` | no | `false` | Disable TLS verification (last resort; CLI warns when true) |
 | `username` | no | `bblp` | MQTT username |
 | `mqtt_port` | no | `8883` | MQTTS port |
-| `model` / `printer_model` | no | `P1P` | Printer model key: `P1P`, `P1S`, `X1C`, `X1`, `X1E`, `A1`, `A1M`, `P2S`, `H2S`, `A2L`, `H2D`, `H2DPRO`, `H2C`, `X2D` (see [Supported printers](#supported-printers)). Dual-nozzle models cannot be sliced or printed to |
+| `model` / `printer_model` | for slicing and printing | — | Printer model key: `P1P`, `P1S`, `X1C`, `X1`, `X1E`, `A1`, `A1M`, `P2S`, `H2S`, `A2L`, `H2D`, `H2DPRO`, `H2C`, `X2D` (see [Supported printers](#supported-printers)). Dual-nozzle models cannot be sliced or printed to |
 | `nozzle` / `nozzle_size` | no | `0.4` | Nozzle diameter string |
 | `orca_slicer` | for slice | auto-detect | Path to OrcaSlicer binary |
 | `profiles_dir` | for slice | auto-detect | Path to OrcaSlicer `profiles/BBL` directory |

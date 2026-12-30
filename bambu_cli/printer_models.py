@@ -23,6 +23,7 @@ __all__ = [
     "dual_nozzle_print_start_refusal",
     "dual_nozzle_slice_refusal",
     "get_model",
+    "model_refusal",
     "model_for_product_name",
     "resolve_model",
     "supported_models_text",
@@ -182,22 +183,52 @@ def dual_nozzle_print_start_refusal(printer_model: object) -> str | None:
 
     The one definition behind every print-start refusal: ``plate print``, the
     job pipeline, ``plate go``, and ``plate tui`` all read it from here. A model
-    that is not in the table is not refused here; an unknown model is the
-    slicer's to refuse.
+    that is not set, or not in the table, is refused too: platecli never starts
+    a print on a guessed printer.
     """
     return capabilities_for_model(printer_model).print_start_refusal
+
+
+def model_refusal(printer_model: object) -> str | None:
+    """Why ``printer_model`` cannot be used to slice or print, or ``None`` when it is a known model.
+
+    An empty model means the printer model was never set. Anything else that is
+    not in the table is an unsupported name. Neither is ever replaced with a
+    default: G-code built for another printer's bed and start sequence can drive
+    the head into the frame.
+    """
+    if _resolve_model_arg(printer_model) is not None:
+        return None
+    how = (
+        "Set it with: plate setup --model <MODEL> "
+        "(add --printer <name> to change a named profile). "
+        f"Models: {supported_models_text()}."
+    )
+    raw = printer_model.strip() if isinstance(printer_model, str) else ""
+    if not raw:
+        return f"The printer model is not set. platecli will not slice for or start a print on a guessed printer. {how}"
+    return f"The printer model '{raw}' is not one platecli knows. platecli will not slice for or start a print on it. {how}"
 
 
 def capabilities_for_model(printer_model: object) -> PrinterCapabilities:
     """Return the workflow capabilities for ``printer_model``.
 
     Dual-nozzle models (H2D, H2D Pro, H2C, X2D) support monitoring and
-    pre-sliced uploads only. Single-nozzle and unknown models default to full
-    capabilities (unknown models are refused by the slicer and preflight
-    model checks).
+    pre-sliced uploads only. A model that is not set or not known gets the same
+    treatment, with a message that says how to set it: upload and monitoring
+    work, slicing and print start are refused.
     """
     model = _resolve_model_arg(printer_model)
-    if model is not None and model.dual_nozzle:
+    if model is None:
+        unset = model_refusal(printer_model)
+        return PrinterCapabilities(
+            can_slice=False,
+            can_start_print=False,
+            can_upload=True,
+            slice_refusal=unset,
+            print_start_refusal=unset,
+        )
+    if model.dual_nozzle:
         return PrinterCapabilities(
             can_slice=False,
             can_start_print=False,

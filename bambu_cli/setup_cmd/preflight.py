@@ -109,8 +109,16 @@ def _printer_model_check(cfg):
     """
     from bambu_cli.config import resolve_printer_model, supported_models_text
 
-    raw = cfg.get("model", cfg.get("printer_model", "P1P"))
+    raw = cfg.get("model", cfg.get("printer_model"))
     resolved = resolve_printer_model(raw)
+    if resolved is None and (raw is None or not str(raw).strip()):
+        return _preflight_result(
+            "error",
+            "printer-model",
+            "The printer model is not set. Slicing and starting prints are refused until it is. "
+            "Set it with: plate setup --model <MODEL> (add --printer <name> for a named profile). "
+            f"Models: {supported_models_text()}.",
+        )
     if resolved is None:
         return _preflight_result(
             "error",
@@ -126,7 +134,9 @@ def _slicing_support_check(cfg):
     from bambu_cli.config import resolve_printer_model
     from bambu_cli.printer_models import capabilities_for_model
 
-    resolved = resolve_printer_model(cfg.get("model", cfg.get("printer_model", "P1P")))
+    resolved = resolve_printer_model(cfg.get("model", cfg.get("printer_model")))
+    if resolved is None:
+        return None  # not set or unknown: the printer-model check reports it
     capabilities = capabilities_for_model(resolved)
     if capabilities.can_slice or not capabilities.slice_refusal:
         return None

@@ -154,7 +154,7 @@ def quality_map_for(model_code: str) -> dict[str, str]:
     }
 
 
-def validate_quality_choice(raw_quality: object, model_code: str = "P1P") -> tuple[str | None, list[str], list[str]]:
+def validate_quality_choice(raw_quality: object, model_code: str) -> tuple[str | None, list[str], list[str]]:
     """Validate ``--quality``, returning ``(error_message, valid_qualities, suggestions)``."""
     quality_map = quality_map_for(model_code)
     valid_qualities = list(quality_map.keys())
@@ -179,7 +179,7 @@ _EXTRA_QUALITY_WORDS = {"0.16": ("Standard", "Balanced Quality", "High Quality")
 def _discover_process_profile(
     quality_arg: str,
     quality_map: dict[str, str],
-    model_code: str = "P1P",
+    model_code: str,
     compatible_printer: str | None = None,
     profiles_dir: str | None = None,
     fallback: bool = True,

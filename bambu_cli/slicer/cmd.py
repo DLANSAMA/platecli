@@ -14,7 +14,7 @@ from bambu_cli.argutils import build_next_command, format_plate_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.config import MODEL_MAPPING, get_slicer_timeout, supported_models_text
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR, EXIT_TIMEOUT
-from bambu_cli.context import current_settings, get_current
+from bambu_cli.context import current_settings, get_current, require_printer_model
 from bambu_cli.errors import BambuError, FileError
 from bambu_cli.logging_utils import logger
 from bambu_cli.mesh import is_3mf_sliced
@@ -299,10 +299,11 @@ def cmd_slice(
     work_dir = None
 
     try:
+        # Never slice for a missing or guessed printer: G-code built for another
+        # model's bed and start sequence can drive the head into the frame.
+        require_printer_model(settings)
         model_info = MODEL_MAPPING.get(settings.printer_model)
         if model_info is None:
-            # Never slice for a guessed printer: G-code built for another
-            # model's bed and start sequence can drive the head into the frame.
             emit_json_error(
                 args,
                 "slice",

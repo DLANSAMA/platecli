@@ -342,7 +342,15 @@ def cmd_doctor(args, ctx=None):
         ota = next((m for m in modules if isinstance(m, dict) and m.get("name") == "ota"), None) or first_mod
         firmware = ota.get("sw_ver") or firmware
     reported = _reported_model(modules)
-    if reported is not None and (configured is None or reported.key != configured.key):
+    if not simulation and not ctx.settings.printer_model:
+        active_printer = getattr(ctx, "printer_name", None) or requested_printer
+        printer_flag = f" --printer {display_safe(active_printer)}" if active_printer else ""
+        suggested = reported.key if reported is not None else "<MODEL>"
+        logger.warning(
+            "   ⚠️  The printer model is not set, so slicing and starting prints are refused: "
+            f"run plate setup{printer_flag} --model {suggested}"
+        )
+    elif reported is not None and (configured is None or reported.key != configured.key):
         active_printer = getattr(ctx, "printer_name", None) or requested_printer
         printer_flag = f" --printer {display_safe(active_printer)}" if active_printer else ""
         logger.warning(

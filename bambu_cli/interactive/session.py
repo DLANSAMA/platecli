@@ -264,9 +264,9 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
             prompts.print("Configured printers:")
             for name in profile_names:
                 entry = printers[name]
-                raw_model = str(entry.get("model", entry.get("printer_model", "P1P")))
+                raw_model = str(entry.get("model", entry.get("printer_model")) or "").strip()
                 model_info = MODEL_MAPPING.get(raw_model.upper(), {})
-                full_name = model_info.get("full_name", raw_model or "printer")
+                full_name = model_info.get("full_name", raw_model or "model not set")
                 ip = entry.get("printer_ip", "0.0.0.0")
                 nozzle = entry.get("nozzle", entry.get("nozzle_size", "0.4"))
                 tag = "  (active)" if name == current_active else ""
@@ -280,7 +280,7 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
 
     settings = current_settings()
     model_info = MODEL_MAPPING.get(settings.printer_model, {})
-    full_name = model_info.get("full_name", settings.printer_model or "printer")
+    full_name = model_info.get("full_name", settings.printer_model or "model not set")
     prompts.print(f"Printer: {full_name} at {settings.printer_ip} ({settings.nozzle_size}mm nozzle)")
     answer = _check(prompts.confirm("Print on this printer?", default=True))
     if not answer:

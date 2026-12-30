@@ -84,7 +84,7 @@ from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printables import is_printables_url
-from bambu_cli.printer_models import dual_nozzle_slice_refusal, get_model
+from bambu_cli.printer_models import dual_nozzle_slice_refusal, get_model, model_refusal
 from bambu_cli.slicer import SliceResult, _directory_input_message, _is_directory_input, _validate_slice_options
 from bambu_cli.slicer.orientation import asks_to_turn, presliced_refusal
 from bambu_cli.slicer.profiles import validate_quality_choice
@@ -273,10 +273,12 @@ def _validate_job_inputs(state: _JobState) -> None:
     raw_quality = getattr(args, "quality", None)
     if raw_quality is not None:
         model_info = get_model(state.ctx.settings.printer_model)
-        model_code = model_info.token if model_info is not None else "P1P"
-        quality_error, _, _ = validate_quality_choice(raw_quality, model_code=model_code)
-        if quality_error:
-            _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, quality_error)
+        # With no known model there is no preset to check against; the model
+        # check below and the slice step refuse it.
+        if model_info is not None:
+            quality_error, _, _ = validate_quality_choice(raw_quality, model_code=model_info.token)
+            if quality_error:
+                _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, quality_error)
     try:
         state.orientation_requested = asks_to_turn(args)
     except BambuError as exc:
@@ -291,6 +293,14 @@ def _validate_job_inputs(state: _JobState) -> None:
     _, print_option_error = _parse_print_options(args)
     if print_option_error:
         _job_fail(args, summary, "validate", EXIT_COMMAND_ERROR, print_option_error)
+
+    # No known printer model: refuse before any download, slice or upload when the
+    # job would print or might slice (anything except a printer-ready .gcode).
+    model_problem = model_refusal(state.ctx.settings.printer_model)
+    if model_problem:
+        source_ext = _file_extension(urlparse(state.source).path if _looks_like_url(state.source) else state.source)
+        if job_would_print(args) or source_ext != ".gcode":
+            _job_fail(args, summary, "config", EXIT_CONFIG_ERROR, model_problem)
 
     # A print this job would start on a printer platecli cannot drive is refused
     # here, before any download, slice or upload, and the dry run predicts the

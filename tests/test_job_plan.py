@@ -10,6 +10,7 @@ import pytest
 from bambu_cli.cli import build_parser
 from bambu_cli.constants import EXIT_COMMAND_ERROR
 from bambu_cli.context import RuntimeContext
+from tests.bambu_test_base import model_context
 from bambu_cli.errors import BambuError
 from bambu_cli.job import JobSteps, _run_job
 from bambu_cli.job.plan import PLAN_VERSION, plan_fingerprint
@@ -22,7 +23,7 @@ def _args(argv):
 
 def _fingerprint(argv):
     args = _args(argv)
-    return plan_fingerprint(RuntimeContext(), args, args.source)
+    return plan_fingerprint(model_context(), args, args.source)
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def ready(tmp_path):
 
 
 def _dry_run(capsys, argv):
-    _run_job(RuntimeContext(), _args(["job", *argv, "--dry-run", "--json"]), JobSteps())
+    _run_job(model_context(), _args(["job", *argv, "--dry-run", "--json"]), JobSteps())
     return json.loads(capsys.readouterr().out)
 
 
@@ -83,9 +84,9 @@ def test_editing_the_local_file_changes_the_plan(ready):
 
 def test_the_printer_is_part_of_the_plan(ready):
     args = _args(["job", str(ready)])
-    other = RuntimeContext()
+    other = model_context()
     other = RuntimeContext(settings=other.settings.__class__(**{**other.settings.__dict__, "serial": "OTHER"}))
-    assert plan_fingerprint(RuntimeContext(), args, args.source) != plan_fingerprint(other, args, args.source)
+    assert plan_fingerprint(model_context(), args, args.source) != plan_fingerprint(other, args, args.source)
 
 
 def test_url_plan_is_bound_to_the_url_not_the_bytes():
@@ -115,7 +116,7 @@ def test_a_changed_plan_is_refused_before_any_step_runs(ready, capsys):
     steps = JobSteps(download=boom, slice=boom, upload=boom, print_=boom)
     args = _args(["job", str(ready), "--use-ams", "--ams-mapping", "0", "--confirm", "--json", "--expect-plan", fp])
     with pytest.raises(BambuError) as caught:
-        _run_job(RuntimeContext(), args, steps)
+        _run_job(model_context(), args, steps)
     assert caught.value.exit_code == EXIT_COMMAND_ERROR
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "error"
@@ -129,7 +130,7 @@ def test_a_changed_plan_is_refused_before_any_step_runs(ready, capsys):
 def test_a_wrong_fingerprint_text_is_refused_too(ready):
     args = _args(["job", str(ready), "--json", "--expect-plan", "nope"])
     with pytest.raises(BambuError):
-        _run_job(RuntimeContext(), args, JobSteps())
+        _run_job(model_context(), args, JobSteps())
 
 
 @pytest.mark.parametrize("extra", [["--upload-only"], ["--dry-run"]])
@@ -145,7 +146,7 @@ def test_job_skips_file_hashing_without_expect_plan_or_json(ready, extra, monkey
 
     monkeypatch.setattr(job_plan, "_local_file_sha256", counting_hash)
     args = _args(["job", str(ready), *extra])
-    _run_job(RuntimeContext(), args, JobSteps(upload=lambda _ns: "part.3mf"))
+    _run_job(model_context(), args, JobSteps(upload=lambda _ns: "part.3mf"))
     assert calls == []
 
 
@@ -162,7 +163,7 @@ def test_job_hashes_when_expect_plan_set_without_json(ready, monkeypatch):
 
     monkeypatch.setattr(job_plan, "_local_file_sha256", counting_hash)
     args = _args(["job", str(ready), "--dry-run", "--expect-plan", fp])
-    _run_job(RuntimeContext(), args, JobSteps())
+    _run_job(model_context(), args, JobSteps())
     assert len(calls) == 1
 
 
