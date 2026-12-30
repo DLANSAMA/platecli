@@ -507,6 +507,7 @@ def test_monitor_status_rich_import_error_on_message_error_and_progress_stop_err
 
     # 2) progress.stop() raising during finally teardown (lines 229-230)
     monkeypatch.undo()
+    monkeypatch.setattr(mqtt_monitor, "START_GRACE_S", 0.05)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
 
     class _StopFailsProgress:

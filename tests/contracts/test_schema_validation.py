@@ -328,6 +328,7 @@ def test_status_monitor_sim_cli_emits_golden_ndjson_stream(monkeypatch, tmp_path
             "total_layer_num": 0,
             "mc_remaining_time": 0,
             "gcode_file": "",
+            "job_seen": True,
         },
     ]
     assert events == expected
@@ -514,6 +515,7 @@ def test_status_monitor_packed_device_and_alerts_ndjson_golden_stream(monkeypatc
             "bed_temper": 35,
             "bed_target_temper": 0,
             "gcode_file": "cube.gcode.3mf",
+            "job_seen": True,
         },
     ]
     assert events == expected_stream

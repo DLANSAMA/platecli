@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from bambu_cli.constants import BAMBU_ERROR_FILE_NOT_FOUND, EXIT_FILE_ERROR, EXIT_NETWORK_ERROR, EXIT_PRINTER_ERROR
-from bambu_cli.errors import BambuError, PrinterConnectionError
+from bambu_cli.errors import BambuError, PrinterConnectionError, PrinterError
 from bambu_cli.fault_catalog import (
     FaultInfo,
     alert_fingerprint,
@@ -414,8 +414,10 @@ def test_monitor_status_emits_ndjson_update_when_hms_changes_without_state_or_pc
         patch.object(mqtt_mod, "create_mqtt_client", return_value=client),
         patch.object(mqtt_mod, "_mqtt_connect"),
         contextlib.redirect_stdout(buf),
+        pytest.raises(PrinterError) as caught,
     ):
         mqtt_mod.monitor_status(args, printer)
+    assert caught.value.extra["gcode_state"] == "FAILED"
 
     events = [json.loads(line) for line in buf.getvalue().splitlines() if line.strip()]
     # 1: RUNNING 50% (no alerts)

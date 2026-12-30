@@ -201,3 +201,72 @@ def test_status_event_explicit_none_gcode_state_defaults_to_unknown():
     event = mqtt_monitor._status_event({"gcode_state": None, "mc_percent": 10}, "update")
     assert event["gcode_state"] == "UNKNOWN"
     assert event["mc_percent"] == 10
+
+
+# --- how a followed print ends --------------------------------------------------------------------
+
+
+def _reports(*states):
+    import json
+
+    def deliver(c):
+        c.on_connect(c, c.userdata, None, 0)
+        for state in states:
+            msg = mock.MagicMock()
+            msg.payload = json.dumps({"print": {"gcode_state": state, "mc_percent": 5}}).encode()
+            c.on_message(c, c.userdata, msg)
+
+    return deliver
+
+
+def _events(capsys):
+    import json
+
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize("state", ["FAILED", "STOP"])
+def test_a_print_that_did_not_finish_is_not_exit_0(state, capsys):
+    from bambu_cli.errors import PrinterError
+
+    with pytest.raises(PrinterError, match=state) as caught:
+        _run(_Client(on_loop_start=_reports("RUNNING", state)))
+    assert caught.value.extra == {"gcode_state": state, "job_seen": True}
+    assert _events(capsys)[-1]["event"] == "terminal"
+
+
+def test_a_leftover_finish_is_marked_as_not_a_print_we_saw(capsys):
+    _run(_Client(on_loop_start=_reports("FINISH")))
+    assert _events(capsys)[-1]["job_seen"] is False
+
+
+def test_a_leftover_finish_does_not_end_a_print_that_is_starting(monkeypatch, capsys):
+    from bambu_cli.protocols import mqtt_monitor
+
+    monkeypatch.setattr(mqtt_monitor, "START_GRACE_S", 30.0)
+    _run(_Client(on_loop_start=_reports("FINISH", "PREPARE", "RUNNING", "FINISH")))
+    events = _events(capsys)
+    assert [e["event"] for e in events] == ["update"] * 4 + ["terminal"]
+    assert events[-1]["job_seen"] is True
+
+
+def test_a_connection_that_stays_down_ends_with_a_network_error(monkeypatch):
+    from bambu_cli.protocols import mqtt_monitor
+
+    monkeypatch.setattr(mqtt_monitor, "RECONNECT_LIMIT_S", 0.0)
+
+    def drop(c):
+        _reports("RUNNING")(c)
+        c.on_disconnect(c, c.userdata, 0, 7, None)
+
+    with pytest.raises(PrinterConnectionError, match="could not reconnect") as caught:
+        _run(_Client(on_loop_start=drop))
+    assert caught.value.exit_code == EXIT_NETWORK_ERROR
+
+
+def test_a_connected_but_silent_printer_ends_with_a_network_error(monkeypatch):
+    from bambu_cli.protocols import mqtt_monitor
+
+    monkeypatch.setattr(mqtt_monitor, "SILENCE_S", 0.01)
+    with pytest.raises(PrinterConnectionError, match="no status"):
+        _run(_Client(on_loop_start=_reports("RUNNING")))

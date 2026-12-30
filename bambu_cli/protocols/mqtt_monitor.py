@@ -9,7 +9,7 @@ import threading
 import time
 
 from bambu_cli.constants import EXIT_NETWORK_ERROR
-from bambu_cli.errors import PrinterConnectionError
+from bambu_cli.errors import PrinterConnectionError, PrinterError
 from bambu_cli.fault_catalog import (
     decode_report_alerts,
     format_alert_line,
@@ -26,7 +26,19 @@ from bambu_cli.protocols.mqtt_cmd import (
 )
 from bambu_cli.report_compat import normalize_report
 from bambu_cli.textsafe import display_safe
+from bambu_cli.tlspin import classify_tls_error
 from bambu_cli.utils import get_sequence_id
+
+#: A printer keeps reporting the last job's FINISH until the next one gets going.
+#: When the first state seen is already terminal, wait this long for a print to
+#: start before believing it.
+START_GRACE_S = 20.0
+#: Give up when a dropped connection has not come back after this long.
+RECONNECT_LIMIT_S = 60.0
+#: Ask for a full report again after this much silence, and give up after three times it.
+SILENCE_S = 60.0
+#: Terminal states that mean the print did not complete.
+_UNSUCCESSFUL_STATES = frozenset({"FAILED", "STOP"})
 
 
 def _coerce_int(value, default=0):
@@ -39,7 +51,7 @@ def _coerce_int(value, default=0):
         return default
 
 
-def _status_event(p, event):
+def _status_event(p, event, *, job_seen=None):
     """Build a compact, agent-friendly status event from a raw MQTT print payload."""
     from bambu_cli.contracts import PrinterAlert, StatusEvent
 
@@ -61,6 +73,7 @@ def _status_event(p, event):
         gcode_state=str(p.get("gcode_state") or "UNKNOWN"),
         mc_percent=_coerce_int(p.get("mc_percent", 0)),
         alerts=contract_alerts,
+        job_seen=job_seen,
     ).to_payload(
         layer_num=_coerce_int(p.get("layer_num", 0)),
         total_layer_num=_coerce_int(p.get("total_layer_num", 0)),
@@ -88,7 +101,8 @@ def monitor_status(args, printer):
         _sleep_fn = _sleep(None)
         for state, pct, event in (("PREPARE", 0, "update"), ("RUNNING", 50, "update"), ("FINISH", 100, "terminal")):
             if json_mode:
-                emit_json_line(_status_event({"gcode_state": state, "mc_percent": pct}, event))
+                seen = True if event == "terminal" else None
+                emit_json_line(_status_event({"gcode_state": state, "mc_percent": pct}, event, job_seen=seen))
             else:
                 logger.info(f"🤖 [SIM] Simulated status: State={state}, Progress={pct}%")
             if event != "terminal":
@@ -110,15 +124,40 @@ def monitor_status(args, printer):
     connected = threading.Event()
     refused_rc: list = [None]
     setup_error: list[str | None] = [None]
+    # time.monotonic() marks: when the connection dropped (None while up), when
+    # the last report came, and when a terminal state was first seen with no
+    # print running.
+    dropped_at: list[float | None] = [None]
+    last_report_at = [time.monotonic()]
+    already_over_at: list[float | None] = [None]
+    job_seen = [False]
+    final_state: list[str | None] = [None]
+
+    def request_full_report(client):
+        push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
+        return client.publish(f"device/{printer.serial}/request", push)
+
+    def finish(state):
+        if final_state[0] is not None:
+            return
+        final_state[0] = state
+        if json_mode:
+            emit_json_line(_status_event(merged, "terminal", job_seen=job_seen[0]))
+        elif job_seen[0]:
+            logger.info(display_safe(f"🏁 Reached terminal state: {state}"))
+        else:
+            logger.info(display_safe(f"🏁 No print is running. Last state: {state}"))
+        received_terminal.set()
 
     def on_connect(client, userdata, flags, rc, properties=None):
         if rc == 0:
             was_connected = connected.is_set()
             connected.set()
+            dropped_at[0] = None
+            last_report_at[0] = time.monotonic()
             try:
                 client.subscribe(f"device/{printer.serial}/report")
-                push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
-                info = client.publish(f"device/{printer.serial}/request", push)
+                info = request_full_report(client)
             except Exception as exc:
                 logger.warning(display_safe(f"MQTT monitor subscribe/publish failed: {exc}"))
                 if not was_connected:
@@ -136,6 +175,12 @@ def monitor_status(args, printer):
             refused_rc[0] = rc
             received_terminal.set()
 
+    def on_disconnect(client, userdata, *_details):
+        if received_terminal.is_set() or dropped_at[0] is not None:
+            return
+        dropped_at[0] = time.monotonic()
+        logger.warning("⚠️  Lost the connection to the printer. Reconnecting...")
+
     last_state = [None]
     last_pct = [None]
     last_alerts: list[tuple[tuple[str, str], ...] | None] = [None]
@@ -148,9 +193,12 @@ def monitor_status(args, printer):
             if data is None:
                 return
             if isinstance(data.get("print"), dict):
+                last_report_at[0] = time.monotonic()
                 merged.update(normalize_report(data["print"]))
                 p = merged
                 state = p.get("gcode_state", "UNKNOWN")
+                if state != "UNKNOWN" and state not in terminal_states:
+                    job_seen[0] = True
                 pct = _coerce_int(p.get("mc_percent", 0))
                 alerts = decode_report_alerts(p)
                 alert_key = tuple((alert.source, alert.code) for alert in alerts)
@@ -204,16 +252,16 @@ def monitor_status(args, printer):
                     last_alerts[0] = alert_key
 
                 if state in terminal_states:
-                    if json_mode:
-                        emit_json_line(_status_event(p, "terminal"))
-                    else:
-                        logger.info(display_safe(f"🏁 Reached terminal state: {state}"))
-                    received_terminal.set()
+                    if job_seen[0]:
+                        finish(state)
+                    elif already_over_at[0] is None:
+                        already_over_at[0] = time.monotonic()
         except Exception as e:
             logger.warning(f"MQTT message handling error: {e}")
 
     client.on_connect = on_connect
     client.on_message = on_message
+    client.on_disconnect = on_disconnect
 
     # A broker that never answers CONNACK used to leave this loop waiting forever.
     connect_timeout = float(getattr(printer, "mqtt_timeout", None) or 5.0)
@@ -221,6 +269,9 @@ def monitor_status(args, printer):
         try:
             _connect(printer, client)
         except (OSError, ssl.SSLError) as exc:
+            tls_err = classify_tls_error(exc, transport="mqtt", during_connect=True)
+            if tls_err is not None:
+                raise tls_err from exc
             raise PrinterConnectionError(
                 f"Could not connect to the printer to monitor it: {exc}",
                 exit_code=EXIT_NETWORK_ERROR,
@@ -228,14 +279,44 @@ def monitor_status(args, printer):
             ) from exc
         client.loop_start()
         deadline = time.monotonic() + connect_timeout
+        asked_again_at = 0.0
         while not received_terminal.is_set():
-            received_terminal.wait(1.0 if connected.is_set() else 0.1)
-            if not connected.is_set() and not received_terminal.is_set() and time.monotonic() > deadline:
+            if already_over_at[0] is not None and not job_seen[0]:
+                remaining = already_over_at[0] + START_GRACE_S - time.monotonic()
+                if remaining <= 0:
+                    finish(str(merged.get("gcode_state")))
+                    break
+                received_terminal.wait(min(1.0, remaining))
+            else:
+                received_terminal.wait(1.0 if connected.is_set() else 0.1)
+            if received_terminal.is_set():
+                break
+            now = time.monotonic()
+            if not connected.is_set() and now > deadline:
                 raise PrinterConnectionError(
                     f"The printer did not accept the MQTT connection within {connect_timeout:g}s.",
                     exit_code=EXIT_NETWORK_ERROR,
                     failed_step="mqtt",
                 )
+            if dropped_at[0] is not None:
+                if now - dropped_at[0] > RECONNECT_LIMIT_S:
+                    raise PrinterConnectionError(
+                        f"Lost the connection to the printer and could not reconnect within {RECONNECT_LIMIT_S:g}s. "
+                        "The print may still be running.",
+                        exit_code=EXIT_NETWORK_ERROR,
+                        failed_step="mqtt",
+                    )
+            elif connected.is_set():
+                quiet = now - last_report_at[0]
+                if quiet > SILENCE_S * 3:
+                    raise PrinterConnectionError(
+                        f"The printer has sent no status for {quiet:.0f}s. The print may still be running.",
+                        exit_code=EXIT_NETWORK_ERROR,
+                        failed_step="mqtt",
+                    )
+                if quiet > SILENCE_S and now - asked_again_at > SILENCE_S:
+                    asked_again_at = now
+                    request_full_report(client)
     except KeyboardInterrupt:
         logger.info("\n🛑 Monitor loop stopped by user.")
     finally:
@@ -257,4 +338,10 @@ def monitor_status(args, printer):
             display_safe(setup_error[0]),
             exit_code=EXIT_NETWORK_ERROR,
             failed_step="mqtt",
+        )
+    if final_state[0] in _UNSUCCESSFUL_STATES:
+        raise PrinterError(
+            f"The print did not finish: the printer reports {final_state[0]}.",
+            failed_step="print",
+            extra={"gcode_state": final_state[0], "job_seen": job_seen[0]},
         )
