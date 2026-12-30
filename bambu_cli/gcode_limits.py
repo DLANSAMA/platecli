@@ -108,6 +108,8 @@ _WORD = re.compile(r"([A-Za-z])[ \t]*([-+]?[0-9.]*)", re.ASCII)
 # In a comment a word is a letter with a number glued to it ("S999"): "180 s" or "400 ms" is prose.
 _COMMENT_WORD = re.compile(r"([A-Za-z])([-+]?[0-9.]*)", re.ASCII)
 _PLAIN_TEMPERATURE = re.compile(r"\+?[0-9]+(?:\.[0-9]+)?", re.ASCII)
+_PLAIN_NUMBER = re.compile(r"[-+]?[0-9]+(?:\.[0-9]+)?", re.ASCII)
+_PLAIN_INTEGER = re.compile(r"[0-9]+", re.ASCII)
 # Heater commands: (label, limit, temperature letters). S is the target and R
 # Marlin's wait-for-target; B is Marlin's autotemp maximum on M104/M109.
 _HEATERS = {
@@ -118,14 +120,32 @@ _HEATERS = {
     141: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
     191: ("chamber", MAX_CHAMBER_TEMP_C, "SR"),
 }
-# Any heater M-code before a ';' comment (including signed M+104, leading comments,
-# spaced line numbers, or preceding words like T0 / G28).
-_HEATER_CODE = re.compile(rb"[Mm][ \t\x0b\x0c]*\+?0*1(?:04|09|40|41|90|91)(?![0-9])")
+_PLAIN_HEATER_CODES = frozenset(str(code) for code in _HEATERS)
+# Parameter letters a heater line may carry (the BBL/Orca profiles use S T R C W A B H P).
+# G, M and N are words of their own, not parameters.
+_PARAM_LETTERS = frozenset("ABCDEFHIJKLPQRSTUVWXYZ")
+# M117/M118 take the rest of the line as a message; text in it is not a command.
+_MESSAGE_CODES = frozenset({"117", "118"})
+
+# A line "could be" a heater command when an M, then any mix of spaces, dots, signs
+# and zeros, then the digits of 104/109/140/141/190/191 (themselves possibly split
+# by spaces or dots) appear and no further digit follows: "M1 04", "M104.", "M+0104".
+# Detection is deliberately looser than what the firmware is known to read; a line
+# that matches must then pass the strict grammar in ``_strict_heater_line``.
+# One source for the string check and the byte prefilter that scans whole files.
+_SEP = r"[ \t\x0b\x0c.+\-]*"
+_LOOSE_HEATER_SOURCE = r"[Mm][ \t\x0b\x0c.+\-0]*1" + _SEP + r"(?:0" + _SEP + r"[49]|4" + _SEP + r"[01]|9" + _SEP + r"[01])(?![0-9])"
+_LOOSE_HEATER = re.compile(_LOOSE_HEATER_SOURCE, re.ASCII)
+_HEATER_CODE = re.compile(_LOOSE_HEATER_SOURCE.encode("ascii"))
 # Used when a chunk contains '(' so lines with parenthesized comments between M and
 # digits (M(c)104) or semicolons inside parentheses ((;) M140) are never skipped.
-_HEATER_OR_PAREN = re.compile(rb"[Mm][ \t\x0b\x0c]*\+?0*1(?:04|09|40|41|90|91)(?![0-9])|\(")
+_HEATER_OR_PAREN = re.compile(_LOOSE_HEATER_SOURCE.encode("ascii") + rb"|\(")
 # The number a comment word starts with ("S999", "S999x"); signs and exponents do not count.
 _LEADING_NUMBER = re.compile(r"[0-9]+(?:\.[0-9]+)?", re.ASCII)
+# One word at a time for the strict grammar: letter, optional blanks, the number text.
+_STRICT_WORD = re.compile(r"[ \t]*([A-Za-z])[ \t]*([-+]?[0-9.]*)", re.ASCII)
+_PAREN_OR_SEMI = re.compile(rb"[;()]")
+_PAREN = re.compile(r"[()]")
 
 
 def _heater_for(value):
@@ -167,7 +187,8 @@ def _strip_paren_comments(code: str, *, sep: str = " ") -> tuple[str, list[tuple
     adjacent tokens do not merge, e.g. ``M104(g)S400`` -> ``M104 S400``).
     Returns ``(stripped_code, paren_comments, error)`` where each comment entry
     is ``(offset_in_stripped, body)``. Unmatched or nested parentheses return an
-    error string.
+    error string. One pass over the parentheses, so the work grows with the
+    length of ``code`` and not with the number of comments.
     """
     if "(" not in code and ")" not in code:
         return code, [], None
@@ -175,32 +196,38 @@ def _strip_paren_comments(code: str, *, sep: str = " ") -> tuple[str, list[tuple
     comments: list[tuple[int, str]] = []
     stripped_len = 0
     pos = 0
-    length = len(code)
-    while pos < length:
-        open_idx = code.find("(", pos)
-        close_idx = code.find(")", pos)
-        if close_idx != -1 and (open_idx == -1 or close_idx < open_idx):
-            return "", [], "Unbalanced parentheses in G-code."
-        if open_idx == -1:
-            parts.append(code[pos:])
-            break
-        chunk = code[pos:open_idx]
-        parts.append(chunk)
-        stripped_len += len(chunk)
-        next_close = code.find(")", open_idx + 1)
-        if next_close == -1:
-            return "", [], "Unbalanced parentheses in G-code."
-        if code.find("(", open_idx + 1, next_close) != -1:
-            return "", [], "Nested parentheses in G-code."
-        comments.append((stripped_len, code[open_idx + 1 : next_close]))
-        if sep:
-            parts.append(sep)
-            stripped_len += len(sep)
-        pos = next_close + 1
+    open_at = -1
+    for match in _PAREN.finditer(code):
+        index = match.start()
+        if open_at < 0:
+            if match.group() == ")":
+                return "", [], "Unbalanced parentheses in G-code."
+            chunk = code[pos:index]
+            parts.append(chunk)
+            stripped_len += len(chunk)
+            open_at = index
+        else:
+            if match.group() == "(":
+                return "", [], "Nested parentheses in G-code."
+            comments.append((stripped_len, code[open_at + 1 : index]))
+            if sep:
+                parts.append(sep)
+                stripped_len += len(sep)
+            pos = index + 1
+            open_at = -1
+    if open_at >= 0:
+        return "", [], "Unbalanced parentheses in G-code."
+    parts.append(code[pos:])
     return "".join(parts), comments, None
 
 
-def _code_problem(stripped: str, paren_comments: list[tuple[int, str]], comment: str) -> str | None:
+def _lenient_code_problem(stripped: str, paren_comments: list[tuple[int, str]], comment: str) -> str | None:
+    """The first over-limit or unreadable temperature in a line, read the way a forgiving firmware would.
+
+    Only used to word a refusal: when a heater line fails the strict grammar,
+    this says "above the 350 degC limit" when that is also true, which is more
+    useful than "not a plain heater command".
+    """
     heater = None
     paren_idx = 0
     for match in _WORD.finditer(stripped):
@@ -232,40 +259,128 @@ def _code_problem(stripped: str, paren_comments: list[tuple[int, str]], comment:
     return _comment_problem(comment, heater) if comment else None
 
 
+def _refuse_word(label: str, letter: str, text: str, start: int) -> str:
+    token = text[start:].split(None, 1)[0]
+    return f"Unreadable {label} temperature '{token}'; write it as a plain number such as {letter}220."
+
+
+def _strict_heater_line(code: str) -> tuple[tuple[str, int, str] | None, str | None]:
+    """Parse one code part that could be a heater command; refuse anything but the plain form.
+
+    The accepted shape is: an optional ``N`` line number, an optional ``T``
+    word, exactly one plain heater ``M`` word (``M104`` ... ``M191``, no signs,
+    zeros, dots or split digits), then single-letter parameter words with plain
+    decimal numbers, each separated by a blank. Returns ``(heater, problem)``:
+    the heater table row when the line is a heater command, and a refusal
+    message when it is not the plain form.
+    """
+    pos = 0
+    length = len(code)
+    seen_n = False
+    seen_t = False
+    heater: tuple[str, int, str] | None = None
+    while True:
+        match = _STRICT_WORD.match(code, pos)
+        if match is None:
+            if code[pos:].strip():
+                bad = code[pos:].strip().split(None, 1)[0][:40]
+                return heater, f"G-code '{bad}' is not a plain heater command; write it as M104 S220."
+            break
+        letter, value = match.group(1).upper(), match.group(2)
+        end = match.end()
+        after = code[end] if end < length else ""
+        if heater is None:
+            if letter in ("G", "M"):
+                if letter == "M" and value in _MESSAGE_CODES:
+                    return None, None
+                if letter != "M" or value not in _PLAIN_HEATER_CODES:
+                    return heater, "A heater command must be one plain M code such as M104 S220."
+                heater = _HEATERS[int(value)]
+            elif letter == "N" and not seen_n and not seen_t and pos == 0 and _PLAIN_INTEGER.fullmatch(value):
+                seen_n = True
+            elif letter == "T" and not seen_t and _PLAIN_INTEGER.fullmatch(value):
+                seen_t = True
+            else:
+                return None, "A heater command must be one plain M code such as M104 S220."
+            if letter != "M" and after and not after.isspace():
+                return None, "A heater command must be one plain M code such as M104 S220."
+        else:
+            if letter in ("G", "M", "N") or letter not in _PARAM_LETTERS:
+                return heater, "A heater command must be one plain M code such as M104 S220."
+            if letter in heater[2]:
+                if not _PLAIN_TEMPERATURE.fullmatch(value) or (after and not after.isspace()):
+                    return heater, _refuse_word(heater[0], letter, code, match.start())
+                if float(value) > heater[1]:
+                    return heater, f"{heater[0].capitalize()} temperature {value} °C is above the {heater[1]} °C limit."
+
+            elif (value and not _PLAIN_NUMBER.fullmatch(value)) or (after and not after.isspace()):
+                return heater, "A heater command may only carry plain numbers such as S220 T0."
+        pos = end
+    return heater, None
+
+
 def _has_disallowed_control_chars(gcode: str) -> bool:
     """True when *gcode* contains any ASCII control char other than tab, CR, or LF."""
     return any((ord(ch) < 0x20 and ch not in "\t\r\n") or ord(ch) == 0x7F for ch in gcode)
 
 
+def _lenient_problem(code: str, comment: str) -> str | None:
+    """``_lenient_code_problem`` over both ways of dropping ``(...)`` comments."""
+    stripped, paren_comments, paren_error = _strip_paren_comments(code)
+    if paren_error:
+        return None
+    problem = _lenient_code_problem(stripped, paren_comments, comment)
+    if problem or not paren_comments:
+        return problem
+    collapsed, collapsed_comments, _ = _strip_paren_comments(code, sep="")
+    return _lenient_code_problem(collapsed, collapsed_comments, comment) if collapsed != stripped else None
+
+
 def heater_problem(gcode):
     """Why ``gcode`` would set a heater past the limits, or None.
 
-    Deliberately conservative: a temperature that is not a plain decimal
-    (``S2e3``, ``S0x3E8``, ``S250T0``) is refused because firmware parsers read
-    those forms differently. Text after the first ``;`` is a comment: it is only
+    ``gcode`` is one line. A line that could be a heater command (``M104``,
+    ``M109``, ``M140``, ``M141``, ``M190``, ``M191``, found loosely: split
+    digits, signs, zeros, dots, parentheses between the letters) is accepted
+    only when it is exactly the plain form ``[N<n>] [T<n>] M104 S220 [T0]``
+    with plain decimal numbers; anything else on such a line is refused,
+    because firmware parsers read the odd forms differently. A temperature
+    that is not a plain decimal (``S2e3``, ``S0x3E8``, ``S250T0``) is refused
+    for the same reason. Text after the first ``;`` is a comment: it is only
     checked for over-limit numbers (``M104 S200 ; S999`` is refused), never for
-    readability. Balanced ``(...)`` comments before ``;`` are stripped before
-    scanning code words (unmatched or nested parentheses are refused), and their
-    bodies are checked for over-limit numbers too.
+    readability. Balanced ``(...)`` comments elsewhere are skipped; unmatched
+    or nested parentheses are refused. Line breaks are refused: one command
+    per call.
     """
     if not gcode.isascii():
         return "G-code must be plain ASCII."
     if _has_disallowed_control_chars(gcode):
         return "G-code must not contain control characters."
+    if "\r" in gcode or "\n" in gcode:
+        return "G-code must be a single line."
     code, _, comment = gcode.partition(";")
     stripped, paren_comments, paren_error = _strip_paren_comments(code)
     if paren_error:
         return paren_error
-    problem = _code_problem(stripped, paren_comments, comment)
-    if problem:
-        return problem
-    if paren_comments:
-        # Also check with comments collapsed to empty string so split tokens like
-        # M+(c)104 or M1(c)04 or S5(c)00 cannot bypass firmware that removes (...).
-        collapsed, collapsed_comments, _ = _strip_paren_comments(code, sep="")
-        if collapsed != stripped:
-            return _code_problem(collapsed, collapsed_comments, comment)
-    return None
+    heater: tuple[str, int, str] | None = None
+    if _LOOSE_HEATER.search(code) is not None or (
+        paren_comments
+        and (
+            _LOOSE_HEATER.search(stripped) is not None
+            or _LOOSE_HEATER.search(_strip_paren_comments(code, sep="")[0]) is not None
+        )
+    ):
+        if paren_comments:
+            heater, problem = None, "A heater command must not contain parentheses; write it as M104 S220."
+        else:
+            heater, problem = _strict_heater_line(stripped)
+        if problem:
+            return _lenient_problem(code, comment) or problem
+        if heater is None:
+            # A message command (M117/M118) that mentions a heater code: the text is
+            # not a command, but an over-limit temperature in it is still refused.
+            return _lenient_problem(code, comment)
+    return _comment_problem(comment, heater) if comment else None
 
 
 # Firmware ends a line at LF, CR or CRLF. Files are read in bounded chunks so a
@@ -280,7 +395,13 @@ class _LineTooLong(ValueError):
 
 
 def _extract_paren_line_code(line_bytes: bytes) -> bytes | None:
-    """Return the pre-semicolon code slice for a line containing ``(``, or None if non-heater."""
+    """Return the pre-semicolon code slice for a line containing ``(``, or None if non-heater.
+
+    One pass over the ``;``, ``(`` and ``)`` bytes of the line. A ``;`` inside
+    parentheses does not end the code (the firmware may read ``(;) M140 S999``
+    as a comment followed by a command); unbalanced or nested parentheses hand
+    the whole code part to ``heater_problem``, which refuses them.
+    """
     if b"M" not in line_bytes and b"m" not in line_bytes:
         return None
     first_semi = line_bytes.find(b";")
@@ -295,39 +416,39 @@ def _extract_paren_line_code(line_bytes: bytes) -> bytes | None:
     pos = 0
     length = len(line_bytes)
     code_end = length
-    malformed = False
-    while pos < length:
-        open_idx = line_bytes.find(b"(", pos)
-        close_idx = line_bytes.find(b")", pos)
-        semi_idx = line_bytes.find(b";", pos)
-        if semi_idx != -1 and (open_idx == -1 or semi_idx < open_idx) and (close_idx == -1 or semi_idx < close_idx):
-            chunk = line_bytes[pos:semi_idx]
+    open_at = -1
+    for match in _PAREN_OR_SEMI.finditer(line_bytes):
+        index = match.start()
+        mark = match.group()
+        if open_at < 0:
+            if mark == b";":
+                chunk = line_bytes[pos:index]
+                space_parts.append(chunk)
+                empty_parts.append(chunk)
+                code_end = index
+                pos = length
+                break
+            if mark == b")":
+                semi = line_bytes.find(b";", pos)
+                return line_bytes[: semi if semi != -1 else length]
+            chunk = line_bytes[pos:index]
             space_parts.append(chunk)
             empty_parts.append(chunk)
-            code_end = semi_idx
-            break
-        if close_idx != -1 and (open_idx == -1 or close_idx < open_idx):
-            malformed = True
-            code_end = semi_idx if semi_idx != -1 else length
-            break
-        if open_idx == -1:
-            chunk = line_bytes[pos:]
-            space_parts.append(chunk)
-            empty_parts.append(chunk)
-            break
-        chunk = line_bytes[pos:open_idx]
+            open_at = index
+        elif mark == b"(":
+            return line_bytes
+        elif mark == b")":
+            space_parts.append(b" ")
+            pos = index + 1
+            open_at = -1
+    else:
+        if open_at >= 0:
+            return line_bytes
+        chunk = line_bytes[pos:]
         space_parts.append(chunk)
         empty_parts.append(chunk)
-        next_close = line_bytes.find(b")", open_idx + 1)
-        if next_close == -1 or line_bytes.find(b"(", open_idx + 1, next_close) != -1:
-            malformed = True
-            break
-        space_parts.append(b" ")
-        pos = next_close + 1
 
     code_bytes = line_bytes[:code_end]
-    if malformed:
-        return code_bytes
     if (
         _HEATER_CODE.search(code_bytes) is not None
         or _HEATER_CODE.search(b"".join(space_parts)) is not None
@@ -511,9 +632,13 @@ def inspect_archive_heaters(archive: zipfile.ZipFile) -> HeaterSummary:
     )
 
 
-def archive_heater_problem(archive: zipfile.ZipFile) -> str | None:
-    """Why any ``.gcode`` entry in an already-open 3MF ``ZipFile`` breaks the limits, or None."""
-    budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
+def archive_heater_problem(archive: zipfile.ZipFile, *, budget: ZipBudget | None = None) -> str | None:
+    """Why any ``.gcode`` entry in an already-open 3MF ``ZipFile`` breaks the limits, or None.
+
+    ``budget`` is the decompressed-byte budget to draw from; a fresh one when
+    omitted. A 3MF read out of another archive passes the outer archive's.
+    """
+    budget = budget if budget is not None else ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
     for info in _gcode_members(archive):
         try:
             with open_bounded_member(archive, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
@@ -527,13 +652,13 @@ def archive_heater_problem(archive: zipfile.ZipFile) -> str | None:
     return None
 
 
-def _archive_problem(source):
+def _archive_problem(source, *, budget=None):
     try:
         archive = zipfile.ZipFile(source)
     except _READ_ERRORS as exc:
         return f"could not open it as a 3MF to check its temperatures ({type(exc).__name__})"
     with archive:
-        return archive_heater_problem(archive)
+        return archive_heater_problem(archive, budget=budget)
 
 
 def file_heater_problem(path):
@@ -566,8 +691,11 @@ def zip_member_heater_problem(archive_path, info):
             if name.endswith(".gcode"):
                 with open_bounded_member(outer, info, MAX_GCODE_MEMBER_BYTES) as fh:
                     return _lines_problem(fh, _basename(info.filename))
-            data = read_bounded_member(outer, info, MAX_GCODE_ARCHIVE_BYTES)
-        return _archive_problem(io.BytesIO(data))
+            # One budget for the nested package and the G-code inside it, so a
+            # 3MF inside a ZIP cannot make the check hold more than the archive limit.
+            budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
+            data = read_bounded_member(outer, info, MAX_GCODE_MEMBER_BYTES, budget=budget)
+        return _archive_problem(io.BytesIO(data), budget=budget)
     except ZipSizeLimitError as exc:
         return str(exc)
     except _READ_ERRORS as exc:
