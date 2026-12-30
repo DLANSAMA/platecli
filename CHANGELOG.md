@@ -49,6 +49,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   `platecli/<version>` instead of naming a browser. 401, 403 and 429 are never retried, and a
   redirect from https to http is refused. A download also has an overall deadline: 60 seconds plus
   the size limit at 128 KiB/s (exit `2`, `detail.cause: "download_deadline"`).
+- **A heater line is accepted only in its plain form** (`M104 S220`, `M109 S250 T0`). Odd spellings,
+  parentheses and a second command on a heater line are refused, and `plate gcode` refuses a line
+  break inside one command.
+- **Sliced files are named after the source type.** `part.stl` still gives `part_sliced.3mf`;
+  `part.step` now gives `part_step_sliced.3mf`, so the two no longer overwrite each other.
+- **`--filament` matches whole words.** `PET` no longer picks a PETG profile, and `PLA` or `PETG`
+  means Bambu's Basic profile. A name that fits several profiles is refused with the choices.
+- **`--quality 0.125` is refused** instead of being rounded to 0.12 mm, and a `*_delta` temperature
+  override must be between -350 and 0.
+- **`plate preview` does not overwrite a picture whose name it picked itself;** the new one gets `-1`,
+  `-2`. A file named with `--output` is still replaced.
 - **Plan fingerprints from earlier versions no longer match.** `plan_fingerprint` now also covers
   the nozzle size, the slicer and the profile folder. A local source is hashed again before the
   upload and before the print, and a source that cannot be read gets no fingerprint.
@@ -274,6 +285,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Fixed
 
+- **A slice counts as good only with real plate G-code and no slicer error.** An OrcaSlicer error is
+  now reported as itself instead of "stale output", and `--copies` that spill onto more plates warn.
+- **A small 3MF can no longer use a gigabyte of memory.** Vertices, objects and components are capped
+  while the file is read, and a model part may be 256 MiB unpacked at most.
+- **Auto-orient ignores modifiers, negative volumes and support parts,** and STL or OBJ files that
+  start with a byte-order mark are read correctly.
+- **The time and weight estimate** shows days and never rounds a small value down to zero.
 - **Setup keeps a dated `0600` backup** before it replaces a changed or unreadable config, writes
   through a symlinked config instead of replacing the link, and leaves a valid config after the
   last profile is removed.

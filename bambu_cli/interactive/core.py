@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import inspect
 import os
-import re
 import shutil
 import tempfile
 import zipfile
@@ -36,6 +35,7 @@ from bambu_cli.constants import (
 from bambu_cli.errors import BambuError, abort
 from bambu_cli.gcode_limits import FileFingerprint, HeaterSummary, inspect_archive_heaters
 from bambu_cli.interactive.presets import parse_args_or_abort, preset_to_job_args
+from bambu_cli.mesh.threemf import plate_number
 from bambu_cli.model_sites import ModelSite, manual_download_prompt, model_site_for_url
 from bambu_cli.operation import OperationCancelled, OperationControl, call_with_control
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -43,8 +43,6 @@ from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.slicer.estimate import format_estimate, read_3mf_estimate
 from bambu_cli.textsafe import display_safe
 from bambu_cli.ziputil import ZIP_READ_ERRORS
-
-_PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
 
 MATERIAL_CHOICES = ["PLA", "PETG", "ABS", "TPU"]
 MATERIAL_GUIDANCE = {
@@ -1325,12 +1323,7 @@ def _resolve_preview_heater_summary(state: WizardState, path: str) -> HeaterSumm
     fp_before = FileFingerprint.from_path(path)
     try:
         with zipfile.ZipFile(path) as zf:
-            plate_set: set[int] = set()
-            for name in zf.namelist():
-                match = _PLATE_GCODE_RE.match(name.replace("\\", "/"))
-                if match:
-                    plate_set.add(int(match.group(1)))
-            plates = tuple(sorted(plate_set))
+            plates = tuple(sorted({n for n in map(plate_number, zf.namelist()) if n is not None}))
             summary = inspect_archive_heaters(zf)
     except ZIP_READ_ERRORS:
         state.plates = None

@@ -164,7 +164,7 @@ def test_finalize_slice_returns_typed_slice_result(tmp_path):
 def test_job_and_interactive_read_slice_result_not_mutated_namespace(tmp_path, capsys):
     stl = tmp_path / "part.stl"
     stl.write_bytes(b"solid p\nendsolid p\n")
-    sliced = tmp_path / "part_sliced.3mf"
+    sliced = tmp_path / "part_3mf_sliced.3mf"
     sliced.write_bytes(_sliced_3mf_bytes())
 
     real_orient = {"mode": "auto", "changed": True, "face": 1, "rotations": [], "height_mm": 5.0}
@@ -175,7 +175,7 @@ def test_job_and_interactive_read_slice_result_not_mutated_namespace(tmp_path, c
         return SliceResult(str(sliced), orientation=real_orient)
 
     args = _parse(["job", str(stl), "--json", "--output", str(tmp_path)])
-    steps = JobSteps(slice=fake_slice, upload=lambda _a: "part_sliced.3mf")
+    steps = JobSteps(slice=fake_slice, upload=lambda _a: "part_3mf_sliced.3mf")
     _run_job(_ctx(), args, steps)
     payload = json.loads(capsys.readouterr().out)
     assert payload["orientation"] == real_orient
@@ -364,4 +364,4 @@ def test_zip_dry_run_says_a_project_3mf_will_be_sliced(tmp_path, capsys):
     _run_job(_ctx(), _parse(["job", str(bundle), "--dry-run", "--json"]), JobSteps())
     payload = json.loads(capsys.readouterr().out)
     assert payload["would_slice"] is True
-    assert payload["remote_name"] == "part_sliced.3mf"
+    assert payload["remote_name"] == "part_3mf_sliced.3mf"
