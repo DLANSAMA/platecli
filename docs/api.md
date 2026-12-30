@@ -131,7 +131,7 @@ form when looking a code up; the human-readable log line shows both.
 | [`ams_change.json`](schemas/ams_change.json) | `ams change` (incl. confirmation_required) |
 | [`ams_retry_load.json`](schemas/ams_retry_load.json) | `ams retry-load` (incl. confirmation_required) |
 | [`snapshot.json`](schemas/snapshot.json) | `snapshot` |
-| [`upload.json`](schemas/upload.json) | `upload` success / `--dry-run` (`size_verified` is `false` when the printer did not answer FTPS `SIZE`) |
+| [`upload.json`](schemas/upload.json) | `upload` success / `--dry-run` (`size_verified` is `false` when the printer answered neither FTPS `SIZE` nor a directory listing; `replaced` is `true` when a file of the same name was replaced and is absent when unknown) |
 | [`files.json`](schemas/files.json) | `files` listing |
 | [`setup.json`](schemas/setup.json) | `setup` summary |
 | [`migrate_access_code.json`](schemas/migrate_access_code.json) | `setup --migrate-access-code` |
