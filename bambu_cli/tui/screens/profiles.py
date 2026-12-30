@@ -62,9 +62,9 @@ def profile_choices(raw_cfg: dict[str, Any], active_name: str | None) -> list[Pr
         name = display_safe(raw_key).strip()
         if not name:
             continue
-        raw_model = entry.get("model", entry.get("printer_model", "P1P"))
+        raw_model = entry.get("model", entry.get("printer_model"))
         resolved = resolve_printer_model(raw_model)
-        model = display_safe(resolved or str(raw_model or "P1P")).strip() or "Printer"
+        model = display_safe(resolved or str(raw_model or "").strip() or "model not set").strip() or "model not set"
         ip = display_safe(str(entry.get("printer_ip") or "0.0.0.0")).strip()
         nozzle = display_safe(str(entry.get("nozzle", entry.get("nozzle_size", "0.4")))).strip() or "0.4"
         choices.append(

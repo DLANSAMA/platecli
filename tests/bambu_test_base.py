@@ -37,6 +37,7 @@ mock_config_dir = tempfile.mkdtemp()
 mock_config_path = os.path.join(mock_config_dir, "config.json")
 _BASELINE_CONFIG = {
     "printer_ip": "127.0.0.1",
+    "model": "P1P",
     "serial": "MOCK_SERIAL",
     "access_code": "MOCK_CODE",
     "orca_slicer": "/tmp/mock_orca",
@@ -110,6 +111,16 @@ def settings_ctx(simulation=None, **setting_overrides):
         yield
     finally:
         _context.set_current(prev)
+
+
+def model_context(model="P1P", **setting_overrides):
+    """A bare RuntimeContext whose printer model is set.
+
+    platecli never guesses a printer model, so a context built without one
+    refuses to slice or print. Tests that only need "some printer" use this
+    instead of ``RuntimeContext()``.
+    """
+    return _RuntimeContext(settings=_Settings(printer_model=model, **setting_overrides))
 
 
 def cleanup_mock_config():
@@ -192,6 +203,7 @@ __all__ = [
         "install_baseline_context",
         "config_ctx",
         "settings_ctx",
+        "model_context",
     )
     if name in globals()
 ]

@@ -353,6 +353,37 @@ def _write_config_preserving_secret_hygiene(config_path, old_config, new_config)
         _scrub_config_backup(config_path)
 
 
+def _own_secret_file_to_delete(config_path, removed_profile, remaining):
+    """The secret file of a removed profile, when platecli made it and nothing else uses it, else ``None``.
+
+    platecli's own secret files sit next to config.json and are named
+    ``access_code`` or ``access_code_<profile>``. A file anywhere else, or with
+    another name, was chosen by the user and is never deleted. A file that
+    another profile (or the top level) still names stays too.
+    """
+    from bambu_cli.config import resolve_access_code_path
+
+    raw = removed_profile.get("access_code_file") if isinstance(removed_profile, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    target = os.path.abspath(resolve_access_code_path(raw, config_path))
+    config_dir = os.path.abspath(os.path.dirname(os.path.abspath(config_path)))
+    name = os.path.basename(target)
+    if os.path.dirname(target) != config_dir or not (name == "access_code" or name.startswith("access_code_")):
+        return None
+    for other in remaining:
+        other_raw = other.get("access_code_file") if isinstance(other, dict) else None
+        if (
+            isinstance(other_raw, str)
+            and other_raw.strip()
+            and os.path.abspath(resolve_access_code_path(other_raw, config_path)) == target
+        ):
+            return None
+    if not os.path.isfile(target) or os.path.islink(target):
+        return None
+    return target
+
+
 def _require_multi_printer_profile(args, action, target, config_path, config):
     if not is_multi_printer_config(config):
         message = (
@@ -453,6 +484,11 @@ def _cmd_config_remove(args):
     new_printers = {k: v for k, v in printers.items() if k != target}
     updated["printers"] = new_printers
     remaining = list(new_printers.keys())
+    if not remaining:
+        # Nothing is configured any more: leave a valid, empty file (shared
+        # settings such as the slicer path stay) rather than {"printers": {}}.
+        updated.pop("printers", None)
+        updated.pop("default_printer", None)
     raw_default = updated.get("default_printer")
     cur_default = raw_default.strip() or None if isinstance(raw_default, str) else None
     new_default: str | None = cur_default
@@ -468,6 +504,7 @@ def _cmd_config_remove(args):
         new_default = None
         updated.pop("default_printer", None)
 
+    secret_file = _own_secret_file_to_delete(config_path, printers.get(target), new_printers.values())
     try:
         _write_config_preserving_secret_hygiene(config_path, config, updated)
     except OSError as exc:
@@ -481,6 +518,13 @@ def _cmd_config_remove(args):
             action="remove",
             config_path=_display_path(config_path),
         )
+    removed_secret = None
+    if secret_file:
+        try:
+            os.unlink(secret_file)
+            removed_secret = _display_path(secret_file)
+        except OSError as exc:
+            logger.warning(f"⚠️  Could not delete {_display_path(secret_file)}: {_exception_for_message(exc)}")
 
     if _namespace_get(args, "json", False):
         emit_json(
@@ -490,12 +534,17 @@ def _cmd_config_remove(args):
                 action="remove",
                 config_path=_display_path(config_path),
                 removed=target,
+                removed_secret_file=removed_secret,
                 default_printer=new_default if isinstance(new_default, str) else None,
                 remaining_printers=remaining,
             )
         )
         return
     logger.info(f"✅ Removed printer profile '{target}'.")
+    if removed_secret:
+        logger.info(f"   Deleted its access code file {removed_secret}.")
+    if not remaining:
+        logger.info("   No printers are configured now. Run `plate setup --printer <name>` to add one.")
     if isinstance(new_default, str) and new_default:
         logger.info(f"   Default printer: {new_default}")
     elif default_cleared:

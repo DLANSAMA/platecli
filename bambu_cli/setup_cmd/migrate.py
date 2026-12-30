@@ -3,6 +3,7 @@
 import os
 
 from bambu_cli.argutils import namespace_get as _namespace_get
+from bambu_cli.config import access_code_cwd_hint, resolve_access_code_path
 from bambu_cli.constants import EXIT_CONFIG_ERROR
 from bambu_cli.errors import abort
 from bambu_cli.logging_utils import logger
@@ -10,6 +11,8 @@ from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
 from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.setup_cmd.common import (
+    _announce_config_backup,
+    _backup_existing_config,
     _config_path,
     _default_access_code_file_path,
     _scrub_config_backup,
@@ -27,9 +30,15 @@ def _secure_write_json_no_secret_backup(path, config):
     out; ``_secure_write_json``'s default backup=True would copy that plaintext
     secret to config.json.bak and defeat the whole migration. Write with
     backup=False and scrub any stale .bak from an earlier run.
+
+    A dated copy of the previous config is still saved first, with its inline
+    access codes left out, so nothing but the secret is lost. Returns the
+    display path of that copy, or ``None``.
     """
+    saved = _backup_existing_config(path, config)
     _secure_write_json(path, config, backup=False)
     _scrub_config_backup(path)
+    return _announce_config_backup(saved)
 
 
 def _access_code_file_problem(path):
@@ -92,22 +101,26 @@ def migrate_access_code(config_path=None, access_code_file_path=None, printer_na
                     "status": "noop",
                     "reason": "access_code_file is already configured; nothing to migrate.",
                     "config_path": _display_path(expanded_config),
-                    "access_code_file": _display_path(_expand_path(existing_file)),
+                    "access_code_file": _display_path(resolve_access_code_path(existing_file, expanded_config)),
                 }
             )
-        expanded_existing = _expand_path(existing_file)
+        expanded_existing = resolve_access_code_path(existing_file, expanded_config)
+        cwd_hint = access_code_cwd_hint(existing_file, expanded_config)
+        if cwd_hint:
+            return _with_printer({"status": "error", "reason": cwd_hint, "config_path": _display_path(expanded_config)})
         if not os.path.exists(expanded_existing):
             # The configured file was never written: the inline value is the only
             # working copy, so move it there rather than deleting it.
             _secure_write_text(expanded_existing, str(inline_code).rstrip("\r\n") + "\n")
             del target_section["access_code"]
-            _secure_write_json_no_secret_backup(path, config)
+            backup = _secure_write_json_no_secret_backup(path, config)
             return _with_printer(
                 {
                     "status": "migrated",
                     "reason": "Wrote the inline access_code to the configured access_code_file, which did not exist.",
                     "config_path": _display_path(expanded_config),
                     "access_code_file": _display_path(expanded_existing),
+                    "config_backup": backup,
                 }
             )
         problem = _access_code_file_problem(expanded_existing)
@@ -122,13 +135,14 @@ def migrate_access_code(config_path=None, access_code_file_path=None, printer_na
                 }
             )
         del target_section["access_code"]
-        _secure_write_json_no_secret_backup(path, config)
+        backup = _secure_write_json_no_secret_backup(path, config)
         return _with_printer(
             {
                 "status": "migrated",
                 "reason": "Removed stale inline access_code; access_code_file was already configured.",
                 "config_path": _display_path(expanded_config),
                 "access_code_file": _display_path(expanded_existing),
+                "config_backup": backup,
             }
         )
 
@@ -151,7 +165,7 @@ def migrate_access_code(config_path=None, access_code_file_path=None, printer_na
         target = os.path.join(config_dir, filename) if config_dir else os.path.abspath(f"bambu_{filename}")
     else:
         target = _default_access_code_file_path(printer_name=active_printer)
-    expanded_target = _expand_path(target)
+    expanded_target = resolve_access_code_path(target, expanded_config)
     inline_secret = str(inline_code).rstrip("\r\n") + "\n"
     # Whether the target existed BEFORE this call. Gates the orphan cleanup on a
     # config-write failure: we may only unlink a secret file *we just created*,
@@ -187,7 +201,7 @@ def migrate_access_code(config_path=None, access_code_file_path=None, printer_na
     target_section["access_code_file"] = target
     del target_section["access_code"]
     try:
-        _secure_write_json_no_secret_backup(path, config)
+        backup = _secure_write_json_no_secret_backup(path, config)
     except OSError:
         # The config write failed but the secret file now exists. Best-effort
         # remove our own orphan so a retry is not blocked by "target already
@@ -205,6 +219,7 @@ def migrate_access_code(config_path=None, access_code_file_path=None, printer_na
             "status": "migrated",
             "config_path": _display_path(expanded_config),
             "access_code_file": _display_path(expanded_target),
+            "config_backup": backup,
         }
     )
 
@@ -248,6 +263,7 @@ def _cmd_migrate_access_code(args):
                 access_code_file=result.get("access_code_file"),
                 reason=result.get("reason"),
                 printer=result.get("printer"),
+                config_backup=result.get("config_backup"),
             )
         )
     if status == "error":

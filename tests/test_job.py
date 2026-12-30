@@ -53,6 +53,7 @@ from bambu_cli import (  # noqa: E402
 from bambu_cli.cli import build_parser  # noqa: E402
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR  # noqa: E402
 from bambu_cli.context import RuntimeContext  # noqa: E402
+from tests.bambu_test_base import model_context
 from bambu_cli.errors import BambuError  # noqa: E402
 from bambu_cli.job import JobSteps, _run_job  # noqa: E402
 from bambu_cli.paths import display_path as _display_path  # noqa: E402
@@ -91,7 +92,7 @@ def _parse(argv):
 
 
 def _ctx():
-    return RuntimeContext()
+    return model_context()
 
 
 def _read_json(capsys):

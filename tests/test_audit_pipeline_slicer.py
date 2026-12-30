@@ -16,6 +16,7 @@ import pytest
 from bambu_cli import utils
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
 from bambu_cli.context import RuntimeContext
+from tests.bambu_test_base import model_context
 from bambu_cli.download.downloader import _cmd_download
 from bambu_cli.download.extract import _extract_zip_model
 from bambu_cli.download.html_links import _resolve_html_model_link
@@ -581,7 +582,7 @@ def test_job_url_dry_run_rejects_plate_gt_1_when_slicing(caplog):
     )
     with caplog.at_level(logging.ERROR, logger="bambu"):
         with pytest.raises(BambuError) as ei:
-            _run_job(RuntimeContext(), args, steps=JobSteps())
+            _run_job(model_context(), args, steps=JobSteps())
     assert ei.value.exit_code == EXIT_COMMAND_ERROR
     assert "--plate only applies to a pre-sliced 3MF" in caplog.text
 
@@ -605,7 +606,7 @@ def test_job_local_zip_with_output_does_not_warn_output_ignored(tmp_path, caplog
         copies=1,
     )
     with caplog.at_level(logging.WARNING, logger="bambu"):
-        _run_job(RuntimeContext(), args, steps=steps)
+        _run_job(model_context(), args, steps=steps)
     warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert not any("--output is only used" in w for w in warnings), warnings
 

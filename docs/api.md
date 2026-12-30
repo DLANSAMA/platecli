@@ -144,7 +144,7 @@ form when looking a code up; the human-readable log line shows both.
 | [`snapshot.json`](schemas/snapshot.json) | `snapshot` |
 | [`upload.json`](schemas/upload.json) | `upload` success / `--dry-run` (`size_verified` is `false` when the printer answered neither FTPS `SIZE` nor a directory listing; `replaced` is `true` when a file of the same name was replaced and is absent when unknown) |
 | [`files.json`](schemas/files.json) | `files` listing |
-| [`setup.json`](schemas/setup.json) | `setup` summary |
+| [`setup.json`](schemas/setup.json) | `setup` summary (`cert_fingerprint` and `cert_fingerprint_source` = `given`/`kept`/`captured`; `config_backup` when a dated copy was saved; `reset_keys` when a different printer reset old settings; `warnings`) |
 | [`migrate_access_code.json`](schemas/migrate_access_code.json) | `setup --migrate-access-code` |
 | [`go.json`](schemas/go.json) | `go` error envelope (`--json` always errors) |
 | [`tui.json`](schemas/tui.json) | `tui` error envelope (`--json` always errors) |
@@ -440,6 +440,7 @@ Archive downloads may also include `archive_entry`. Errors redact `source` /
 `config show`, `config validate`, `config list`, `config use`, and `config remove`
 share [`config_cmd.json`](schemas/config_cmd.json) (named `config_cmd` so the schema
 is not blocked by a `config.json` gitignore).
+`config remove` adds `removed_secret_file` when it deleted the profile's own access code file.
 
 - **`show`** (secrets redacted): prints the full redacted `config.json`, or scopes
   output to one resolved profile when `--printer <name>` or `PLATE_PRINTER` is set

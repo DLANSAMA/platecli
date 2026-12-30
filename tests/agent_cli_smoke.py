@@ -124,6 +124,28 @@ def platform_config_path(root):
     return root / "xdg" / "bambu" / "config.json"
 
 
+def write_model_config(root):
+    """A minimal config (documentation-range address, dummy code) that names a printer model.
+
+    Slicing and print start refuse a missing model, so smokes that run ``job``
+    need one. Nothing here is ever contacted: they only dry-run or fail early.
+    """
+    config = platform_config_path(root)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        json.dumps(
+            {
+                "printer_ip": "192.0.2.10",
+                "serial": "SMOKE0000000000",
+                "access_code": "12345678",
+                "model": "P1P",
+                "nozzle": "0.4",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def redact_url_credentials(value):
     """Remove URL userinfo before echoing subprocess failures."""
     text = str(value or "")
@@ -250,7 +272,10 @@ def smoke_setup_json(root):
         [
             "setup",
             "--printer-ip",
-            "printer.local",
+            "192.0.2.10",
+            # An explicit pin means setup opens no connection to the address.
+            "--cert-fingerprint",
+            "ab" * 32,
             "--serial",
             serial,
             "--access-code-env",
@@ -385,6 +410,7 @@ def smoke_preflight_json(root):
 
 def smoke_local_job_dry_run_json(root):
     env = isolated_env(root)
+    write_model_config(root)
     ready = root / "ready.3mf"
     ready.write_bytes(_sliced_3mf_bytes())
 
@@ -417,6 +443,7 @@ def smoke_local_job_dry_run_json(root):
 
 def smoke_url_job_dry_run_json(root):
     env = isolated_env(root)
+    write_model_config(root)
 
     result = run_cli(["job", "printables.com/model/12345-agent-smoke", "--confirm", "--dry-run", "--json"], env)
     payload = json_stdout(result)
@@ -442,6 +469,7 @@ def smoke_url_job_dry_run_json(root):
 
 def smoke_url_job_dry_run_plans_direct_sources(root):
     env = isolated_env(root)
+    write_model_config(root)
 
     model = run_cli(["job", "https://example.com/model.stl", "--dry-run", "--json"], env)
     model_payload = json_stdout(model)
@@ -535,6 +563,7 @@ def smoke_download_rejects_non_model_json(root):
 
 def smoke_url_job_dry_run_rejects_non_model_before_output(root):
     env = isolated_env(root)
+    write_model_config(root)
     output_dir = root / "unused-output"
 
     result = run_cli(
@@ -619,6 +648,7 @@ def smoke_sim_local_zip_long_name_json(root):
 
 def smoke_local_zip_extract_error_json(root):
     env = isolated_env(root)
+    write_model_config(root)
     root.mkdir(parents=True, exist_ok=True)
     archive_path = root / "agent-empty-bundle.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:

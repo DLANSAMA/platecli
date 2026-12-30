@@ -18,10 +18,19 @@ __all__ = [
 
 
 def expand_path(path):
-    """Expand user and environment variables in local filesystem paths."""
+    """Expand user and environment variables in local filesystem paths.
+
+    A path that names a file or directory that really exists, written exactly as
+    given, is used as it is. A file called ``$x.stl`` is therefore usable even when
+    a variable ``x`` happens to be set; ``$HOME/models`` still expands because no
+    entry is literally called ``$HOME``.
+    """
     if path is None:
         return None
-    return os.path.expandvars(os.path.expanduser(str(path)))
+    expanded_user = os.path.expanduser(str(path))
+    if ("$" in expanded_user or "%" in expanded_user) and os.path.lexists(expanded_user):
+        return expanded_user
+    return os.path.expandvars(expanded_user)
 
 
 _HOME_DIR = os.path.expanduser("~")

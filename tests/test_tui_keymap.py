@@ -98,6 +98,7 @@ def _install_ready_settings(tmp_path: Path) -> None:
             settings=Settings.from_config(
                 {
                     "printer_ip": "192.168.1.50",
+                    "model": "P1P",
                     "serial": "SERIAL01",
                     "access_code": "12345678",
                     "orca_slicer": str(orca),

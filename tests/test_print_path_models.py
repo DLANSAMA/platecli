@@ -215,7 +215,9 @@ def test_dual_nozzle_message_is_exact():
     assert dual_nozzle_refusal("H2DPRO") == dual_message("H2D Pro")
     assert dual_nozzle_refusal("P2S") is None
     assert dual_nozzle_refusal("P1P") is None
-    assert dual_nozzle_refusal("NOT-A-PRINTER") is None
+    # A model platecli does not know is refused too, never guessed.
+    assert "not one platecli knows" in dual_nozzle_refusal("NOT-A-PRINTER")
+    assert "not set" in dual_nozzle_refusal("")
 
 
 def test_print_json_envelope_for_dual_nozzle_refusal(monkeypatch, tmp_path, capsys):

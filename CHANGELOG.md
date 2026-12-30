@@ -29,6 +29,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **`doctor` writes the capabilities file only with `--output`,** and `chamber_light` comes only
   from the printer's own report (`null` when it reports no lights). A default `snapshot` no longer
   replaces an existing `printer_snapshot.jpg`; it saves under a timestamped name.
+- **Slicing and starting a print need a printer model.** A missing model used to mean P1P. Now
+  `slice`, `print` and any `job` that slices or prints exit `1` and show the command that sets it;
+  `config validate`, `preflight` and `doctor` flag it.
+- **Setup for a different printer resets the camera, port and pin settings of the old one** and
+  lists them (`reset_keys`). The same serial at a new IP keeps them.
+- **Non-interactive setup pins the printer's certificate** (3 second limit; a warning if the printer
+  cannot be reached), shows the fingerprint, and stores an inline access code in a `0600` file
+  instead of `config.json`.
+- **A relative `access_code_file` is looked up next to `config.json`,** not in the current directory.
+  `config remove` also deletes that profile's own access code file when nothing else uses it.
 - **Plan fingerprints from earlier versions no longer match.** `plan_fingerprint` now also covers
   the nozzle size, the slicer and the profile folder. A local source is hashed again before the
   upload and before the print, and a source that cannot be read gets no fingerprint.
@@ -254,6 +264,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Fixed
 
+- **Setup keeps a dated `0600` backup** before it replaces a changed or unreadable config, writes
+  through a symlinked config instead of replacing the link, and leaves a valid config after the
+  last profile is removed.
+- **A file literally named `$x.stl` can be used,** and the TUI top bar says "Switching to <name>…"
+  instead of showing the old printer's state while it switches.
 - **A failed upload leaves the old file alone.** `upload` writes a temporary file, checks its size,
   then renames it onto the target; the old file used to be deleted first. When the printer refuses
   `SIZE`, the size is read from a directory listing. `upload --json` gains `replaced`, and a

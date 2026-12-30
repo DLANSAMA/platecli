@@ -8,7 +8,8 @@ import re
 import shutil
 import sys
 import tempfile
-from typing import NoReturn
+import time
+from typing import Any, NoReturn
 
 from bambu_cli import config as _config_mod
 from bambu_cli.config import CONFIG_PATH
@@ -65,6 +66,47 @@ def _normalize_nozzle(nozzle, default="0.4", *, strict=False):
     return raw
 
 
+# The one place setup reads a printer's TLS certificate. Tests install a fake with
+# ``set_fingerprint_probe`` so no setup test ever opens a connection.
+_fingerprint_probe: Any = None
+
+#: Non-interactive setup waits this long at most for the printer's certificate.
+FINGERPRINT_CAPTURE_TIMEOUT_S = 3.0
+
+
+def set_fingerprint_probe(probe):
+    """Install (or, with ``None``, clear) ``probe(host, port, timeout) -> sha256 hex``."""
+    global _fingerprint_probe
+    _fingerprint_probe = probe
+
+
+def capture_cert_fingerprint(host, port=8883, *, timeout=5):
+    """Read the printer's TLS certificate fingerprint (SHA-256 hex) through the installed probe."""
+    probe = _fingerprint_probe
+    if probe is None:
+        from bambu_cli.protocols.mqtt import probe_cert_fingerprint as probe
+    return probe(host, port, timeout=timeout)
+
+
+def short_fingerprint(fingerprint):
+    """``ab12cd34…ef56ab78`` for a long fingerprint."""
+    text = str(fingerprint or "")
+    return f"{text[:8]}…{text[-8:]}" if len(text) > 20 else text
+
+
+def announce_fingerprint(fingerprint, *, captured, log=None):
+    """Show a pinned fingerprint (short form, then full) so the user can check it."""
+    out = log if log is not None else logger
+    verb = "Pinned the printer's TLS certificate" if captured else "TLS certificate pin"
+    out.info(f"🔒 {verb}: {short_fingerprint(fingerprint)}")
+    out.info(f"   Full SHA-256: {fingerprint}")
+    if captured:
+        out.info(
+            "   Saved on first use to detect unexpected network changes: later connections must present "
+            "this certificate. If the printer is reset or updated, run plate setup again."
+        )
+
+
 def _atomic_secure_write(path, text, *, backup=False):
     """Write ``text`` to ``path`` atomically at mode 0600.
 
@@ -93,6 +135,11 @@ def _atomic_secure_write(path, text, *, backup=False):
     specific errno and it warns.
     """
     expanded = _expand_path(path)
+    if os.path.islink(expanded):
+        # Write through a link to the file it points at, so the link survives and
+        # the temp file lands on the target's own filesystem. Replacing the link
+        # itself would turn a symlinked config or secret into a plain file.
+        expanded = os.path.realpath(expanded)
     directory = os.path.dirname(expanded)
     if directory:
         _secure_makedirs(directory, exist_ok=True)
@@ -176,6 +223,87 @@ def _secure_write_json(path, data, *, backup=True):
     # a plaintext copy of the credential on disk. Callers doing that should also scrub any
     # pre-existing .bak via :func:`_scrub_config_backup`.
     _atomic_secure_write(path, json.dumps(data, indent=2), backup=backup)
+
+
+def _strip_inline_secrets(data):
+    """A copy of a config dict with every inline ``access_code`` removed (top level and profiles)."""
+    cleaned = {key: value for key, value in data.items() if key != "access_code"}
+    printers = cleaned.get("printers")
+    if isinstance(printers, dict):
+        cleaned["printers"] = {
+            name: ({k: v for k, v in profile.items() if k != "access_code"} if isinstance(profile, dict) else profile)
+            for name, profile in printers.items()
+        }
+    return cleaned
+
+
+def _backup_existing_config(path, new_data=None):
+    """Save a dated copy (mode 0600) of the config on disk before it is replaced.
+
+    Made when the file cannot be parsed, or when it parses and differs from
+    ``new_data``. A readable config is saved without its inline access codes, so
+    the copy never keeps a plaintext secret that a migration is moving out. A file
+    that cannot be parsed is copied as it is, because there is no way to tell what
+    it holds: that copy may include the access code.
+
+    Returns ``(backup_path, parsed)`` or ``None`` when nothing needed saving.
+    """
+    expanded = os.path.realpath(_expand_path(path))
+    try:
+        with open(expanded, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    if not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, UnicodeDecodeError):
+        parsed = None
+    if isinstance(parsed, dict):
+        if new_data is not None and parsed == new_data:
+            return None
+        content = json.dumps(_strip_inline_secrets(parsed), indent=2).encode("utf-8")
+    else:
+        parsed = None
+        content = raw
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    candidate = f"{expanded}.bak-{stamp}"
+    counter = 1
+    while True:
+        try:
+            fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            counter += 1
+            candidate = f"{expanded}.bak-{stamp}-{counter}"
+        except OSError:
+            return None
+    with os.fdopen(fd, "wb") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.chmod(candidate, 0o600)
+    except OSError:
+        pass
+    return candidate, parsed
+
+
+def _announce_config_backup(saved):
+    """Tell the user where the previous config was saved; returns the display path or ``None``."""
+    if not saved:
+        return None
+    backup_path, parsed = saved
+    shown = _display_path(backup_path)
+    if parsed is None:
+        logger.warning(
+            f"⚠️  The existing config could not be read, so setup replaced it. A copy is saved at {shown} "
+            "(mode 0600; it may hold your access code)."
+        )
+    else:
+        logger.info(f"   Saved a copy of the previous config at {shown} (inline access codes are left out).")
+    return shown
 
 
 def _scrub_config_backup(path):
@@ -391,7 +519,47 @@ _WIZARD_OWNED_KEYS = frozenset(
 )
 
 
-def _merge_with_existing(config, path=None):
+def _identifies_other_printer(old, new):
+    """True when ``new`` (the setup being written) names a different printer than ``old``.
+
+    The serial decides. With no serial on one side, a different address does.
+    The same serial at a new address is the same printer (a DHCP change).
+    """
+    old_serial = str(old.get("serial") or "").strip().upper()
+    new_serial = str(new.get("serial") or "").strip().upper()
+    if old_serial and new_serial:
+        return old_serial != new_serial
+    old_ip = str(old.get("printer_ip") or "").strip()
+    new_ip = str(new.get("printer_ip") or "").strip()
+    return bool(old_ip and new_ip and old_ip != new_ip)
+
+
+def _printer_bound_keys():
+    """Keys that describe one device (stream url, ports, container) and are not set by the wizard.
+
+    ``camera_direct_only`` stays: it only restricts, so it is safe for any printer.
+    """
+    from bambu_cli.config import PRINTER_PROFILE_KEYS
+
+    return PRINTER_PROFILE_KEYS - _WIZARD_OWNED_KEYS - {"camera_direct_only"}
+
+
+def _drop_printer_bound(preserved, old, new, notes):
+    """Remove printer-bound keys from ``preserved`` when ``new`` is another printer; record what was reset."""
+    if not _identifies_other_printer(old, new):
+        return preserved
+    bound = _printer_bound_keys()
+    reset = sorted(key for key in preserved if key in bound)
+    if not reset:
+        return preserved
+    if notes is not None:
+        notes.setdefault("reset_keys", [])
+        notes["reset_keys"] = sorted(set(notes["reset_keys"]) | set(reset))
+    logger.info(f"   This is a different printer, so these earlier settings were reset: {', '.join(reset)}")
+    return {key: value for key, value in preserved.items() if key not in bound}
+
+
+def _merge_with_existing(config, path=None, notes=None):
     """Carry over config keys the wizard does not manage.
 
     ``_build_setup_config`` builds a dict from scratch, so writing it verbatim
@@ -420,6 +588,7 @@ def _merge_with_existing(config, path=None):
         return dict(config)
 
     preserved = {key: value for key, value in existing.items() if key not in _WIZARD_OWNED_KEYS}
+    preserved = _drop_printer_bound(preserved, existing, config, notes)
     merged = dict(config)
     # preserved excludes every owned key, so update() can never clobber a value
     # the wizard just decided.
@@ -448,7 +617,7 @@ def _existing_config_has_inline_secret_being_removed(path, new_config):
     return config_has_inline_secret(existing)
 
 
-def _merge_profile_with_existing(config, printer_name, path=None):
+def _merge_profile_with_existing(config, printer_name, path=None, notes=None):
     """Merge a newly built single-printer setup dict into a multi-printer config.json.
 
     Preserves shared top-level settings and all sibling profiles. If the
@@ -493,6 +662,7 @@ def _merge_profile_with_existing(config, printer_name, path=None):
         prev_profile = printers.get(printer_name)
         if isinstance(prev_profile, dict):
             preserved_profile = {k: v for k, v in prev_profile.items() if k not in _WIZARD_OWNED_KEYS}
+            preserved_profile = _drop_printer_bound(preserved_profile, prev_profile, profile_entry, notes)
             new_profile = dict(profile_entry)
             new_profile.update(preserved_profile)
             printers[printer_name] = new_profile
@@ -519,6 +689,7 @@ def _merge_profile_with_existing(config, printer_name, path=None):
         merged["default_printer"] = "default"
     else:
         preserved_profile = {k: v for k, v in existing_flat_profile.items() if k not in _WIZARD_OWNED_KEYS}
+        preserved_profile = _drop_printer_bound(preserved_profile, existing_flat_profile, profile_entry, notes)
         new_profile = dict(profile_entry)
         new_profile.update(preserved_profile)
         printers[printer_name] = new_profile
@@ -530,9 +701,12 @@ def _merge_profile_with_existing(config, printer_name, path=None):
 def _write_setup_config(config, access_code_file_secret=None, *, printer_name=None):
     from bambu_cli.config import config_has_inline_secret, is_multi_printer_config
 
-    if access_code_file_secret is not None:
-        _secure_write_text(config["access_code_file"], access_code_file_secret.rstrip("\n") + "\n")
     config_path = _config_path()
+    if access_code_file_secret is not None:
+        _secure_write_text(
+            _config_mod.resolve_access_code_path(config["access_code_file"], config_path),
+            access_code_file_secret.rstrip("\n") + "\n",
+        )
 
     target_profile = printer_name
     if target_profile is None:
@@ -551,16 +725,20 @@ def _write_setup_config(config, access_code_file_secret=None, *, printer_name=No
             else:
                 target_profile = "default"
 
+    notes: dict[str, Any] = {}
     if target_profile is not None:
-        final_config = _merge_profile_with_existing(config, target_profile, path=config_path)
+        final_config = _merge_profile_with_existing(config, target_profile, path=config_path, notes=notes)
     else:
-        final_config = _merge_with_existing(config)
+        final_config = _merge_with_existing(config, notes=notes)
 
     # Never copy plaintext inline secrets into config.json.bak.
     keep_backup = not (
         _existing_config_has_inline_secret_being_removed(config_path, final_config)
         or config_has_inline_secret(final_config)
     )
+    # A dated copy of whatever is being replaced (unreadable or different), made
+    # before the write so a failed or unwanted setup never loses the old file.
+    config_backup = _announce_config_backup(_backup_existing_config(config_path, final_config))
     _secure_write_json(config_path, final_config, backup=keep_backup)
     if not keep_backup:
         _scrub_config_backup(config_path)
@@ -581,10 +759,12 @@ def _write_setup_config(config, access_code_file_secret=None, *, printer_name=No
         "config_path": _display_path(_config_path()),
         "access_code_file": _display_path(config.get("access_code_file")),
         "printer": target_profile,
+        "config_backup": config_backup,
+        "reset_keys": notes.get("reset_keys"),
     }
 
 
-def _setup_summary(config, *, printer_name=None):
+def _setup_summary(config, *, printer_name=None, written=None, fingerprint=None):
     from bambu_cli.contracts import Setup
 
     access_code_file = config.get("access_code_file")
@@ -603,6 +783,11 @@ def _setup_summary(config, *, printer_name=None):
         insecure_tls=bool(config.get("insecure_tls", False)),
         access_code_file=_display_path(access_code_file) if access_code_file else None,
         printer=printer_name,
+        config_backup=(written or {}).get("config_backup"),
+        reset_keys=(written or {}).get("reset_keys"),
+        cert_fingerprint=(fingerprint or {}).get("fingerprint"),
+        cert_fingerprint_source=(fingerprint or {}).get("source"),
+        warnings=(fingerprint or {}).get("warnings") or None,
     ).to_payload()
 
 
@@ -622,8 +807,8 @@ def _validate_setup_access_code_file(args, access_code_file):
     """Validate access-code file path before setup writes or records it."""
     if not access_code_file:
         return None
-    expanded = _expand_path(access_code_file)
-    if expanded.startswith("-"):
+    expanded = _config_mod.resolve_access_code_path(access_code_file, _config_path())
+    if _expand_path(access_code_file).startswith("-"):
         message = f"Invalid access-code file path: {_display_path(expanded)}"
         logger.error(message)
         _setup_json_error(args, message, **_setup_path_details(access_code_file=expanded))

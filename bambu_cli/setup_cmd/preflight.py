@@ -109,8 +109,16 @@ def _printer_model_check(cfg):
     """
     from bambu_cli.config import resolve_printer_model, supported_models_text
 
-    raw = cfg.get("model", cfg.get("printer_model", "P1P"))
+    raw = cfg.get("model", cfg.get("printer_model"))
     resolved = resolve_printer_model(raw)
+    if resolved is None and (raw is None or not str(raw).strip()):
+        return _preflight_result(
+            "error",
+            "printer-model",
+            "The printer model is not set. Slicing and starting prints are refused until it is. "
+            "Set it with: plate setup --model <MODEL> (add --printer <name> for a named profile). "
+            f"Models: {supported_models_text()}.",
+        )
     if resolved is None:
         return _preflight_result(
             "error",
@@ -126,7 +134,9 @@ def _slicing_support_check(cfg):
     from bambu_cli.config import resolve_printer_model
     from bambu_cli.printer_models import capabilities_for_model
 
-    resolved = resolve_printer_model(cfg.get("model", cfg.get("printer_model", "P1P")))
+    resolved = resolve_printer_model(cfg.get("model", cfg.get("printer_model")))
+    if resolved is None:
+        return None  # not set or unknown: the printer-model check reports it
     capabilities = capabilities_for_model(resolved)
     if capabilities.can_slice or not capabilities.slice_refusal:
         return None
@@ -317,8 +327,13 @@ def _collect_profile_checks(cfg, profile_name=None):
     if access_file is not None and not isinstance(access_file, str):
         access_file = None  # not a path: treated as unset, as at runtime
     if access_file:
-        expanded = _expand_path(access_file)
-        if _safe_exists(expanded):
+        from bambu_cli.config import access_code_cwd_hint, resolve_access_code_path
+
+        expanded = resolve_access_code_path(access_file)
+        cwd_hint = access_code_cwd_hint(access_file)
+        if cwd_hint:
+            checks.append(_tag_check(_preflight_result("error", "access-code", cwd_hint), profile_name))
+        elif _safe_exists(expanded):
             try:
                 with open(expanded, encoding="utf-8-sig") as f:
                     access_code_problem = _access_code_value_problem(f.read().strip())

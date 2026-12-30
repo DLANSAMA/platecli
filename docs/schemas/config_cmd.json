@@ -93,6 +93,9 @@
     "removed": {
       "type": "string"
     },
+    "removed_secret_file": {
+      "type": "string"
+    },
     "remaining_printers": {
       "items": {
         "type": "string"

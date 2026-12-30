@@ -129,6 +129,28 @@ def _normalize_fingerprint(fp: str | None) -> str | None:
     return normalize_fingerprint(fp)
 
 
+def require_printer_model(settings: Settings | None = None, printer_name: str | None = None) -> Any:
+    """Return the configured printer's model row, or raise ``ConfigError``.
+
+    The one gate for slicing and starting prints: a printer model that is not
+    set (or not one platecli knows) is refused before any download, slice or
+    upload, never replaced with a default. Status, files, upload, pause and the
+    like do not call this and keep working.
+    """
+    from bambu_cli.errors import ConfigError
+    from bambu_cli.printer_models import model_refusal, resolve_model
+
+    if settings is None:
+        settings = current_settings()
+    refusal = model_refusal(settings.printer_model)
+    if refusal is not None:
+        name = printer_name if printer_name is not None else get_current().printer_name
+        if name:
+            refusal += f" This is profile '{name}': plate setup --printer {name} --model <MODEL>."
+        raise ConfigError(refusal)
+    return resolve_model(settings.printer_model)
+
+
 @dataclass
 class Settings:
     """Typed snapshot of the printer/runtime configuration.
@@ -144,7 +166,8 @@ class Settings:
     cert_fingerprint: str | None = None
     orca_slicer: str = ""
     profiles_dir: str = ""
-    printer_model: str = "P1P"
+    #: Empty means "not set": platecli never guesses a printer (see require_printer_model).
+    printer_model: str = ""
     nozzle_size: str = "0.4"
     camera_image: str = "bambu_p1_streamer"
     camera_container_name: str = "bambu_camera"
@@ -190,16 +213,20 @@ class Settings:
             raise ConfigError(f"config 'cert_fingerprint' must be a string, not {type(raw_fp).__name__}.")
         orca_slicer = _expand_path(raw_orca)
         profiles_dir = _expand_path(raw_profiles)
-        raw_model = cfg.get("model", cfg.get("printer_model", "P1P"))
-        # Resolve product names ("A1 mini" -> "A1M"). An unrecognised name is kept
-        # as typed, never replaced with a default: the slicer refuses it by name
+        raw_model = cfg.get("model", cfg.get("printer_model"))
+        # Resolve product names ("A1 mini" -> "A1M"). A missing model stays empty
+        # and an unrecognised name is kept as typed, never replaced with a
+        # default: slicing and print start refuse both (see require_printer_model)
         # rather than producing G-code for a different printer.
-        try:
-            from bambu_cli.config import resolve_printer_model
+        if raw_model is None or (isinstance(raw_model, str) and not raw_model.strip()):
+            printer_model = ""
+        else:
+            try:
+                from bambu_cli.config import resolve_printer_model
 
-            printer_model = resolve_printer_model(raw_model) or str(raw_model).strip().upper()
-        except ImportError:  # pragma: no cover -- config is always importable
-            printer_model = str(raw_model).strip().upper()
+                printer_model = resolve_printer_model(raw_model) or str(raw_model).strip().upper()
+            except ImportError:  # pragma: no cover -- config is always importable
+                printer_model = str(raw_model).strip().upper()
         nozzle_size = str(cfg.get("nozzle", cfg.get("nozzle_size", "0.4")))
         camera_port = normalize_camera_port(cfg.get("camera_port", default_camera_port), default_camera_port)
         host_port = _stream_host_port(camera_port)

@@ -47,6 +47,27 @@ def _reset_runtime_context():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_certificate_probe(monkeypatch):
+    """Keep every test off the LAN: reading a printer's certificate fails at once.
+
+    Setup reads the printer's TLS certificate to pin it. A test that wants a
+    certificate installs its own fake with ``setup_cmd.common.set_fingerprint_probe``
+    (or patches ``bambu_cli.protocols.mqtt.probe_cert_fingerprint``); nothing else
+    may open a connection.
+    """
+    from bambu_cli.protocols import mqtt
+    from bambu_cli.setup_cmd import common
+
+    def _offline(host, port=990, timeout=5):
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(mqtt, "probe_cert_fingerprint", _offline)
+    common.set_fingerprint_probe(None)
+    yield
+    common.set_fingerprint_probe(None)
+
+
+@pytest.fixture(autouse=True)
 def _restore_sim_ftp_files():
     """Snapshot and restore the module-level _SIM_FTP_FILES dict around every test.
 

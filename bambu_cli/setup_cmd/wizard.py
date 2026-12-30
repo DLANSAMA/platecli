@@ -6,17 +6,18 @@ import re
 import socket
 import sys
 import threading
+from typing import Any
 
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.argutils import setup_args_provided as _setup_args_provided
-from bambu_cli.config import MODEL_MAPPING, _access_code_value_problem, get_network_timeout
+from bambu_cli.config import MODEL_MAPPING, _access_code_value_problem, get_network_timeout, resolve_access_code_path
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_NETWORK_ERROR
 from bambu_cli.errors import ConfigError, abort
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
-from bambu_cli.paths import expand_path as _expand_path
 from bambu_cli.setup_cmd.common import (
+    FINGERPRINT_CAPTURE_TIMEOUT_S,
     _build_setup_config,
     _config_path,
     _looks_like_placeholder,
@@ -32,6 +33,8 @@ from bambu_cli.setup_cmd.common import (
     _setup_summary,
     _validate_setup_access_code_file,
     _write_setup_config,
+    announce_fingerprint,
+    capture_cert_fingerprint,
 )
 from bambu_cli.textsafe import display_safe
 from bambu_cli.tlspin import normalize_fingerprint
@@ -307,7 +310,15 @@ def _existing_setup_config():
 
 
 def _same_path(first, second):
-    return bool(first and second) and os.path.abspath(_expand_path(first)) == os.path.abspath(_expand_path(second))
+    """True when two ``access_code_file`` values name the same file (relative ones sit next to config.json)."""
+    if not (first and second):
+        return False
+    from bambu_cli.config import resolve_access_code_path
+
+    path = _config_path()
+    return os.path.abspath(resolve_access_code_path(first, path)) == os.path.abspath(
+        resolve_access_code_path(second, path)
+    )
 
 
 def _warn_if_slicer_missing(orca_slicer, profiles_dir, printer_model=None):
@@ -362,7 +373,9 @@ def _load_existing_access_code(profile):
         return None
     configured_file = profile.get("access_code_file")
     if isinstance(configured_file, str) and configured_file.strip():
-        expanded = _expand_path(configured_file)
+        from bambu_cli.config import resolve_access_code_path
+
+        expanded = resolve_access_code_path(configured_file, _config_path())
         try:
             with open(expanded, encoding="utf-8-sig") as f:
                 candidate = f.read().strip()
@@ -425,6 +438,7 @@ def _cmd_setup_noninteractive(args):
     )
     inherited = existing_profile if same_printer else {}
     rotating_configured_file = False
+    inherited_inline_code = False
     if same_printer:
         ip = ip or existing_profile.get("printer_ip")
         serial = serial or existing_profile.get("serial")
@@ -441,6 +455,7 @@ def _cmd_setup_noninteractive(args):
                 access_code_file = configured_file
             elif inline_code:
                 access_code = inline_code
+                inherited_inline_code = True
         elif access_code and not access_code_file and configured_file:
             access_code_file = configured_file
         # A new code for the file this printer already uses is a rotation, not a
@@ -448,12 +463,15 @@ def _cmd_setup_noninteractive(args):
         rotating_configured_file = bool(access_code and _same_path(access_code_file, configured_file))
         expanded_access_code_file = _validate_setup_access_code_file(args, access_code_file)
 
-    # For named profiles, derive a profile-specific access code file by default
-    # when a secret value is supplied without --access-code-file so sibling
-    # profiles never overwrite each other's credentials.
-    if printer_name is not None and access_code and not access_code_file:
+    # An access code given without --access-code-file goes into a 0600 secret file
+    # next to config.json, never inline. (One inherited from an inline config is
+    # left as it is; `setup --migrate-access-code` moves it.) A named profile gets its own file so
+    # sibling profiles never overwrite each other's credentials.
+    stored_in_new_file = False
+    if access_code and not access_code_file and not inherited_inline_code:
         access_code_file = _default_access_code_file_path(printer_name=printer_name)
         expanded_access_code_file = _validate_setup_access_code_file(args, access_code_file)
+        stored_in_new_file = True
 
     model_value = _namespace_get(args, "model") or inherited.get("model")
 
@@ -473,6 +491,11 @@ def _cmd_setup_noninteractive(args):
         _setup_json_error(args, message, missing=missing)
 
     if expanded_access_code_file and not access_code:
+        from bambu_cli.config import access_code_cwd_hint
+
+        cwd_hint = access_code_cwd_hint(access_code_file, _config_path())
+        if cwd_hint:
+            _setup_json_error(args, cwd_hint, **_setup_path_details(access_code_file=expanded_access_code_file))
         if not os.path.exists(expanded_access_code_file):
             message = f"Access code file not found: {_display_path(expanded_access_code_file)}"
             _setup_json_error(args, message, **_setup_path_details(access_code_file=expanded_access_code_file))
@@ -529,6 +552,7 @@ def _cmd_setup_noninteractive(args):
         )
     except ValueError as exc:
         _setup_json_error(args, str(exc))
+    fingerprint_info = _settle_noninteractive_fingerprint(args, config, inherited, ip)
     # Refuse to silently clobber an existing secret file when both --access-code
     # and --access-code-file are given (the existence check above is skipped in
     # that case). Fails closed on an unreadable existing file too.
@@ -538,7 +562,7 @@ def _cmd_setup_noninteractive(args):
             message = f"{conflict} (pass --force to overwrite, or point --access-code-file at a new path)."
             _setup_json_error(args, message, **_setup_path_details(access_code_file=expanded_access_code_file))
     try:
-        _write_setup_config(
+        written = _write_setup_config(
             config,
             access_code_file_secret=access_code if access_code_file else None,
             printer_name=printer_name,
@@ -551,9 +575,57 @@ def _cmd_setup_noninteractive(args):
             message,
             **_setup_path_details(config_path=_config_path(), access_code_file=expanded_access_code_file),
         )
+    if stored_in_new_file:
+        logger.info(
+            f"   Stored the access code in {_display_path(expanded_access_code_file)} (mode 0600), not in config.json."
+        )
     _warn_if_slicer_missing(orca_slicer, profiles_dir, printer_model=config.get("model"))
     if _namespace_get(args, "json", False):
-        emit_json(_setup_summary(config, printer_name=printer_name))
+        emit_json(_setup_summary(config, printer_name=printer_name, written=written, fingerprint=fingerprint_info))
+
+
+def _settle_noninteractive_fingerprint(args, config, inherited, ip):
+    """Decide the certificate pin for a non-interactive setup and show it.
+
+    An explicit ``--cert-fingerprint``, a pin kept for the same printer, and an
+    explicit ``--insecure-tls`` are never overwritten and need no connection.
+    Otherwise the printer's certificate is read once with a short timeout and
+    pinned on first use. A printer that cannot be reached does not fail setup:
+    it finishes with a warning that no pin was stored.
+    """
+    info: dict[str, Any] = {"fingerprint": None, "source": None, "warnings": []}
+    existing_pin = config.get("cert_fingerprint")
+    if existing_pin:
+        given = bool(_namespace_get(args, "cert_fingerprint"))
+        info["fingerprint"] = existing_pin
+        info["source"] = "given" if given else "kept"
+        announce_fingerprint(existing_pin, captured=False, log=logger)
+        return info
+    if config.get("insecure_tls"):
+        return info
+    timeout = min(float(get_network_timeout(args) or FINGERPRINT_CAPTURE_TIMEOUT_S), FINGERPRINT_CAPTURE_TIMEOUT_S)
+    try:
+        captured = capture_cert_fingerprint(ip, 8883, timeout=timeout)
+        captured = normalize_fingerprint(captured) if captured else None
+    except Exception as exc:  # noqa: BLE001 -- an unreachable printer must not fail setup
+        captured = None
+        reason = _exception_for_message(exc)
+    else:
+        reason = "no certificate was returned"
+    if captured:
+        config["cert_fingerprint"] = captured
+        info["fingerprint"] = captured
+        info["source"] = "captured"
+        announce_fingerprint(captured, captured=True, log=logger)
+        return info
+    warning = (
+        f"No certificate pin was stored: could not read the printer's certificate at {display_safe(str(ip))} "
+        f"({reason}). Connections are not pinned. Run plate setup again when the printer is reachable, "
+        "or pass --cert-fingerprint."
+    )
+    logger.warning(f"⚠️  {warning}")
+    info["warnings"].append(warning)
+    return info
 
 
 def _access_code_file_overwrite_conflict(expanded_access_code_file, new_code):
@@ -884,7 +956,9 @@ def _cmd_setup_interactive(args):
     )
     _validate_setup_access_code_file(args, access_code_file)
     if access_code_file:
-        _confirm_interactive_access_code_file_overwrite(args, _expand_path(access_code_file), access_code)
+        _confirm_interactive_access_code_file_overwrite(
+            args, resolve_access_code_path(access_code_file, _config_path()), access_code
+        )
 
     prev_fingerprint = inherited.get("cert_fingerprint") if isinstance(inherited.get("cert_fingerprint"), str) else None
     try:
@@ -892,17 +966,23 @@ def _cmd_setup_interactive(args):
     except ConfigError:
         prev_fp_norm = None
 
+    fingerprint_info: dict[str, Any] = {"fingerprint": None, "source": None, "warnings": []}
     try:
-        from bambu_cli.protocols.mqtt import probe_cert_fingerprint
-
         logger.info("🔒 Fetching printer TLS certificate fingerprint...")
         # Assumes the printer serves the same certificate on ports 8883 (MQTT),
         # 990 (FTPS), and 6000 (camera) — true for Bambu firmware to date.
-        cert_fingerprint = probe_cert_fingerprint(ip, 8883, timeout=get_network_timeout(args))
+        cert_fingerprint = capture_cert_fingerprint(ip, 8883, timeout=get_network_timeout(args))
     except Exception as e:
         logger.warning(f"⚠️  Could not fetch TLS certificate: {e}")
         logger.warning("   Connections may fail if the fingerprint is required.")
         cert_fingerprint = prev_fingerprint
+        if cert_fingerprint:
+            fingerprint_info.update(fingerprint=cert_fingerprint, source="kept")
+            announce_fingerprint(cert_fingerprint, captured=False, log=logger)
+        else:
+            fingerprint_info["warnings"].append(
+                "No certificate pin was stored: the printer's certificate could not be read."
+            )
     else:
         new_fp_norm = normalize_fingerprint(cert_fingerprint) if cert_fingerprint else None
         if prev_fp_norm and new_fp_norm and new_fp_norm != prev_fp_norm:
@@ -922,8 +1002,10 @@ def _cmd_setup_interactive(args):
                 logger.error("Aborted without replacing the saved TLS certificate fingerprint.")
                 abort("", exit_code=EXIT_CONFIG_ERROR)
         if cert_fingerprint:
-            logger.info(f"   Fingerprint: {cert_fingerprint}")
-            logger.info("   plate saved the printer TLS certificate fingerprint to detect unexpected network changes.")
+            announce_fingerprint(cert_fingerprint, captured=True, log=logger)
+            fingerprint_info.update(fingerprint=cert_fingerprint, source="captured")
+        else:
+            fingerprint_info["warnings"].append("No certificate pin was stored: the printer returned no certificate.")
 
     orca_slicer = existing.get("orca_slicer") or detect_orca_slicer()
     profiles_dir = existing.get("profiles_dir") or detect_profiles_dir()
@@ -942,7 +1024,7 @@ def _cmd_setup_interactive(args):
     except ValueError as exc:
         _setup_json_error(args, str(exc))
     try:
-        _write_setup_config(
+        written = _write_setup_config(
             config,
             access_code_file_secret=access_code if access_code_file else None,
             printer_name=printer_name,
@@ -956,7 +1038,7 @@ def _cmd_setup_interactive(args):
         )
     _warn_if_slicer_missing(orca_slicer, profiles_dir, printer_model=config.get("model"))
     if _namespace_get(args, "json", False):
-        emit_json(_setup_summary(config, printer_name=printer_name))
+        emit_json(_setup_summary(config, printer_name=printer_name, written=written, fingerprint=fingerprint_info))
 
 
 def _cmd_setup(args):
