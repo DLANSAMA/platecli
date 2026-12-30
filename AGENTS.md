@@ -23,16 +23,16 @@ Runs on Linux, macOS, and Windows.
 - Core printer facade is `BambuPrinter` (`bambu_cli/printer.py`, FTPS + MQTT); instantiate via `get_printer()` / `RuntimeContext.printer()`, never by patching module globals. `bambu_cli/bambu.py` is a thin console entrypoint only; `cli.py` is the only module holding `sys.exit` (domain raises `BambuError`/`abort()`). Follow [CONTRIBUTING.md](CONTRIBUTING.md#writing-tests) for DI in tests.
 - **TLS & secrets:** Set `insecure_tls = False` + `cert_fingerprint` (`tlspin.py`, fail-closed). Direct camera grab (port 6000) fails closed on pin mismatch/`SSLError` and refuses to send the access code without a pin. Docker/RTSP camera streamer (no TLS verification) is opt-in only via `camera_allow_streamer`/`--allow-camera-streamer`. `doctor` prints the live fingerprint only when unpinned (or `-v`), redacts LAN IP without `-v`, and never prompts in `--json`/non-TTY mode. Config and `access_code_file` tighten to `0600` on POSIX.
 - **Complete status & held MQTT:** `printer.status()` merges MQTT deltas until `gcode_state`, `mc_percent`, `bed_temper`, and `nozzle_temper` are all present, else raises `PrinterStatusIncomplete` (exit `6`); pass `require_complete=False` for liveness-only probes. Long-lived callers using `hold_mqtt()` must pair with `release_mqtt()` (CI runs `-W error::ResourceWarning`).
-- **Layer boundaries (blocking CI — `scripts/check_layers.py`):** No upward imports (including function-local) and no sideways imports between rank-30 adapters (`protocols/`, `slicer/`, `printables/`). Push shared helpers down to rank 10 (`fsutil.py`, etc.). `ALLOWED` stays empty.
+- **Layer boundaries (blocking CI — `scripts/check_layers.py`):** No upward imports (including function-local) and no sideways imports between rank-30 adapters (`protocols/`, `slicer/`). Push shared helpers down to rank 10 (`fsutil.py`, etc.). `ALLOWED` stays empty.
   ```
   70 cli.py (only sys.exit)             80 bambu.py (__main__ shim)
   50 commands/ interactive/ tui/        45 job/          40 download/ setup_cmd/
-  35 printer.py                         30 protocols/ | slicer/ | printables/  <- no sideways imports
+  35 printer.py                         30 protocols/ | slicer/               <- no sideways imports
   25 cliparse.py                        20 utils config context netsafety ams
   15 mesh/ (pure stdlib geometry)
   10 constants errors paths logging_utils argutils jsonio tlspin fsutil contracts printer_models report_compat
   ```
-- **Sealed adapters:** `bambu_cli.printables.client` is `SEALED` in `check_layers.py`; third-party integrations go behind an adapter that returns typed results (`PrintablesAdapter.resolve()`) and never leaks exceptions (except `KeyboardInterrupt`/`SystemExit`).
+- **Model sites:** `bambu_cli/model_sites.py` (rank 10) lists the sites platecli never fetches from; a link on one is handed back to the user (`manual_download_required`). Do not add a client for any of them.
 - **Generated schemas (blocking CI):** Never hand-edit `docs/schemas/*.json`. Edit frozen dataclasses in `bambu_cli/contracts/` and run `python scripts/gen_schemas.py` (`--check` in CI). Pydantic is dev/build-only (`[test]`, 3.10+); runtime never imports it and `emit_json` stays the redacting serializer.
 - **Derived inventory & typing:** `setuptools`, `scripts/syntax_smoke.py`, and `scripts/cli_help_smoke.py` auto-discover modules/commands — never hand-maintain parallel lists. `mypy -p bambu_cli` checks the entire package with `check_untyped_defs = true` and zero excludes.
 - **MQTT facade:** `protocols/mqtt.py` is a facade over `mqtt_tls`/`mqtt_cmd`/`mqtt_print`/`mqtt_monitor`/`mqtt_session`; put new MQTT logic in those siblings.

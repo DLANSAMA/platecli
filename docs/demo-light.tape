@@ -2,7 +2,7 @@
 #   vhs docs/demo-light.tape
 # Requires: vhs, an installed `plate` in .venv/bin, OrcaSlicer configured,
 # and 3dbenchy.stl in the repo root (the README example model: plate download
-# "https://www.printables.com/model/3161-3d-benchy" --output .). `--sim status` means no
+# "https://example.com/files/3dbenchy.stl" --output .). `--sim status` means no
 # live printer is required (and no real IP/serial can leak); slicing runs
 # against local OrcaSlicer. Delete `3dbenchy_sliced.3mf` afterwards.
 # Styling matches the repo social-preview card (light twin, rounded, traffic lights).

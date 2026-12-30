@@ -301,7 +301,7 @@ If slicing still fails, see
 ```bash
 # Guided: paste a link, answer a few questions, print (asks before starting)
 plate go
-plate go "https://www.printables.com/model/3161-3d-benchy"
+plate go "https://example.com/files/benchy.stl"
 
 # Read-only: check connectivity and printer state (safe, no printer state changes)
 plate status
@@ -314,7 +314,7 @@ For programmatic checks, `plate --json --version` emits JSON version details.
 # Scripted full workflow: download, slice, upload, and START A PHYSICAL PRINT.
 # --confirm is what starts the print; without it job/send still download,
 # slice, and upload, then exit 0 with "status": "uploaded_not_printed".
-plate job "https://www.printables.com/model/3161-3d-benchy" --confirm --json
+plate job "https://example.com/files/benchy.stl" --confirm --json
 ```
 
 ## Guided mode (plate go)
@@ -323,14 +323,14 @@ plate job "https://www.printables.com/model/3161-3d-benchy" --confirm --json
 
 ```bash
 plate go                                                   # prompts for everything
-plate go "https://www.printables.com/model/3161-3d-benchy" # skips the first prompt
+plate go "https://example.com/files/benchy.stl"            # skips the first prompt
 ```
 
 Bare `plate` (no subcommand) on an interactive terminal launches the same wizard. This is a convenience for people who just installed `plate` and typed it to see what happens; it only triggers when **both** stdin and stdout are TTYs and `--json` was not passed. In every non-interactive context — CI, pipes, `subprocess`, `plate | less`, or with `--json` — bare `plate` keeps its previous behavior: print help to stderr and exit `5`.
 
 The wizard walks these steps:
 
-1. **Source** — paste a Printables page, a direct STL/3MF/ZIP link, or a local file path (re-prompts on a bad URL, up to three tries).
+1. **Source** — paste a direct STL/3MF/ZIP link or a local file path (re-prompts on a bad URL, up to three tries). If you paste a link to a model-sharing site, `go` says it does not download from there, offers to open the page in your browser (only if you say yes), then asks for the path of the file you downloaded.
 2. **Printer** — shows the configured printer and asks you to confirm it. If no printer is configured yet, it offers to run `plate setup` for you first.
 3. **Material** — `PLA` / `PETG` / `ABS` / `TPU`. Each preset carries the correct nozzle and bed temperatures. If your printer has an AMS, the currently-loaded filament is detected and offered as the default (marked *(detected in AMS)*); if that read fails for any reason, it falls back to `PLA` without slowing you down.
 4. **Quality** — `draft` / `standard` / `fine` (mapping to OrcaSlicer's 0.28 / 0.20 / 0.12 mm profiles). The 2025 printers have no 0.28 mm preset, so `draft` picks the coarsest of the 0.28 and 0.24 mm presets the model has, which is 0.24 mm there. Their 0.12 mm preset is called "High Quality" (the H2D and H2D Pro call it "Fine"); `plate` finds a preset by its layer height.
@@ -670,7 +670,9 @@ If the file, the printer or any slicing or print option changed in between, the 
 ## Features in depth
 
 - **Jobs & URL support** — Use `job` when an agent or user gives either a website URL or a local file path. It handles everything in one shot.
-- **Printables downloads** — platecli fetches files from Printables *on your behalf*, from your own machine and network — the same file you would get by clicking Download. It identifies itself honestly as `platecli/<version>`, keeps at least one second between requests to the same host, and honors `Retry-After`. Your use is subject to [Printables' terms of service](https://www.printables.com/legal/terms-of-use) and to the individual model's own licence (often a Creative Commons variant with attribution, non-commercial, or no-derivatives conditions). platecli grants you no rights to any downloaded model — check the licence on the model page before printing, remixing, redistributing, or selling. The Printables API used for resolution is undocumented and may change or stop working without notice.
+- **Model-site links are handed back** — platecli does not download from Printables, MakerWorld, Thingiverse, Thangs, Cults, MyMiniFactory or Creality Cloud (or any subdomain of them), and never sends them a request. `download`, `job` and `send` (also with `--dry-run` or `--list-files`) stop before any network access with exit `5` and `"detail": {"cause": "manual_download_required", "site": ..., "page_url": ...}`. Open the page in your browser, download the file there, and run `plate job <path of the downloaded file>`. A redirect that lands on one of these sites is refused the same way. Check the model's licence on its page before printing, remixing, redistributing or selling.
+- **Honest, polite downloads** — a download from a direct link sends one identifying `User-Agent`, `platecli/<version> (+https://github.com/DLANSAMA/platecli)`, on every request and every redirect, and no browser-style headers. It keeps at least one second between requests to the same host and honors `Retry-After` on a 503. A 401, 403 or 429 is a refusal: platecli does not retry or try another way, and says so (a 429 shows the `Retry-After` value when the server sent one). An address that answers with a web page is refused with "the address is a web page, not a file"; platecli does not read pages for links. A redirect from https to http is refused. Private and loopback addresses stay blocked on every hop unless you pass `--allow-private-ips`.
+- **Download deadline** — a whole download may take at most the 60 second network timeout plus the time the size limit needs at 128 KiB/s. With the default 2048 MB limit that is about 4.7 hours; with `--max-download-mb 100` it is about 13 minutes. A server that is slower fails with exit `2` and `"detail": {"cause": "download_deadline"}`, and the partial file is removed.
 - **Safe extraction** — ZIP archives containing model files are fully supported. Existing files are kept safe by creating a numbered sibling such as `model-1.stl`. URL downloads and ZIP extraction have a 2048 MB safety limit, adjustable via `--max-download-mb`.
 - **Modularity** — Run steps individually using `download`, `slice`, `upload`, or `print`.
 - **Safety first** — `print`, `pause`, `resume`, `stop`, `delete`, `ams change`, `ams retry-load`, raw `gcode`, and `config remove` refuse without `--confirm` (exit code `5`). `job` / `send` without `--confirm` still upload and exit `0` with `"status": "uploaded_not_printed"`; only the print step is withheld.
