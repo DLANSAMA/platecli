@@ -20,6 +20,10 @@ from bambu_cli.utils import get_sequence_id
 _REQUIRED_STATUS_KEYS = ("gcode_state", "mc_percent", "bed_temper", "nozzle_temper")
 TERMINAL_GCODE_STATES = frozenset({"FINISH", "FAILED", "STOP", "IDLE"})
 
+#: States in which a new print may be started. Anything else, including a state
+#: this version does not know, means "busy".
+READY_GCODE_STATES = TERMINAL_GCODE_STATES
+
 
 def decode_report(msg):
     """Parse an MQTT payload into a dict, or None for anything else.
@@ -193,6 +197,12 @@ def send_command(
             _connect(printer, client)
             client.loop_start()
             acked = publish_done.wait(timeout)
+        except KeyboardInterrupt:
+            # Nothing may be re-sent, and "cancelled" would be untrue: the
+            # command has already been handed to the connection.
+            if published[0]:
+                raise _unconfirmed(timeout, interrupted=True) from None
+            raise
         except (OSError, ssl.SSLError) as e:
             tls_err = classify_tls_error(e, transport="mqtt", during_connect=not published[0])
             if tls_err is not None:
@@ -223,15 +233,19 @@ def send_command(
     return False
 
 
-def _unconfirmed(timeout):
+def _unconfirmed(timeout, *, interrupted=False):
     """The error for a command that went out without an acknowledgement."""
     from bambu_cli.errors import CommandUnconfirmed
 
     next_command = build_next_command(["status", "--json"], ctx=get_current())
     status_cmd = format_plate_command(next_command, include_json=False)
+    why = (
+        "but you interrupted the wait for the printer's answer"
+        if interrupted
+        else f"but the printer did not acknowledge it within {timeout:g}s"
+    )
     return CommandUnconfirmed(
-        f"The command was sent, but the printer did not acknowledge it within {timeout:g}s. "
-        f"It may already have run; check `{status_cmd}` before sending it again.",
+        f"The command was sent, {why}. It may already have run; check `{status_cmd}` before sending it again.",
         extra={"sent": True, "acknowledged": False},
         next_command=next_command,
     )
@@ -389,7 +403,7 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True, fresh
             "Printer returned only partial status updates, never a full snapshot "
             f"(missing {', '.join(missing)}). It may be busy mid-print; retry the command.",
             detail={"missing_keys": missing, "received_keys": sorted(partial)},
-            next_command="plate status",
+            next_command=["plate", "status", "--json"],
         )
     return None
 

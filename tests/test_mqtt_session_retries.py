@@ -3,13 +3,14 @@
 import json
 import ssl
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from bambu_cli.errors import BambuError, CommandUnconfirmed, TLSError
-from bambu_cli.protocols.mqtt_session import MqttSession, _PrintAckCollector
+from bambu_cli.protocols.mqtt_session import MqttSession, PrintAckCollector
 
 
 def test_get_status_retries_on_connection_timeout():
@@ -424,7 +425,7 @@ def test_print_ack_collector_developer_on_and_on_message_exception_catch():
         session.close()
 
     # _on_message catches collector exceptions and logs warning
-    bad_collector = MagicMock(spec=_PrintAckCollector)
+    bad_collector = MagicMock(spec=PrintAckCollector)
     bad_collector.handle_print_report.side_effect = RuntimeError("collector boom")
     session._print_ack_collector = bad_collector
     with patch("bambu_cli.protocols.mqtt_session.logger") as mock_logger:
@@ -759,6 +760,7 @@ def test_session_internal_edge_cases_and_get_status_close_paths():
     class _TimeoutThenPopulateEvent:
         def wait(self, _timeout=None):
             s_late_full._print_state.update(full_state)
+            s_late_full._print_state_at = time.monotonic()
             return False
 
         def set(self):

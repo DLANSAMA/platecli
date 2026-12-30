@@ -270,13 +270,14 @@ class TestBambuDryRun(unittest.TestCase):
         # Layout probe already answered (no FTP round-trip in these tests).
         printer.storage_layout = MagicMock(return_value="/model/")
         mock_get_printer.return_value = printer
-        mock_get_status.return_value = {"status": "idle"}
+        mock_get_status.return_value = {"gcode_state": "IDLE"}
 
         # Should not raise SystemExit
         cmd_print(args)
 
         mock_ftp.nlst.assert_called_once_with("/model/")
-        mock_get_status.assert_called_once()
+        # Once to prove the connection, once for the state a real start would be refused on.
+        assert mock_get_status.call_count == 2
 
 
 class TestBambuSimulation(unittest.TestCase):

@@ -19,7 +19,7 @@ import pytest
 
 from bambu_cli.errors import CommandUnconfirmed
 
-from bambu_cli.errors import BambuError
+from bambu_cli.errors import BambuError, PrinterError
 from bambu_cli.printer import BambuPrinter
 from bambu_cli.protocols import mqtt as mqtt_mod
 from bambu_cli.protocols import mqtt_monitor as monitor_mod
@@ -93,7 +93,8 @@ def test_monitor_bad_json_and_generic_handler_error(capsys):
         patch.object(mqtt_mod, "_mqtt_connect"),
         patch("sys.stdout.isatty", return_value=False),
     ):
-        mqtt_mod.monitor_status(args, printer)
+        with pytest.raises(PrinterError):
+            mqtt_mod.monitor_status(args, printer)
     out = capsys.readouterr().out
     assert "STOP" in out or "terminal" in out
 
@@ -359,7 +360,7 @@ def test_implicit_ftps_connect_cleanup_on_wrap_failure():
 
 def test_implicit_ftps_data_channel_pin_mismatch_closes():
     from bambu_cli.protocols.ftps import ImplicitFTPS
-    from bambu_cli.errors import BambuError
+    from bambu_cli.errors import BambuError, PrinterError
 
     ftp = ImplicitFTPS()
     ftp.host = "192.168.1.1"
@@ -804,6 +805,7 @@ def test_mqtt_facade_all_is_frozen():
         "_status_event",
         "MqttSession",
         "create_mqtt_client",
+        "ensure_ready_to_print",
         "execute_print_command",
         "get_status",
         "get_version",

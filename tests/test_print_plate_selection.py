@@ -81,6 +81,9 @@ def test_print_command_sends_the_plate(monkeypatch):
 class _FakePrinter:
     """The slice of BambuPrinter cmd_print needs: the project_file url."""
 
+    def status(self, **_kw):
+        return {"gcode_state": "IDLE"}
+
     def storage_layout(self, timeout=None, ftp=None):
         return "/model/"
 

@@ -116,7 +116,7 @@ def cmd_print(args, ctx=None):
     plate = getattr(args, "plate", None)
     plate = plate if isinstance(plate, int) and not isinstance(plate, bool) and plate >= 1 else 1
     printer = ctx.printer()
-    from bambu_cli.protocols.mqtt import execute_print_command
+    from bambu_cli.protocols.mqtt import ensure_ready_to_print, execute_print_command
 
     if dry_run:
         execute_print_command(
@@ -126,6 +126,7 @@ def cmd_print(args, ctx=None):
             dry_run=True,
             network_timeout=get_network_timeout(args),
         )
+        ensure_ready_to_print(printer, basename)
     else:
         model = get_model(ctx.settings.printer_model)
         payload = generate_print_payload(
@@ -150,12 +151,15 @@ def cmd_print(args, ctx=None):
                 f"⚠️  Starting a plain .gcode file over LAN is not verified on Bambu firmware. If {basename} "
                 "does not start, print a sliced .3mf instead or start the file from the printer's screen."
             )
+        # Last thing before the start, so the answer is as recent as it can be.
+        before = ensure_ready_to_print(printer, basename)
         execute_print_command(
             printer,
             payload,
             basename,
             dry_run=False,
             command_timeout=get_command_timeout(args),
+            baseline_error=before.get("print_error"),
         )
     if bool(_namespace_get(args, "json", False)):
         from bambu_cli.contracts import Print

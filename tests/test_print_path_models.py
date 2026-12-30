@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import threading
 import time
 from dataclasses import replace
@@ -79,18 +80,30 @@ def dual_message(short_name):
 # --- print-start payload ------------------------------------------------------
 
 
+def _pin_id(payload):
+    """The payload with its random nine-digit sequence_id replaced by ``"0"``."""
+    pinned, count = re.subn(r'"sequence_id": "[1-9]\d{8}"', '"sequence_id": "0"', payload)
+    assert count == 1
+    return pinned
+
+
+def test_each_print_start_has_its_own_sequence_id():
+    ids = {json.loads(generate_print_payload("a.3mf"))["print"]["sequence_id"] for _ in range(20)}
+    assert len(ids) == 20
+
+
 def test_p1p_payload_is_pinned_byte_for_byte():
-    assert generate_print_payload("Cube Test.gcode.3mf") == P1P_PAYLOAD
-    assert generate_print_payload("Cube Test.gcode.3mf", model=get_model("P1P")) == P1P_PAYLOAD
+    assert _pin_id(generate_print_payload("Cube Test.gcode.3mf")) == P1P_PAYLOAD
+    assert _pin_id(generate_print_payload("Cube Test.gcode.3mf", model=get_model("P1P"))) == P1P_PAYLOAD
 
 
 @pytest.mark.parametrize("model", SDCARD_MODELS, ids=lambda m: m.key)
 def test_sdcard_models_keep_todays_payload(model):
-    assert generate_print_payload("Cube Test.gcode.3mf", model=model) == P1P_PAYLOAD
+    assert _pin_id(generate_print_payload("Cube Test.gcode.3mf", model=model)) == P1P_PAYLOAD
 
 
 def test_unknown_model_keeps_todays_payload():
-    assert generate_print_payload("Cube Test.gcode.3mf", model=get_model("NOT-A-PRINTER")) == P1P_PAYLOAD
+    assert _pin_id(generate_print_payload("Cube Test.gcode.3mf", model=get_model("NOT-A-PRINTER"))) == P1P_PAYLOAD
 
 
 @pytest.mark.parametrize("model", FTP_MODELS, ids=lambda m: m.key)

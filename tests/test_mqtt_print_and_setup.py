@@ -528,6 +528,7 @@ def test_cmd_pause_success(capsys):
     args = Namespace(json=True, confirm=True)
     printer = MagicMock()
     printer.send_command.return_value = True
+    printer.status.return_value = {"gcode_state": "PAUSE"}
     with (
         patch("bambu_cli.commands.device.RuntimeContext.for_request") as fr,
         patch("bambu_cli.commands.device.get_sequence_id", return_value="1"),
@@ -983,7 +984,7 @@ def test_execute_print_timeout_boundary_honors_developer_off_and_print_error():
         with (
             patch.object(mqtt_mod, "create_mqtt_client", return_value=client),
             patch.object(mqtt_mod, "_mqtt_connect"),
-            patch("bambu_cli.protocols.mqtt_print.threading.Event", _WakeFalseEvent),
+            patch("bambu_cli.protocols.print_ack.threading.Event", _WakeFalseEvent),
             pytest.raises(BambuError) as exc_info,
         ):
             mqtt_mod.execute_print_command(printer, "{}", "x.3mf", dry_run=False, command_timeout=1)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import types
 
 from bambu_cli.protocols import mqtt_print, mqtt_tls
@@ -196,7 +197,7 @@ def test_oneshot_print_rejects_non_string_failure_results_and_defers_wake_until_
     printer = _test_printer(simulation_mode=False)
     monkeypatch.setattr(mqtt_print, "DEVELOPER_MODE_ACK_GRACE_S", 0.0)
     wake_events: list[tuple[bool, bool]] = []
-    real_event_cls = mqtt_print.threading.Event
+    real_event_cls = threading.Event
     created_events: list[object] = []
 
     class _CheckingEvent:
@@ -222,7 +223,7 @@ def test_oneshot_print_rejects_non_string_failure_results_and_defers_wake_until_
     same_msg_client = _ReplyClient(
         [{"print": {"fun": f"{0x20000000:08x}", "command": "project_file", "result": "success"}}]
     )
-    with patch("bambu_cli.protocols.mqtt_print.threading.Event", _CheckingEvent):
+    with patch("bambu_cli.protocols.print_ack.threading.Event", _CheckingEvent):
         mqtt_print.execute_print_command(
             printer,
             '{"print": {"command": "project_file"}}',

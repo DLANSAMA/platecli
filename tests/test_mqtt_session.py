@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -243,6 +244,7 @@ def test_session_returns_cached_complete_when_pushall_silent():
     session = _held(printer, factory)
     assert session.ensure_connected(1)
     session._print_state.update(_FULL)
+    session._print_state_at = time.monotonic()
     result = get_status(printer, timeout=0.01, retries=0)
     assert result is not None
     assert result["gcode_state"] == "IDLE"
@@ -302,6 +304,7 @@ def test_ready_snapshot_rejects_empty_and_incomplete():
     assert session.ensure_connected(1)
     assert session._ready_snapshot(require_complete=True) is None
     session._print_state.update({"wifi_signal": "-40dBm"})
+    session._print_state_at = time.monotonic()
     assert session._ready_snapshot(require_complete=True) is None
     assert session._ready_snapshot(require_complete=False) == {"wifi_signal": "-40dBm"}
     printer.release_mqtt()
@@ -590,7 +593,7 @@ def test_send_print_command_socket_error_after_publish_aborts_unconfirmed_and_re
     from bambu_cli.constants import EXIT_NETWORK_ERROR
     from bambu_cli.errors import BambuError
     from bambu_cli.protocols import mqtt_print
-    from bambu_cli.protocols.mqtt_session import _PrintAckCollector
+    from bambu_cli.protocols.print_ack import PrintAckCollector
 
     clients: list[_PrintBrokerClient] = []
 
@@ -613,10 +616,10 @@ def test_send_print_command_socket_error_after_publish_aborts_unconfirmed_and_re
     session = _held(printer, factory)
     try:
         assert session.ensure_connected(1)
-        real_col = _PrintAckCollector()
+        real_col = PrintAckCollector()
         real_col.wake = _ErrorAfterPublishWake()  # type: ignore[assignment]
         with (
-            patch("bambu_cli.protocols.mqtt_session._PrintAckCollector", return_value=real_col),
+            patch("bambu_cli.protocols.mqtt_session.PrintAckCollector", return_value=real_col),
             pytest.raises(BambuError) as caught,
         ):
             mqtt_print.execute_print_command(printer, _PRINT_PAYLOAD, "cube.3mf", command_timeout=0.2)
@@ -978,7 +981,7 @@ def test_close_interrupting_print_raises_command_unconfirmed_without_dev_mode_hi
     assert exc.exit_code == EXIT_TIMEOUT
     assert exc.extra["sent"] is True
     assert exc.extra["acknowledged"] is False
-    assert "closed while waiting" in str(exc)
+    assert "wait for its answer was interrupted" in str(exc)
     assert "Developer Mode" not in str(exc)
 
 
@@ -1037,7 +1040,7 @@ def test_send_print_command_timeout_boundary_honors_developer_off_and_print_erro
     import threading
     from unittest.mock import patch
 
-    from bambu_cli.protocols.mqtt_session import _PrintAckCollector
+    from bambu_cli.protocols.print_ack import PrintAckCollector
 
     for reply, expected_attr, expected_val in (
         ({"print": {"fun": f"{0x20000000:08x}"}}, "developer_off", True),
@@ -1064,8 +1067,8 @@ def test_send_print_command_timeout_boundary_honors_developer_off_and_print_erro
                 def wait(self, _timeout=None):
                     return False
 
-            with patch("bambu_cli.protocols.mqtt_session._PrintAckCollector") as mock_col_cls:
-                real_col = _PrintAckCollector()
+            with patch("bambu_cli.protocols.mqtt_session.PrintAckCollector") as mock_col_cls:
+                real_col = PrintAckCollector()
                 real_col.wake = _FalseWaitWake()  # type: ignore[assignment]
                 mock_col_cls.return_value = real_col
                 res = session.send_print_command(_PRINT_PAYLOAD, timeout=0.1)
@@ -1449,11 +1452,11 @@ def test_print_ack_collector_result_types_and_deferred_wake():
     from bambu_cli.constants import EXIT_PRINTER_ERROR
     from bambu_cli.errors import BambuError
     from bambu_cli.protocols import mqtt_print
-    from bambu_cli.protocols.mqtt_session import _PrintAckCollector
+    from bambu_cli.protocols.print_ack import PrintAckCollector
 
     # 1) result=False is an explicit rejection; unknown non-string non-bool values (-1, 0, {})
     #    route to unconfirmed (neither ack_ok nor reject_reason, and NOT printed=False).
-    col_false = _PrintAckCollector()
+    col_false = PrintAckCollector()
     col_false.handle_print_report({"command": "project_file", "result": False}, {})
     assert col_false.ack_ok is False
     assert col_false.reject_reason == "False"
@@ -1461,7 +1464,7 @@ def test_print_ack_collector_result_types_and_deferred_wake():
     assert col_false.wake.is_set() is True
 
     # Reason field still takes precedence on explicit rejection.
-    col_reason = _PrintAckCollector()
+    col_reason = PrintAckCollector()
     col_reason.handle_print_report({"command": "project_file", "result": False, "reason": "busy"}, {})
     assert col_reason.ack_ok is False
     assert col_reason.reject_reason == "busy"
@@ -1469,7 +1472,7 @@ def test_print_ack_collector_result_types_and_deferred_wake():
     # Unknown non-string non-bool values set neither ack_ok nor reject_reason,
     # and record unrecognized_result as repr(result).
     for unknown_result in (-1, 0, {}):
-        col_unk = _PrintAckCollector()
+        col_unk = PrintAckCollector()
         col_unk.handle_print_report({"command": "project_file", "result": unknown_result}, {})
         assert col_unk.ack_ok is False
         assert col_unk.reject_reason is None
@@ -1526,13 +1529,13 @@ def test_print_ack_collector_result_types_and_deferred_wake():
 
     # 2) Valid non-rejecting result values: None, True, "", "success".
     for ok_result in (None, True, "", "   ", "success", "SUCCESS"):
-        col_ok = _PrintAckCollector()
+        col_ok = PrintAckCollector()
         col_ok.handle_print_report({"command": "project_file", "result": ok_result}, {})
         assert col_ok.ack_ok is True
         assert col_ok.reject_reason is None
 
     # 3) developer_off + ack_ok in the SAME message: wake.set() must fire AFTER ack_ok and command_accepted.
-    col_same = _PrintAckCollector()
+    col_same = PrintAckCollector()
     observed_at_wake: list[tuple[bool, bool]] = []
     orig_wake_set = col_same.wake.set
 
@@ -1548,7 +1551,7 @@ def test_print_ack_collector_result_types_and_deferred_wake():
     assert observed_at_wake == [(True, True)]
 
     # 4) developer_off + print_error in the SAME message: wake.set() fires AFTER print_error and command_accepted.
-    col_err = _PrintAckCollector()
+    col_err = PrintAckCollector()
     observed_err_wake: list[tuple[object, bool]] = []
     orig_err_wake = col_err.wake.set
 

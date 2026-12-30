@@ -1,6 +1,13 @@
 """Print command: the physical-action path and its --confirm gate."""
 
 from tests.bambu_test_base import *  # noqa: F401,F403
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _idle_printer(monkeypatch):
+    """These tests are about the payload; the busy check has its own (test_print_ready_check.py)."""
+    monkeypatch.setattr("bambu_cli.protocols.mqtt.ensure_ready_to_print", lambda *_a, **_k: {"gcode_state": "IDLE"})
 
 
 class TestBambuCmdPrint(unittest.TestCase):
@@ -263,6 +270,7 @@ class TestBambuCmdPrint(unittest.TestCase):
             "test.gcode",
             dry_run=False,
             command_timeout=float(COMMAND_TIMEOUT),
+            baseline_error=None,
         )
 
 
@@ -726,7 +734,7 @@ def test_cmd_print_confirm_forwards_command_and_network_timeouts():
         cmd_print(args, ctx=ctx)
 
     printer.print_url.assert_called_once_with("model.gcode.3mf", model=get_model("P1S"), timeout=12.5)
-    mock_execute.assert_called_once_with(printer, "{}", "model.gcode.3mf", dry_run=False, command_timeout=75.0)
+    mock_execute.assert_called_once_with(printer, "{}", "model.gcode.3mf", dry_run=False, command_timeout=75.0, baseline_error=None)
 
 
 def test_cmd_print_confirm_uses_config_timeouts_when_cli_flags_omitted():
@@ -757,4 +765,4 @@ def test_cmd_print_confirm_uses_config_timeouts_when_cli_flags_omitted():
         cmd_print(args, ctx=ctx)
 
     printer.print_url.assert_called_once_with("model.gcode.3mf", model=get_model("P1S"), timeout=18.0)
-    mock_execute.assert_called_once_with(printer, "{}", "model.gcode.3mf", dry_run=False, command_timeout=95.0)
+    mock_execute.assert_called_once_with(printer, "{}", "model.gcode.3mf", dry_run=False, command_timeout=95.0, baseline_error=None)
