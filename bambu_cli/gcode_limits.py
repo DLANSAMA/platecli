@@ -134,7 +134,9 @@ _MESSAGE_CODES = frozenset({"117", "118"})
 # that matches must then pass the strict grammar in ``_strict_heater_line``.
 # One source for the string check and the byte prefilter that scans whole files.
 _SEP = r"[ \t\x0b\x0c.+\-]*"
-_LOOSE_HEATER_SOURCE = r"[Mm][ \t\x0b\x0c.+\-0]*1" + _SEP + r"(?:0" + _SEP + r"[49]|4" + _SEP + r"[01]|9" + _SEP + r"[01])(?![0-9])"
+_LOOSE_HEATER_SOURCE = (
+    r"[Mm][ \t\x0b\x0c.+\-0]*1" + _SEP + r"(?:0" + _SEP + r"[49]|4" + _SEP + r"[01]|9" + _SEP + r"[01])(?![0-9])"
+)
 _LOOSE_HEATER = re.compile(_LOOSE_HEATER_SOURCE, re.ASCII)
 _HEATER_CODE = re.compile(_LOOSE_HEATER_SOURCE.encode("ascii"))
 # Used when a chunk contains '(' so lines with parenthesized comments between M and
@@ -370,6 +372,7 @@ def heater_problem(gcode):
             or _LOOSE_HEATER.search(_strip_paren_comments(code, sep="")[0]) is not None
         )
     ):
+        problem: str | None
         if paren_comments:
             heater, problem = None, "A heater command must not contain parentheses; write it as M104 S220."
         else:

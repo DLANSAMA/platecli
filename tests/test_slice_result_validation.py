@@ -65,7 +65,11 @@ def test_a_huge_plate_number_in_a_member_name_does_not_raise(tmp_path):
 def test_a_package_with_only_a_long_numbered_plate_is_not_sliced(tmp_path):
     path = _zip(
         tmp_path / "long_only.3mf",
-        {"[Content_Types].xml": "<Types/>", "3D/3dmodel.model": "<model/>", f"Metadata/plate_{LONG_NUMBER}.gcode": "G28\n"},
+        {
+            "[Content_Types].xml": "<Types/>",
+            "3D/3dmodel.model": "<model/>",
+            f"Metadata/plate_{LONG_NUMBER}.gcode": "G28\n",
+        },
     )
     assert sliced_plates(path) == []
     assert is_3mf_sliced(path) is False

@@ -25,7 +25,6 @@ class Estimate:
     grams: float | None
 
 
-
 def sliced_plates(path: str) -> list[int]:
     """Plate numbers that have sliced G-code in a .3mf (``Metadata/plate_<n>.gcode``).
 
@@ -201,11 +200,7 @@ def read_3mf_estimate(path: str, plate: int | None = None) -> Estimate:
             # Fallback: gcode members under Metadata/, in plate order.  Keep
             # trying later plates if an earlier one carries no usable header.
             if plate is not None:
-                gcode_members = [
-                    n
-                    for n in gcode_members
-                    if plate_number(n) == plate
-                ]
+                gcode_members = [n for n in gcode_members if plate_number(n) == plate]
             if gcode_members:
                 gcode_members.sort(key=_gcode_member_sort_key)
                 for n in gcode_members:

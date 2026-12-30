@@ -435,8 +435,7 @@ def test_timeout_kills_whole_process_group(orca_env, tmp_path, monkeypatch):
     # full duration. Killing the group frees the pipes immediately, so the call
     # returns far sooner than the child's sleep — assert we did not wait it out.
     assert elapsed < child_sleep - 5, (
-        f"timeout handling blocked {elapsed:.1f}s (~child sleep); "
-        "the process group was not killed"
+        f"timeout handling blocked {elapsed:.1f}s (~child sleep); the process group was not killed"
     )
 
 
@@ -531,7 +530,10 @@ def test_real_orca_headless_noise_does_not_fail_a_good_slice(orca_env, noise):
 def test_an_error_level_line_fails_the_slice_even_though_the_output_exists(orca_env):
     from bambu_cli.errors import SliceError
 
-    noise = REAL_ORCA_NOISE_A1 + "[2026-12-30 16:59:44.000000] [0x1] [error]   Failed to slice plate 1: object is too tall\n"
+    noise = (
+        REAL_ORCA_NOISE_A1
+        + "[2026-12-30 16:59:44.000000] [0x1] [error]   Failed to slice plate 1: object is too tall\n"
+    )
     with pytest.raises(SliceError) as ei:
         orca_env("success", ORCA_STUB_STDERR=noise)
     assert ei.value.extra["slicer_output"] == ["Failed to slice plate 1: object is too tall"]

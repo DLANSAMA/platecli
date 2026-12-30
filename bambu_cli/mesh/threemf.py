@@ -25,6 +25,7 @@ from bambu_cli.mesh.formats import MAX_MODEL_FILE_BYTES
 from bambu_cli.mesh.geometry import IDENTITY, MAX_TRIANGLES, Matrix, Mesh, MeshError, Vec3, apply, matmul
 from bambu_cli.ziputil import (
     DEFAULT_CHUNK_BYTES,
+    MAX_3MF_PART_BYTES,
     ZIP_READ_ERRORS,
     BoundedZipStream,
     ZipBudget,
@@ -46,6 +47,16 @@ _UNITS_MM = {
 _MAX_COMPONENT_DEPTH = 16
 _MAX_COMPONENT_VISITS = 100_000
 _MAX_RELS_BYTES = 1024 * 1024
+_MAX_SETTINGS_BYTES = 16 * 1024 * 1024
+# Element caps counted while a model part is parsed, so a small archive cannot
+# make the parser build millions of records before anything else looks at them.
+_MAX_OBJECTS = 100_000
+_MAX_COMPONENTS = 100_000
+_MAX_BUILD_ITEMS = 10_000
+# 3MF object types that are real geometry (the slicer imports these two as well).
+_GEOMETRY_OBJECT_TYPES = frozenset({None, "model", "other"})
+# The only part subtype in the project settings that is printed geometry.
+_MODEL_PART_SUBTYPE = "normal_part"
 
 Affine = tuple[Matrix, Vec3]
 IDENTITY_AFFINE: Affine = (IDENTITY, (0.0, 0.0, 0.0))
@@ -91,11 +102,26 @@ def _fmt(v: float) -> str:
 
 @dataclass
 class _Object:
-    xs: list[float] = field(default_factory=list)
-    ys: list[float] = field(default_factory=list)
-    zs: list[float] = field(default_factory=list)
-    tris: list[int] = field(default_factory=list)
+    xs: array[float] = field(default_factory=lambda: array("d"))
+    ys: array[float] = field(default_factory=lambda: array("d"))
+    zs: array[float] = field(default_factory=lambda: array("d"))
+    tris: array[int] = field(default_factory=lambda: array("q"))
     components: list[tuple[str, str, Affine]] = field(default_factory=list)
+    kind: str | None = None  # the 3MF ``type`` attribute; None when absent
+
+
+@dataclass
+class _ParseCounts:
+    """What may still be read from every model part together."""
+
+    vertices: int
+    objects: int
+    components: int
+    items: int
+
+    @classmethod
+    def full(cls) -> _ParseCounts:
+        return cls(MAX_TRIANGLES * 3, _MAX_OBJECTS, _MAX_COMPONENTS, _MAX_BUILD_ITEMS)
 
 
 @dataclass
@@ -211,9 +237,10 @@ def _root_model_path(zf: zipfile.ZipFile, *, budget: ZipBudget | None = None) ->
 class _PartParser:
     """Streams one ``.model`` part into ``_Object`` records."""
 
-    def __init__(self, part: str, budget: list[int]) -> None:
+    def __init__(self, part: str, budget: list[int], counts: _ParseCounts | None = None) -> None:
         self.part = part
         self.budget = budget  # [triangles still allowed], shared across parts
+        self.counts = counts if counts is not None else _ParseCounts.full()
         self.objects: dict[str, _Object] = {}
         self.items: list[BuildItem] = []
         self.unit = "millimeter"
@@ -221,6 +248,7 @@ class _PartParser:
         self._in_build = False
         self._parser: expat.XMLParserType | None = None
         self._flush_triangles: Callable[[], None] | None = None
+        self._flush_vertices: Callable[[], None] | None = None
 
     def _enter_vertices(self, parser: expat.XMLParserType, name: str, obj: _Object) -> None:
         prefix, sep, _ = name.rpartition(":")
@@ -232,9 +260,22 @@ class _PartParser:
         is_finite = math.isfinite
         part = self.part
         start_handler = self.start
+        counts = self.counts
+        remaining = counts.vertices
+
+        def flush() -> None:
+            counts.vertices = remaining
+
+        self._flush_vertices = flush
 
         def vertex_start(tag_name: str, attrs: dict[str, str]) -> None:
+            nonlocal remaining
             if tag_name == vertex_tag or _local(tag_name) == "vertex":
+                remaining -= 1
+                if remaining < 0:
+                    raise MeshError(
+                        f"The 3MF has more than {MAX_TRIANGLES * 3:,} vertices; platecli will not orient a mesh that large."
+                    )
                 try:
                     x = to_float(attrs["x"])
                     y = to_float(attrs["y"])
@@ -247,6 +288,8 @@ class _PartParser:
                 ys_append(y)
                 zs_append(z)
                 return
+            counts.vertices = remaining
+            self._flush_vertices = None
             parser.StartElementHandler = start_handler
             start_handler(tag_name, attrs)
 
@@ -285,9 +328,14 @@ class _PartParser:
                     raise MeshError(
                         f"The 3MF has more than {MAX_TRIANGLES:,} triangles; platecli will not orient a mesh that large."
                     )
-                tris_append(v1)
-                tris_append(v2)
-                tris_append(v3)
+                try:
+                    tris_append(v1)
+                    tris_append(v2)
+                    tris_append(v3)
+                except OverflowError as exc:  # an index too big for a 64-bit array
+                    budget[0] = remaining
+                    self._flush_triangles = None
+                    raise MeshError(f"Malformed triangle in {part}.") from exc
                 return
             budget[0] = remaining
             self._flush_triangles = None
@@ -295,6 +343,13 @@ class _PartParser:
             start_handler(tag_name, attrs)
 
         parser.StartElementHandler = triangle_start
+
+    def _spend(self, field_name: str, label: str) -> None:
+        left = getattr(self.counts, field_name) - 1
+        setattr(self.counts, field_name, left)
+        if left < 0:
+            limit = {"objects": _MAX_OBJECTS, "components": _MAX_COMPONENTS, "items": _MAX_BUILD_ITEMS}[field_name]
+            raise MeshError(f"The 3MF has more than {limit:,} {label}; platecli will not orient a model this complex.")
 
     def start(self, name: str, attrs: dict[str, str]) -> None:
         tag = _local(name)
@@ -308,12 +363,14 @@ class _PartParser:
             obj_id = _attr(attrs, "id")
             if obj_id is None:
                 raise MeshError(f"An object in {self.part} has no id.")
-            self._current = _Object()
+            self._spend("objects", "objects")
+            self._current = _Object(kind=_attr(attrs, "type"))
             self.objects[obj_id] = self._current
         elif tag == "component" and obj is not None:
             ref = _attr(attrs, "objectid")
             if ref is None:
                 raise MeshError(f"A component in {self.part} has no objectid.")
+            self._spend("components", "components")
             path = _attr(attrs, "path")
             target = path.lstrip("/") if path else self.part
             obj.components.append((target, ref, parse_transform(_attr(attrs, "transform"))))
@@ -334,6 +391,7 @@ class _PartParser:
             ref = _attr(attrs, "objectid")
             if ref is None:
                 raise MeshError("A 3MF build item has no objectid.")
+            self._spend("items", "build items")
             printable = (_attr(attrs, "printable") or "1").strip() not in ("0", "false")
             self.items.append(BuildItem(ref, parse_transform(_attr(attrs, "transform")), printable))
         elif tag == "model":
@@ -362,6 +420,9 @@ class _PartParser:
             if self._flush_triangles is not None:
                 self._flush_triangles()
                 self._flush_triangles = None
+            if self._flush_vertices is not None:
+                self._flush_vertices()
+                self._flush_vertices = None
             self._parser = None
 
 
@@ -431,6 +492,53 @@ def is_unsliced_3mf(path: str) -> bool:
         return False
 
 
+SETTINGS_MEMBER = "Metadata/model_settings.config"
+
+
+def _part_subtypes(zf: zipfile.ZipFile, budget: ZipBudget) -> dict[str, dict[str, str]]:
+    """``{object id: {part id: subtype}}`` from the project settings, or ``{}`` when there are none.
+
+    A part's id is the ``objectid`` of the component that carries its mesh.
+    Subtypes are ``normal_part``, ``negative_part``, ``modifier_part``,
+    ``support_blocker``, ``support_enforcer`` and a few seam kinds.
+    """
+    if SETTINGS_MEMBER not in set(zf.namelist()):
+        return {}
+    try:
+        with _open_member(zf, SETTINGS_MEMBER, _MAX_SETTINGS_BYTES, budget=budget) as fh:
+            raw = fh.read()
+    except ZipSizeLimitError as exc:
+        raise _size_limit_error(exc) from exc
+    except ZIP_READ_ERRORS as exc:
+        raise MeshError(f"Could not read {SETTINGS_MEMBER} from the 3MF: {exc}") from exc
+    found: dict[str, dict[str, str]] = {}
+    stack: list[str] = []
+    current: list[dict[str, str] | None] = [None]
+
+    def start(name: str, attrs: dict[str, str]) -> None:
+        tag = _local(name)
+        if tag == "object" and len(stack) == 1:
+            obj_id = _attr(attrs, "id")
+            current[0] = found.setdefault(obj_id, {}) if obj_id is not None else None
+        elif tag == "part" and stack and stack[-1] == "object" and current[0] is not None:
+            part_id = _attr(attrs, "id")
+            if part_id is not None:
+                current[0][part_id] = _attr(attrs, "subtype") or _MODEL_PART_SUBTYPE
+        stack.append(tag)
+
+    def end(_name: str) -> None:
+        stack.pop()
+
+    parser = _safe_parser()
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    try:
+        parser.Parse(raw, True)
+    except (_Rejected, expat.ExpatError):
+        return {}  # unreadable settings: fall back to counting every part
+    return found
+
+
 def load_3mf(path: str) -> ThreeMF:
     try:
         zf = zipfile.ZipFile(path)
@@ -439,13 +547,15 @@ def load_3mf(path: str) -> ThreeMF:
     archive_budget = ZipBudget(MAX_3MF_ARCHIVE_BYTES)
     with zf:
         root = _root_model_path(zf, budget=archive_budget)
+        subtypes = _part_subtypes(zf, archive_budget)
         budget = [MAX_TRIANGLES]
+        counts = _ParseCounts.full()
         parts: dict[str, _PartParser] = {}
 
         def part(name: str) -> _PartParser:
             if name not in parts:
-                parser = _PartParser(name, budget)
-                with _open_member(zf, name, MAX_MODEL_FILE_BYTES, budget=archive_budget) as fh:
+                parser = _PartParser(name, budget, counts)
+                with _open_member(zf, name, MAX_3MF_PART_BYTES, budget=archive_budget) as fh:
                     parser.parse(fh)
                 parts[name] = parser
             return parts[name]
@@ -480,6 +590,7 @@ def load_3mf(path: str) -> ThreeMF:
                 depth=0,
                 seen=(),
                 budget=flatten_budget,
+                subtypes=subtypes,
             )
             if unit_mm != 1.0:
                 item_meshes.append(
@@ -512,6 +623,7 @@ def _flatten(
     depth: int,
     seen: tuple[tuple[str, str], ...],
     budget: _FlattenBudget,
+    subtypes: dict[str, dict[str, str]],
 ) -> None:
     budget.visits -= 1
     if budget.visits < 0:
@@ -525,6 +637,8 @@ def _flatten(
     obj = part_of(part_name).objects.get(obj_id)
     if obj is None:
         raise MeshError(f"The 3MF refers to object {obj_id} in {part_name}, which does not exist.")
+    if obj.kind not in _GEOMETRY_OBJECT_TYPES:
+        return  # a support, surface or solid-support object is not part of the print
     if obj.tris:
         budget.triangles -= len(obj.tris) // 3
         if budget.triangles < 0:
@@ -564,7 +678,12 @@ def _flatten(
             tris.extend(obj_tris)
         else:
             tris.extend([idx + base for idx in obj_tris])
+    # A project lists each component of a top-level object as a part with a subtype;
+    # only ``normal_part`` is printed geometry (not a modifier, negative volume or support).
+    part_subtypes = subtypes.get(obj_id, {}) if depth == 0 else {}
     for comp_part, comp_id, comp_affine in obj.components:
+        if part_subtypes.get(comp_id, _MODEL_PART_SUBTYPE) != _MODEL_PART_SUBTYPE:
+            continue
         _flatten(
             part_of,
             comp_part,
@@ -577,6 +696,7 @@ def _flatten(
             depth=depth + 1,
             seen=(*seen, key),
             budget=budget,
+            subtypes=subtypes,
         )
 
 
@@ -612,7 +732,7 @@ def rewrite_item_transforms(src: str, dst: str, root_path: str, transforms: dict
     archive_budget = ZipBudget(MAX_3MF_ARCHIVE_BYTES)
     with zin:
         try:
-            with _open_member(zin, root_path, MAX_MODEL_FILE_BYTES, budget=archive_budget) as fh:
+            with _open_member(zin, root_path, MAX_3MF_PART_BYTES, budget=archive_budget) as fh:
                 raw = fh.read()
         except ZipSizeLimitError as exc:
             raise _size_limit_error(exc) from exc

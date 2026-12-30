@@ -136,7 +136,7 @@ def test_malformed_xml_refused(tmp_path):
 
 def test_oversized_member_refused(tmp_path, monkeypatch):
     p = write_3mf(tmp_path / "big.3mf", {"1": box()}, [("1", None)])
-    monkeypatch.setattr(threemf, "MAX_MODEL_FILE_BYTES", 50)
+    monkeypatch.setattr(threemf, "MAX_3MF_PART_BYTES", 50)
     with pytest.raises(threemf.MeshError, match="larger than"):
         load_3mf(p)
 
@@ -233,8 +233,8 @@ def test_triangle_budget(tmp_path, monkeypatch):
     p = write_3mf(tmp_path / "t.3mf", {"1": box()}, [("1", None)])
     real = threemf._PartParser.__init__
 
-    def tiny(self, part, budget):
-        real(self, part, [5])
+    def tiny(self, part, budget, counts=None):
+        real(self, part, [5], counts)
 
     monkeypatch.setattr(threemf._PartParser, "__init__", tiny)
     with pytest.raises(threemf.MeshError, match="more than"):
@@ -456,7 +456,7 @@ def test_streaming_bounds_enforce_actual_bytes_when_header_is_small(tmp_path, mo
     # Also verify streaming cap on a .model part parsed via chunked expat loop.
     big_model = model_xml({"1": box()}, [("1", None)]).encode()
     monkeypatch.setattr(zipfile.ZipFile, "open", lambda self, info, *a, **kw: io.BytesIO(big_model))
-    monkeypatch.setattr(threemf, "MAX_MODEL_FILE_BYTES", 100)
+    monkeypatch.setattr(threemf, "MAX_3MF_PART_BYTES", 100)
     with pytest.raises(threemf.MeshError, match="larger than"):
         load_3mf(str(p2))
 

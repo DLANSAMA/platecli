@@ -315,7 +315,7 @@ and `rotation` is the 3×3 matrix applied to the file's coordinates. Pass
 `warning` on to the person when it is present: in `keep` mode a pose that rests
 on a point or an edge (a failed slice then carries `next_command` with
 `--orient auto`), or, as `mode: keep` without measurements, a file auto could not
-read, a 3MF with several objects, or one over 64 MiB, which is then sliced as
+read, a 3MF with several objects, or one over 64 MiB (unpacked, for a 3MF), which is then sliced as
 exported. With `--json` nothing is drawn; `preview` with the same flags writes
 the picture to a PNG. A pre-sliced 3MF reports `"presliced": true` and is never
 re-oriented: `--orient auto`, `--face` or `--rotate` on one is refused with exit

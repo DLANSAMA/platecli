@@ -567,7 +567,7 @@ as exported`. The picture needs a colour terminal; with `--json`, `NO_COLOR`,
 `TERM=dumb` or output that is not a terminal it is left out, and the line
 alone is logged. In `plate tui` the prepare screen shows the same pose before
 you confirm. If auto cannot read a file (or a 3MF holds several objects, or the
-file is over 64 MiB), the model is sliced as exported and a warning says why.
+file is over 64 MiB, counted unpacked for a 3MF), the model is sliced as exported and a warning says why.
 
 ```bash
 plate orient bracket.stl              # draw the pose and rank the faces it can lie on
@@ -595,7 +595,9 @@ In `plate tui`, Prepare draws the pose it sliced before you can confirm, and
 
 What it applies to: STL, OBJ, STEP/STP (converted to STL first) and a 3MF that
 holds one object and no G-code. For that 3MF only the object's placement
-changes; its settings, paint and modifiers are copied byte for byte. **A
+changes; its settings, paint and modifiers are copied byte for byte. Only the
+object's model parts decide how it lies: modifiers, negative volumes and support
+blockers or enforcers are left out of the measurement. **A
 pre-sliced 3MF is never re-oriented**: the pose is baked into its G-code, so it
 is sent as it is, and `--orient auto`, `--face` or `--rotate` on one is refused
 before anything is sliced or uploaded. A 3MF with several objects can be
