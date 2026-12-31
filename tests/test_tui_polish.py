@@ -32,6 +32,7 @@ from tests.tui_text import tree_text, widget_text  # noqa: E402
 
 _SMALL = (80, 24)
 
+
 def _snap(state="IDLE", percent=0):
     return StatusSnapshot(
         ok=True,
@@ -58,6 +59,7 @@ def _snap(state="IDLE", percent=0):
         },
     )
 
+
 class ScriptedStatus:
     def __init__(self, snapshots=None):
         self._snapshots = list(snapshots) if snapshots else [_snap()]
@@ -66,6 +68,7 @@ class ScriptedStatus:
     def fetch(self, args):
         self.calls += 1
         return self._snapshots[min(self.calls - 1, len(self._snapshots) - 1)]
+
 
 class Recorder:
     def __init__(self, return_value=None, raises=None):
@@ -79,6 +82,7 @@ class Recorder:
             raise self.raises
         return self.return_value
 
+
 @pytest.fixture(autouse=True)
 def _isolated_cwd(tmp_path, monkeypatch):
     """Never let a declined print drop its preserved file in the repo.
@@ -88,11 +92,13 @@ def _isolated_cwd(tmp_path, monkeypatch):
     """
     monkeypatch.chdir(tmp_path)
 
+
 @pytest.fixture(autouse=True)
 def _reset_context():
     saved = _context.get_current()
     yield
     _context.set_current(saved)
+
 
 def _install_ready_settings(tmp_path, **overrides):
     from dataclasses import replace
@@ -115,10 +121,12 @@ def _install_ready_settings(tmp_path, **overrides):
     _context.set_current(RuntimeContext(settings=settings))
     return settings
 
+
 def _args(**kwargs):
     base = {"cmd": "tui", "sim": False, "json": False, "verbose": False}
     base.update(kwargs)
     return argparse.Namespace(**base)
+
 
 def _sliced_3mf(path, name="cube.gcode.3mf"):
     p = Path(path) / name
@@ -130,8 +138,10 @@ def _sliced_3mf(path, name="cube.gcode.3mf"):
         )
     return str(p)
 
+
 def _slicer_into_workdir(ns=None, **kwargs):
     return _sliced_3mf(ns.output)
+
 
 def _deps(**kwargs):
     kwargs.setdefault("status_provider", ScriptedStatus())
@@ -139,13 +149,16 @@ def _deps(**kwargs):
     kwargs.setdefault("poll_interval", 0.01)
     return TuiDeps(**kwargs)
 
+
 async def _settle(pilot):
     await pilot.pause()
     await pilot.app.workers.wait_for_complete()
     await pilot.pause()
 
+
 def _text(widget) -> str:
     return widget_text(widget)
+
 
 async def _prepared_modal(pilot, app, source):
     """dashboard -> ctrl+n -> prepare(source) -> confirm modal (returns the modal)."""
@@ -163,6 +176,7 @@ async def _prepared_modal(pilot, app, source):
     assert isinstance(modal, ConfirmModal)
     return modal
 
+
 def _footer_keys(app) -> set[str]:
     """The keys the Footer of the active screen advertises."""
     keys: set[str] = set()
@@ -172,9 +186,11 @@ def _footer_keys(app) -> set[str]:
                 keys.add(active.binding.key)
     return keys
 
+
 # ---------------------------------------------------------------------------
 # Help overlay
 # ---------------------------------------------------------------------------
+
 
 def test_help_text_lists_every_section_and_key():
     text = help_text()
@@ -184,6 +200,7 @@ def test_help_text_lists_every_section_and_key():
             assert key in text
             assert description in text
     assert "confirm dialog" in text  # the safety model is spelled out
+
 
 def test_help_rows_only_document_keys_that_are_really_bound():
     """The overlay must not advertise a key nothing answers to."""
@@ -219,6 +236,7 @@ def test_help_rows_only_document_keys_that_are_really_bound():
     for key in documented:
         assert normalized.get(key, key) in bound, f"help documents unbound key {key!r}"
 
+
 async def test_f1_opens_and_closes_the_help_overlay(tmp_path):
     _install_ready_settings(tmp_path)
     app = PlateApp(_args(), _deps())
@@ -234,6 +252,7 @@ async def test_f1_opens_and_closes_the_help_overlay(tmp_path):
         assert sum(isinstance(s, HelpScreen) for s in app.screen_stack) == 0
         # ... and the dashboard is back underneath.
         assert isinstance(app.screen, DashboardScreen)
+
 
 async def test_help_closes_with_escape_and_ignores_plain_q(tmp_path):
     _install_ready_settings(tmp_path)
@@ -256,6 +275,7 @@ async def test_help_closes_with_escape_and_ignores_plain_q(tmp_path):
         await pilot.press("f1")
         await _settle(pilot)
         assert isinstance(app.screen, DashboardScreen)
+
 
 async def test_help_is_reachable_from_every_screen(tmp_path):
     _install_ready_settings(tmp_path)
@@ -300,9 +320,11 @@ async def test_help_is_reachable_from_every_screen(tmp_path):
         await _settle(pilot)
         assert isinstance(app.screen, HelpScreen)
 
+
 # ---------------------------------------------------------------------------
 # Footer consistency
 # ---------------------------------------------------------------------------
+
 
 async def test_footer_advertises_only_keys_that_work_on_that_screen(tmp_path):
     _install_ready_settings(tmp_path)
@@ -322,6 +344,7 @@ async def test_footer_advertises_only_keys_that_work_on_that_screen(tmp_path):
         assert "n" not in prepare_keys
         assert "s" not in prepare_keys
         assert "o" not in prepare_keys
+
 
 async def test_monitor_and_preflight_footers(tmp_path):
     _install_ready_settings(tmp_path)
@@ -344,9 +367,11 @@ async def test_monitor_and_preflight_footers(tmp_path):
         assert isinstance(app.screen, PreflightErrorScreen)
         assert {"escape", "ctrl+q", "f1"} <= _footer_keys(app)
 
+
 # ---------------------------------------------------------------------------
 # 80x24
 # ---------------------------------------------------------------------------
+
 
 async def test_main_flow_at_80x24(tmp_path):
     """Every screen renders and works at the smallest supported terminal."""
@@ -408,6 +433,7 @@ async def test_main_flow_at_80x24(tmp_path):
     assert len(job.calls) == 1
     assert job.calls[0].confirm is True
 
+
 async def test_long_error_text_fits_at_80x24(tmp_path):
     """A very long slicer error wraps inside the prepare panel."""
     from bambu_cli.errors import BambuError
@@ -433,9 +459,11 @@ async def test_long_error_text_fits_at_80x24(tmp_path):
         assert status.outer_size.width <= 80
         assert app.screen.container_size.width <= 80
 
+
 # ---------------------------------------------------------------------------
 # Wiring gaps (previously uncovered branches)
 # ---------------------------------------------------------------------------
+
 
 def test_tuideps_defaults_build_the_real_collaborators():
     from bambu_cli.interactive.core import GoSteps as CoreGoSteps
@@ -458,6 +486,7 @@ def test_tuideps_defaults_build_the_real_collaborators():
     assert deps.get_poll_interval() == 3.0
     assert deps.get_startup_grace_polls() == 10
 
+
 def test_tuideps_injection_beats_every_default():
     sentinel = object()
     deps = TuiDeps(
@@ -477,6 +506,7 @@ def test_tuideps_injection_beats_every_default():
     assert deps.get_poll_interval() == 0.5
     assert deps.get_startup_grace_polls() == 4
 
+
 def test_run_app_constructs_and_runs_the_app(monkeypatch):
     """``run_app`` is the production entry: it builds PlateApp and runs it."""
     from bambu_cli.tui import app as app_mod
@@ -492,6 +522,7 @@ def test_run_app_constructs_and_runs_the_app(monkeypatch):
     app_mod.run_app(_args(sim=True), deps)
     assert ran["deps"] is deps
     assert ran["args"].sim is True
+
 
 async def test_refresh_key_is_a_no_op_on_screens_without_status(tmp_path):
     """`r` delegates to the active screen only when it can refresh."""
@@ -513,6 +544,7 @@ async def test_refresh_key_is_a_no_op_on_screens_without_status(tmp_path):
         app.action_new_print()
         await _settle(pilot)
         assert sum(isinstance(s, PrepareScreen) for s in app.screen_stack) == 1
+
 
 async def test_second_start_press_cannot_double_submit(tmp_path):
     """Guards on the modal's re-entrant paths (running job blocks everything)."""
@@ -557,6 +589,7 @@ async def test_second_start_press_cannot_double_submit(tmp_path):
     finally:
         gate.set()
 
+
 async def test_unexpected_job_error_is_reported_with_captured_output(tmp_path):
     """A non-BambuError from the job surfaces, with a tail of what it printed."""
     _install_ready_settings(tmp_path)
@@ -590,6 +623,7 @@ async def test_unexpected_job_error_is_reported_with_captured_output(tmp_path):
         modal.query_one("#confirm-cancel").press()
         await _settle(pilot)
 
+
 def test_output_tail_is_bounded():
     from bambu_cli.tui.screens.confirm import _with_output_tail
 
@@ -602,6 +636,7 @@ def test_output_tail_is_bounded():
     assert tailed.endswith("line 49")
     long_line = _with_output_tail("boom", "x" * 500, width=20)
     assert long_line.splitlines()[1] == "x" * 20
+
 
 async def test_app_exit_with_the_modal_open_cleans_the_workdir(tmp_path):
     """Quitting mid-decision deletes the temp workdir (the wizard's finally)."""
@@ -629,6 +664,7 @@ async def test_app_exit_with_the_modal_open_cleans_the_workdir(tmp_path):
         await _settle(pilot)
 
     assert not os.path.exists(workdir)
+
 
 async def test_dashboard_ignores_a_refresh_while_one_is_in_flight(tmp_path):
     import threading
@@ -661,9 +697,11 @@ async def test_dashboard_ignores_a_refresh_while_one_is_in_flight(tmp_path):
     finally:
         gate.set()
 
+
 # ---------------------------------------------------------------------------
 # Service-level branches (pure; no pilot)
 # ---------------------------------------------------------------------------
+
 
 def test_status_service_captures_every_failure_shape(monkeypatch):
     from bambu_cli.tui.services import StatusService, _short_error
@@ -713,6 +751,7 @@ def test_status_service_captures_every_failure_shape(monkeypatch):
     assert StatusService().fetch(_args()).error == "Printer unreachable (OSError)."
     assert _short_error(ValueError("plain")) == "plain"
 
+
 def test_status_service_holds_one_printer_and_releases_mqtt():
     from bambu_cli.tui.services import StatusService
 
@@ -751,6 +790,7 @@ def test_status_service_holds_one_printer_and_releases_mqtt():
     service.close()
     assert printer.releases == 1
 
+
 def test_heater_views_show_targets_and_the_job_name():
     from bambu_cli.tui.services import job_name, temp_view
 
@@ -772,6 +812,7 @@ def test_heater_views_show_targets_and_the_job_name():
     assert (bed.value, bed.caption) == ("59 °C", "target 60 °C")
     assert job_name(snapshot) == "cube"
 
+
 def test_job_view_names_the_job_and_survives_junk():
     from datetime import datetime
 
@@ -779,12 +820,18 @@ def test_job_view_names_the_job_and_survives_junk():
 
     snapshot = StatusSnapshot(
         ok=True,
-        raw={"gcode_state": "RUNNING", "mc_percent": "n/a", "mc_remaining_time": "soon", "gcode_file": "cube.gcode.3mf"},
+        raw={
+            "gcode_state": "RUNNING",
+            "mc_percent": "n/a",
+            "mc_remaining_time": "soon",
+            "gcode_file": "cube.gcode.3mf",
+        },
     )
     view = job_view(snapshot, datetime(2026, 11, 6, 12, 0))
     assert view.name == "cube"
     assert view.lines[0] == "Time left unknown"
     assert progress_percent(snapshot) == 0  # a non-numeric percent is not a crash
+
 
 def test_pipeline_and_monitor_services_build_their_own_collaborators():
     from bambu_cli.interactive.core import GoSteps as CoreGoSteps
@@ -792,6 +839,7 @@ def test_pipeline_and_monitor_services_build_their_own_collaborators():
 
     assert isinstance(PipelineService()._get_steps(), CoreGoSteps)
     assert isinstance(MonitorService()._provider(), StatusService)
+
 
 def test_pipeline_cleanup_tolerates_none_and_missing_dirs(tmp_path):
     from bambu_cli.interactive.core import WizardState, make_workdir
@@ -805,6 +853,7 @@ def test_pipeline_cleanup_tolerates_none_and_missing_dirs(tmp_path):
     assert not os.path.exists(workdir)
     service.cleanup_workdir(workdir)  # already gone: still fine
 
+
 def test_pressed_helper_falls_back_when_nothing_is_selected():
     from bambu_cli.tui.screens.prepare import _pressed
 
@@ -814,9 +863,11 @@ def test_pressed_helper_falls_back_when_nothing_is_selected():
     assert _pressed(NoSelection(), ["PLA", "PETG"]) == "PLA"
     assert _pressed(NoSelection(), ["draft", "standard"], default="standard") == "standard"
 
+
 # ---------------------------------------------------------------------------
 # Prepare-screen wiring
 # ---------------------------------------------------------------------------
+
 
 async def test_print_button_opens_the_confirm_modal(tmp_path):
     """The preview's button — not just the API — reaches the modal."""
@@ -843,6 +894,7 @@ async def test_print_button_opens_the_confirm_modal(tmp_path):
         app.screen.query_one("#confirm-cancel").press()
         await _settle(pilot)
 
+
 async def test_confirm_dismissed_without_an_outcome_returns_ownership(tmp_path):
     """Defensive path: a screen dismissal with no outcome destroys nothing."""
     _install_ready_settings(tmp_path)
@@ -867,6 +919,7 @@ async def test_confirm_dismissed_without_an_outcome_returns_ownership(tmp_path):
         assert prepare.result is handed
         assert os.path.exists(printable)
 
+
 async def test_open_confirm_is_refused_without_a_prepared_file(tmp_path):
     _install_ready_settings(tmp_path)
     app = PlateApp(_args(), _deps())
@@ -878,6 +931,7 @@ async def test_open_confirm_is_refused_without_a_prepared_file(tmp_path):
         prepare.open_confirm()  # nothing prepared yet
         await _settle(pilot)
         assert isinstance(app.screen, PrepareScreen)
+
 
 async def test_app_level_help_and_refresh_actions_are_idempotent(tmp_path):
     _install_ready_settings(tmp_path)
@@ -896,6 +950,7 @@ async def test_app_level_help_and_refresh_actions_are_idempotent(tmp_path):
         await _settle(pilot)
         assert sum(isinstance(s, HelpScreen) for s in app.screen_stack) == 1
 
+
 async def test_preflight_screen_quit_goes_through_the_app_guard(tmp_path):
     _install_ready_settings(tmp_path, printer_ip="0.0.0.0")
     app = PlateApp(_args(), _deps())
@@ -913,6 +968,7 @@ async def test_preflight_screen_quit_goes_through_the_app_guard(tmp_path):
         await pilot.pause()
     assert app.is_running is False
 
+
 async def test_monitor_worker_stops_when_the_screen_goes_away_mid_interval(tmp_path):
     """Leaving between polls ends the loop immediately, not after the interval."""
     _install_ready_settings(tmp_path)
@@ -928,6 +984,7 @@ async def test_monitor_worker_stops_when_the_screen_goes_away_mid_interval(tmp_p
         # If the interruptible wait were a plain sleep, this would hang for 30s.
         await pilot.app.workers.wait_for_complete()
         assert isinstance(app.screen, DashboardScreen)
+
 
 async def test_prepare_ignores_a_second_start_while_one_is_running(tmp_path):
     import threading
@@ -966,6 +1023,7 @@ async def test_prepare_ignores_a_second_start_while_one_is_running(tmp_path):
     finally:
         gate.set()
 
+
 async def test_help_is_refused_while_a_job_is_in_flight(tmp_path):
     """No overlay may cover the confirm modal while its job worker runs."""
     import threading
@@ -998,6 +1056,7 @@ async def test_help_is_refused_while_a_job_is_in_flight(tmp_path):
             assert isinstance(app.screen, MonitorScreen)
     finally:
         gate.set()
+
 
 async def test_job_outcome_lands_even_if_an_overlay_covers_the_modal(tmp_path):
     """Second layer: an overlay pushed over the modal cannot strand the result.
@@ -1039,6 +1098,7 @@ async def test_job_outcome_lands_even_if_an_overlay_covers_the_modal(tmp_path):
     finally:
         gate.set()
 
+
 async def test_upload_only_outcome_lands_from_under_an_overlay(tmp_path):
     """Same repair for upload-only: the prepare screen gets its message."""
     import threading
@@ -1071,6 +1131,7 @@ async def test_upload_only_outcome_lands_from_under_an_overlay(tmp_path):
     finally:
         gate.set()
 
+
 async def test_dashboard_shows_the_progress_bar_only_when_there_is_a_job(tmp_path):
     """A 0% bar on an idle or heating printer reads as a stalled print, so it stays hidden."""
     from bambu_cli.tui.widgets.job_hero import WideBar
@@ -1096,6 +1157,7 @@ async def test_dashboard_shows_the_progress_bar_only_when_there_is_a_job(tmp_pat
         await _settle(pilot)
         assert bar.display is True  # FINISH shows the full bar
         assert bar.percent == 100
+
 
 async def test_confirm_modal_says_what_it_is_about_to_print(tmp_path):
     """The riskiest dialog in the app must show more than a temp path."""
@@ -1571,3 +1633,215 @@ async def test_readonly_scroll_keyboard_scrolling_all_screens(tmp_path):
         await _assert_keyboard_scroll("#preflight-body")
         await pilot.press("escape")
         await _settle(pilot)
+
+
+def test_busy_status_formatters_and_unmounted_guards():
+    from bambu_cli.tui.widgets.busy import BusyStatus, format_elapsed, format_stage_label
+
+    assert format_stage_label("", None) == "Working…"
+    assert format_stage_label("Slicing...", 150) == "Slicing... 100%"
+    assert format_stage_label("Uploading", -10) == "Uploading… 0%"
+    assert format_elapsed(-3) == "0s"
+    assert format_elapsed(59) == "59s"
+    assert format_elapsed(65) == "1m 05s"
+
+    # Calling lifecycle methods before mounting must not crash or create timers.
+    busy = BusyStatus()
+    busy._tick_elapsed()
+    busy.start("Preparing", percent=25, detail="cube.stl")
+    assert busy._timer is None
+    assert busy._percent == 25
+    busy.update_progress("Slicing", percent=75)
+    assert busy.has_class("shown")
+    assert busy._percent == 75
+    busy.stop()
+    assert not busy.has_class("shown")
+    assert busy._percent is None
+
+
+async def test_busy_status_lifecycle_progress_tick_and_unmount_stops_timer():
+    from textual.app import App
+
+    from bambu_cli.tui.widgets.busy import BusyStatus
+    from bambu_cli.tui.widgets.job_hero import WideBar
+
+    class Host(App):
+        def compose(self):
+            yield BusyStatus(id="busy")
+
+    app = Host()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        busy = app.query_one("#busy", BusyStatus)
+        bar = busy.query_one(".busy-bar", WideBar)
+        assert bar.display is False
+
+        # update_progress before start activates the shown class and renders bar + percentage.
+        busy.update_progress("Downloading", percent=40)
+        assert busy.has_class("shown")
+        assert _text(busy.query_one(".busy-label", Static)) == "Downloading… 40%"
+        assert bar.display is True
+        assert bar.percent == 40
+
+        # start resets elapsed clock and installs a periodic timer.
+        busy.start("Slicing", percent=15)
+        timer = busy._timer
+        assert timer is not None
+        assert _text(busy.query_one(".busy-label", Static)) == "Slicing… 15%"
+        assert _text(busy.query_one(".busy-elapsed", Static)) == "0s"
+
+        assert busy._started_at is not None
+        busy._started_at -= 65.0
+        busy._tick_elapsed()
+        assert _text(busy.query_one(".busy-elapsed", Static)) == "1m 05s"
+
+        busy.stop()
+        assert busy._timer is None
+        assert not busy.has_class("shown")
+        assert _text(busy.query_one(".busy-label", Static)) == ""
+        assert _text(busy.query_one(".busy-elapsed", Static)) == ""
+        assert bar.display is False
+        assert bar.percent == 0
+
+        # Unmounting while active must stop the interval timer cleanly.
+        busy.start("Uploading")
+        active_timer = busy._timer
+        assert active_timer is not None
+        await busy.remove()
+        await pilot.pause()
+        assert busy._timer is None
+
+
+def test_half_blocks_zero_width_image_and_unmounted_model_view():
+    from textual._context import NoActiveAppError
+
+    from bambu_cli.mesh.geometry import rotation_about
+    from bambu_cli.mesh.render import BACKGROUND, Image
+    from bambu_cli.tui.widgets.model_view import ModelView, _ModelSpec, half_blocks
+    from tests.mesh_shapes import box
+
+    assert half_blocks(Image.blank(0, 2)).plain == ""
+    assert half_blocks(Image.blank(0, 4)).plain == "\n"
+
+    view = ModelView()
+    # Unmounted redraw / theme / resize guards must return without touching content.
+    view.redraw()
+    view._redraw_for_theme()
+    view._redraw_if_resized()
+    assert view._render_spec is None
+
+    mesh = box(10, 10, 10)
+    rot = rotation_about("z", 0)
+    # Without an active app, Static.update / backdrop lookup fails cleanly, while the unmounted
+    # redraw guards with a stored _ModelSpec return early before touching self.app.
+    with pytest.raises(NoActiveAppError):
+        view.show_model(mesh, rot, size=(10, 5), backdrop=BACKGROUND)
+    assert view._render_spec == _ModelSpec(mesh=mesh, rotation=rot)
+
+    with pytest.raises(NoActiveAppError):
+        view.show_views(mesh, rot, size=(16, 6), backdrop=BACKGROUND)
+    assert view._render_spec is not None
+    assert view._render_spec.views is not None
+
+    view._rendered_size = (16, 6)
+    view.redraw()
+    view._redraw_for_theme()
+    view._redraw_if_resized()
+    assert view._rendered_size == (16, 6)
+
+
+async def test_model_view_resize_theme_switch_and_update_clears_spec():
+    from textual.app import App
+
+    from bambu_cli.mesh.geometry import rotation_about
+    from bambu_cli.mesh.render import BACKGROUND
+    from bambu_cli.tui.theme import THEMES
+    from bambu_cli.tui.widgets.model_view import ModelView
+    from tests.mesh_shapes import box
+
+    class Host(App):
+        DEFAULT_CSS = """
+        Screen { layout: vertical; }
+        #main { width: 1fr; height: 1fr; }
+        #tiny { width: 1; height: 1; }
+        """
+
+        def compose(self):
+            yield ModelView(id="main")
+            yield ModelView(id="tiny")
+
+    app = Host()
+    for theme in THEMES:
+        app.register_theme(theme)
+    app.theme = "platecli"
+
+    mesh = box(16, 16, 10)
+    rot = rotation_about("z", 0)
+
+    async with app.run_test(size=(60, 20)) as pilot:
+        await pilot.pause()
+        main = app.query_one("#main", ModelView)
+        tiny = app.query_one("#tiny", ModelView)
+
+        # Tiny 1x1 widget refuses to redraw (columns < 2).
+        tiny.show_model(mesh, rot, size=(4, 2), backdrop=BACKGROUND)
+        before_tiny = tiny.content
+        tiny.redraw()
+        assert tiny.content is before_tiny
+
+        initial_size = main.cell_size()
+        assert initial_size[0] >= 20 and initial_size[1] >= 10
+        main.show_model(mesh, rot)
+        await pilot.pause()
+        assert main._rendered_size == initial_size
+        assert main._rendered_backdrop == BACKGROUND
+
+        # Terminal resize schedules _redraw_if_resized -> redraw() with new dimensions.
+        await pilot.resize_terminal(80, 28)
+        await pilot.pause()
+        await pilot.pause()
+        resized = main.cell_size()
+        assert resized != initial_size
+        assert main._rendered_size == resized
+
+        # Re-running _redraw_if_resized at the same size is a no-op.
+        same_content = main.content
+        main._redraw_if_resized()
+        assert main.content is same_content
+
+        # Theme switch redraws with light backdrop; switching to another dark theme with matching backdrop is a no-op.
+        app.theme = "platecli-light"
+        await pilot.pause()
+        await pilot.pause()
+        light_bg = main.backdrop()
+        assert main._rendered_backdrop == light_bg
+        assert min(light_bg) > 200
+
+        app.theme = "platecli"
+        await pilot.pause()
+        await pilot.pause()
+        assert main._rendered_backdrop == BACKGROUND
+        main._redraw_for_theme()
+
+        # show_views followed by resize also redraws multi-view captions.
+        main.show_views(mesh, rot)
+        await pilot.pause()
+        await pilot.resize_terminal(64, 22)
+        await pilot.pause()
+        await pilot.pause()
+        assert main._rendered_size == main.cell_size()
+        assert "from above" in main.content.plain
+
+        # update() clears the stored render spec so later theme switches or resizes do not overwrite it.
+        main.update("No preview available")
+        assert main._render_spec is None
+        assert main._rendered_size is None
+        assert main._rendered_backdrop is None
+        app.theme = "platecli-light"
+        await pilot.resize_terminal(72, 24)
+        await pilot.pause()
+        await pilot.pause()
+        main.redraw()
+        main._redraw_for_theme()
+        main._redraw_if_resized()
+        assert _text(main) == "No preview available"

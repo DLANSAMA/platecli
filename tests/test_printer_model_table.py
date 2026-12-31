@@ -356,5 +356,8 @@ def test_capabilities_for_model_matches_single_and_dual_nozzle_models():
 
     # Aliases and unknown models
     assert capabilities_for_model("H2D Pro").can_slice is False
-    assert capabilities_for_model("H3C").can_slice is True
-    assert capabilities_for_model(None).can_start_print is True
+    # An unknown or missing model can upload and monitor, but never slice or print.
+    for unknown in ("H3C", None, ""):
+        caps = capabilities_for_model(unknown)
+        assert (caps.can_slice, caps.can_start_print, caps.can_upload) == (False, False, True)
+        assert caps.slice_refusal and caps.print_start_refusal

@@ -2,7 +2,7 @@
 
 Before the 2026-09-22 fix the payload always said ``Metadata/plate_1.gcode``.
 A pre-sliced project whose only sliced plate is plate 2 (common for
-multi-plate Printables/Bambu Studio downloads) failed on the printer, and a 3MF
+multi-plate Bambu Studio exports) failed on the printer, and a 3MF
 with no sliced plate at all was uploaded and sent to print anyway.
 """
 
@@ -66,7 +66,7 @@ def test_print_command_sends_the_plate(monkeypatch):
 
     sent = {}
 
-    def fake_execute(printer, payload, basename, dry_run=False):
+    def fake_execute(printer, payload, basename, dry_run=False, **_kw):
         sent["payload"] = json.loads(payload)
 
     monkeypatch.setattr("bambu_cli.protocols.mqtt.execute_print_command", fake_execute)
@@ -80,6 +80,9 @@ def test_print_command_sends_the_plate(monkeypatch):
 
 class _FakePrinter:
     """The slice of BambuPrinter cmd_print needs: the project_file url."""
+
+    def status(self, **_kw):
+        return {"gcode_state": "IDLE"}
 
     def storage_layout(self, timeout=None, ftp=None):
         return "/model/"

@@ -17,6 +17,7 @@ from bambu_cli.errors import BambuError
 
 
 class _RecordingPrinter:
+    simulation_mode = True
     def __init__(self):
         self.sent = []
 
@@ -115,7 +116,7 @@ def test_out_of_range_or_unreadable_heater_values_are_refused_before_sending(gco
 
 @pytest.mark.parametrize(
     "gcode",
-    ["M104 S220", "M104 S350", "M190 S60", "M140 S150", "M109 S0", "G28", "M106 S255", "M104 S200 M106 S255", "M141 S40", "M104 T0 S220", "T1"],
+    ["M104 S220", "M104 S350", "M190 S60", "M140 S150", "M109 S0", "G28", "M106 S255", "M141 S40", "M104 T0 S220", "T1"],
 )
 def test_ordinary_g_code_still_passes(gcode):
     assert _heater_problem(gcode) is None
@@ -154,9 +155,6 @@ def test_ordinary_g_code_still_passes(gcode):
         "M104 S220 ; G1 S999",
         "M106 S255 ; B999",
         "M" + "9" * 400,
-        "(init) M104 S220",
-        "M104 (set nozzle) S220",
-        "M104 (g) S220",
         "M104 S220 ; (unbalanced in semicolon comment",
     ],
 )
@@ -218,4 +216,34 @@ def test_gcode_json_refuses_paren_comment_bypass_at_validate_step(capsys, gcode,
     assert excinfo.value.failed_step == "validate"
     assert expected_fragment in str(excinfo.value)
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.security
+@pytest.mark.parametrize(
+    "gcode",
+    [
+        "M\x0b104 S400",
+        "M\x0c104 S400",
+        "M\x1b104 S400",
+        "M\x7f104 S400",
+        "M104 \x0bS400",
+        "G28\x1b[2J",
+        "G28\x7f",
+    ],
+)
+def test_control_chars_in_gcode_are_refused(gcode):
+    assert _heater_problem(gcode) is not None
+    ctx = _Ctx()
+    with pytest.raises(BambuError) as excinfo:
+        cmd_gcode(argparse.Namespace(code=gcode, confirm=True, json=False), ctx=ctx)
+    assert excinfo.value.exit_code == EXIT_COMMAND_ERROR
+    assert excinfo.value.failed_step == "validate"
+    assert ctx.printer_obj.sent == []
+
+
+def test_tab_in_gcode_remains_allowed():
+    assert _heater_problem("M104\tS220") is None
+    ctx = _Ctx()
+    cmd_gcode(argparse.Namespace(code="M104\tS220", confirm=True, json=False), ctx=ctx)
+    assert len(ctx.printer_obj.sent) == 1
 

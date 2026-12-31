@@ -267,14 +267,13 @@ SAMPLES = [
         status="ok",
         command="download",
         action="list_files",
-        source="https://www.printables.com/model/123-demo",
-        source_kind="printables",
+        source="https://example.com/models.zip",
+        source_kind="zip",
         count=2,
         files=[
             contracts.CatalogFile(index=1, name="body.stl", format="stl", size_bytes=1024, default=True),
             contracts.CatalogFile(index=2, name="lid.stl", format="stl", size_bytes=512, default=False),
         ],
-        title="Demo",
     ),
     contracts.Slice(
         status="sliced", command="slice", file="a.stl", path="/tmp/a.3mf", filename="a.3mf", bytes=9, step_converted=False
@@ -367,3 +366,16 @@ def _as_plain(obj):
     if dataclasses.is_dataclass(obj):
         return {k: v for k, v in dataclasses.asdict(obj).items() if v is not None}
     raise TypeError(type(obj))
+
+
+def test_file_list_has_no_title_and_only_zip_or_file_source_kinds():
+    import json
+    from pathlib import Path
+
+    assert "title" not in {f.name for f in dataclasses.fields(contracts.FileList)}
+    schema = json.loads((Path(__file__).resolve().parents[2] / "docs" / "schemas" / "file_list.json").read_text())
+    assert "title" not in schema["properties"]
+    assert schema["properties"]["source_kind"]["enum"] == ["zip", "file"]
+    base = dict(status="ok", command="download", action="list_files", source="https://example.com/m.zip", count=0)
+    assert contracts.FileList(**base, source_kind="zip", files=[]).source_kind == "zip"
+    assert "printables" not in schema["properties"]["source_kind"]["enum"]

@@ -61,6 +61,167 @@ def test_redact_invalid_port_does_not_raise():
     assert redact_url_credentials("//user:pass" + at + "host.com:notaport/x") == "//host.com/x"
 
 
+def test_redact_split_userinfo_with_slashes_and_preserve_npm_scope_and_query_email():
+    from bambu_cli.jsonio import looks_like_split_userinfo, redact_url_credentials
+
+    at = "@"
+    # Password with 2+ slashes after digit prefix must still be redacted cleanly.
+    for prefix in ("https://", "//"):
+        url = f"{prefix}user:12/pa/ss{at}host.com/x.stl"
+        assert looks_like_split_userinfo(url) is True
+        assert redact_url_credentials(url) == f"{prefix}host.com/x.stl"
+    # Legitimate npm-style @scope/pkg paths and query-string email params stay intact.
+    assert looks_like_split_userinfo("https://example.com/" + at + "scope/pkg") is False
+    assert redact_url_credentials("https://example.com/" + at + "scope/pkg") == (
+        "https://example.com/" + at + "scope/pkg"
+    )
+    query_url = "https://host:8080/download?user=a" + at + "b.com"
+    assert looks_like_split_userinfo(query_url) is False
+    assert redact_url_credentials(query_url) == query_url
+
+
+def test_split_userinfo_ignores_at_model_filenames_with_port():
+    from bambu_cli.jsonio import looks_like_split_userinfo, redact_url_credentials
+
+    at = "@"
+    for url in (
+        f"http://192.168.1.5:8080/files/model{at}2x.stl",
+        f"https://h.example:8443/files/model{at}2x.stl",
+        f"https://h.example:8443/files/model{at}2x.3mf",
+        f"https://h.example:8443/files/model{at}2x.zip",
+    ):
+        assert looks_like_split_userinfo(url) is False
+        assert redact_url_credentials(url) == url
+
+    for bad_url in (
+        f"http://user:12/pa/ss{at}host",
+        f"http://user:12/pa/ss{at}host/model{at}2x.stl",
+    ):
+        assert looks_like_split_userinfo(bad_url) is True
+        redacted = redact_url_credentials(bad_url)
+        assert "user:12" not in redacted
+        assert "pa/ss" not in redacted
+
+
+def test_split_userinfo_redacts_non_final_or_multi_dot_model_segments():
+    from bambu_cli.jsonio import looks_like_split_userinfo, redact_url_credentials
+
+    at = "@"
+    url_non_final = f"https://user:443/secret{at}example.zip/a.stl"
+    assert looks_like_split_userinfo(url_non_final) is True
+    assert redact_url_credentials(url_non_final) == "https://example.zip/a.stl"
+
+    url_multi_dot = f"https://user:443/files/secret{at}sub.example.zip"
+    assert looks_like_split_userinfo(url_multi_dot) is True
+    assert redact_url_credentials(url_multi_dot) == "https://sub.example.zip"
+
+
+def test_split_userinfo_redacts_zip_tld_password_leak_and_keeps_path_models():
+    from bambu_cli.jsonio import looks_like_split_userinfo, redact_url_credentials
+
+    at = "@"
+    for url, expected in (
+        (f"https://user:2024/Secret{at}example.zip", "https://example.zip"),
+        (f"https://alice.smith:2024/Secret{at}example.zip", "https://example.zip"),
+        (f"https://alice.smith:/secret{at}files.zip", "https://files.zip"),
+        (f"https://alice.smith:12/a/secret{at}files.zip", "https://files.zip"),
+        (f"https://alice.smith:2024/Secret{at}example.zip?next=/foo", "https://example.zip?next=/foo"),
+        (f"https://user:2024/Secret{at}host.stl", "https://host.stl"),
+    ):
+        assert looks_like_split_userinfo(url) is True
+        assert redact_url_credentials(url) == expected
+
+    # Non-port URLs and IPv6 without port preserve @-bearing archive filenames.
+    for safe_url in (
+        f"https://host/foo/pw{at}model.zip",
+        f"https://[::1]/model{at}2x.zip",
+    ):
+        assert looks_like_split_userinfo(safe_url) is False
+        assert redact_url_credentials(safe_url) == safe_url
+
+
+def test_split_userinfo_bare_query_and_fragment_edges():
+    from bambu_cli.jsonio import looks_like_split_userinfo, redact_url_credentials
+
+    at = "@"
+    # Bare-query URL without "/" before "?": query param email with a real host+port must NOT be mangled.
+    bare_query_email = "https://host.example:8080?user=a" + at + "b.com"
+    assert looks_like_split_userinfo(bare_query_email) is False
+    assert redact_url_credentials(bare_query_email) == bare_query_email
+
+    # Bare-query split userinfo with a single-label host+port and "=" MUST still be redacted.
+    bare_query_eq_cred = "https://user:1234?a=b" + at + "host.com"
+    assert looks_like_split_userinfo(bare_query_eq_cred) is True
+    assert redact_url_credentials(bare_query_eq_cred) == "https://host.com"
+
+    # Bare-query split userinfo without "=" MUST still be redacted.
+    bare_query_cred = "https://user:12?pw" + at + "host"
+    assert looks_like_split_userinfo(bare_query_cred) is True
+    assert redact_url_credentials(bare_query_cred) == "https://host"
+
+    # Query/fragment after "/" with no "=" before "@" hits tail branch (line 122).
+    slash_query_cred = "https://user:12/pw?x" + at + "host"
+    assert looks_like_split_userinfo(slash_query_cred) is True
+    assert redact_url_credentials(slash_query_cred) == "https://host"
+
+    slash_frag_cred = "https://user:12/pw#x" + at + "host"
+    assert looks_like_split_userinfo(slash_frag_cred) is True
+    assert redact_url_credentials(slash_frag_cred) == "https://host"
+
+    # Unbalanced IPv6 URL raises ValueError in urlparse (lines 101-102).
+    assert looks_like_split_userinfo("https://user:pass" + at + "[::1") is False
+
+    # Empty or non-/?# rest after netloc (line 107).
+    assert looks_like_split_userinfo("https://host:8080") is False
+    assert looks_like_split_userinfo("https://host:8080;params") is False
+
+
+def test_split_userinfo_plausible_host_port_vs_query_and_middle_segments():
+    from bambu_cli.jsonio import looks_like_split_userinfo, redact_url_credentials
+
+    at = "@"
+    # Query '=' exemption must NOT apply without a plausible port/host+port.
+    query_cred = "https://user:12?k=v" + at + "evil.com/x.stl"
+    assert looks_like_split_userinfo(query_cred) is True
+    assert redact_url_credentials(query_cred) == "https://evil.com/x.stl"
+
+    # Plausible host+port keeps query '=' parameter with '@' intact.
+    safe_query = "https://example.com:8443/model.stl?k=v" + at + "host"
+    assert looks_like_split_userinfo(safe_query) is False
+    assert redact_url_credentials(safe_query) == safe_query
+
+    # Plausible host+port does NOT flag middle path segments containing '@' when suffix is not host-like.
+    middle_seg = "https://cdn.example.com:8443/files/v1" + at + "abc/model.stl"
+    assert looks_like_split_userinfo(middle_seg) is False
+    assert redact_url_credentials(middle_seg) == middle_seg
+
+    # Plausible host+port DOES catch middle path segments whose '@' suffix looks like a host.
+    middle_host_seg = "https://me.local:2000/a/b" + at + "printer.local/x"
+    assert looks_like_split_userinfo(middle_host_seg) is True
+    assert redact_url_credentials(middle_host_seg) == "https://printer.local/x"
+
+
+def test_schemeless_invalid_ipv6_and_full_scheme_ipv6_redaction():
+    from bambu_cli.jsonio import looks_like_schemeless_credential_url, redact_url_credentials
+
+    at = "@"
+    # Schemeless invalid IPv6 with user:pass@[ (lines 45-46).
+    schemeless_bad_ipv6 = "user:pass" + at + "[::1"
+    assert looks_like_schemeless_credential_url(schemeless_bad_ipv6) is True
+    assert redact_url_credentials(schemeless_bad_ipv6) == "[::1"
+    assert redact_url_credentials("https://" + schemeless_bad_ipv6) == "https://[::1"
+
+    schemeless_bad_ipv6_path = "user:pass" + at + "[invalid/a.stl"
+    assert looks_like_schemeless_credential_url(schemeless_bad_ipv6_path) is True
+    assert redact_url_credentials(schemeless_bad_ipv6_path) == "[invalid/a.stl"
+
+    # Non-credential bracketed name without ":" in userinfo stays untouched.
+    assert looks_like_schemeless_credential_url("model" + at + "2x[1].stl") is False
+
+    # Full-scheme IPv6 with userinfo preserves brackets around host (line 169).
+    assert redact_url_credentials("https://user:pass" + at + "[::1]:990/x") == "https://[::1]:990/x"
+
+
 def test_emit_json_uses_jsonio_redactor(capsys):
     """emit_json must strip userinfo, not the weaker ***@ placeholder."""
     from bambu_cli import utils
@@ -72,6 +233,28 @@ def test_emit_json_uses_jsonio_redactor(capsys):
     assert "user:pass" not in payload
     assert "***@" not in payload
     assert "https://host.com/x.stl" in payload
+
+
+def test_emit_json_compacts_nested_list_tuple_and_sanitizes_nonfinite_floats_in_detail(monkeypatch, capsys):
+    import json
+
+    from bambu_cli import utils
+
+    at = "@"
+    monkeypatch.setattr(utils, "_HOME_DIR", "/home/alice")
+    monkeypatch.setattr(utils, "_JSON_EMITTED", False)
+    utils.emit_json(
+        {
+            "detail": [
+                "/home/alice/models/cube.stl",
+                ("https://user:pass" + at + "host.com/a.stl", float("nan"), float("inf")),
+            ],
+            "details": ("/home/alice/other.3mf", {"x": float("-inf")}),
+        }
+    )
+    parsed = json.loads(capsys.readouterr().out)
+    assert parsed["detail"] == ["~/models/cube.stl", ["https://host.com/a.stl", None, None]]
+    assert parsed["details"] == ["~/other.3mf", {"x": None}]
 
 
 # ---------------------------------------------------------------------------
@@ -89,6 +272,33 @@ def test_display_path_requires_separator_boundary(monkeypatch):
     # Genuine home paths still compact.
     assert utils._display_path("/home/alice/model.stl") == "~/model.stl"
     assert utils._display_path("/home/alice") == "~"
+
+
+def test_display_path_trailing_slash_root_and_dotdot_traversal(monkeypatch):
+    import bambu_cli.utils as utils
+
+    # Trailing slash in HOME env (with _HOME_DIR at initial value) still compacts cleanly.
+    monkeypatch.setattr(utils, "_HOME_DIR", utils._INITIAL_HOME_DIR)
+    monkeypatch.setattr(utils.os, "sep", "/")
+    monkeypatch.setenv("HOME", "/home/alice/")
+    monkeypatch.setenv("USERPROFILE", "/home/alice/")
+    assert utils._display_path("/home/alice") == "~"
+    assert utils._display_path("/home/alice/model.stl") == "~/model.stl"
+    assert utils._display_path("/home/alice/../other/a") == "/home/alice/../other/a"
+
+    # Root "/" edge case must not compact arbitrary absolute paths into "~/...".
+    monkeypatch.setattr(utils, "_HOME_DIR", "/")
+    assert utils._display_path("/") == "~"
+    assert utils._display_path("/etc/passwd") == "/etc/passwd"
+
+    # Windows trailing slash and ".." traversal escaping home directory.
+    monkeypatch.setattr(utils, "_HOME_DIR", "C:\\Users\\u\\")
+    monkeypatch.setattr(utils.os, "sep", "\\")
+    assert utils._display_path("C:\\Users\\u") == "~"
+    assert utils._display_path("C:\\Users\\u\\model.stl") == "~\\model.stl"
+    assert utils._display_path("C:/Users/u/model.stl") == "~/model.stl"
+    assert utils._display_path("C:\\Users\\u\\..\\other\\a") == "C:\\Users\\u\\..\\other\\a"
+    assert utils._display_path("C:/Users/u/../other/a") == "C:/Users/u/../other/a"
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +389,73 @@ def test_resolve_ip_does_not_cache_failure(monkeypatch):
     cached_ip, _stamp = utils._RESOLVE_IP_CACHE["printer.local"]  # (ip, monotonic timestamp)
     assert cached_ip == "10.0.0.5"
     utils._RESOLVE_IP_CACHE.clear()
+
+
+def test_resolve_ip_empty_and_zero_sentinel_skip_dns_threads(monkeypatch):
+    import bambu_cli.utils as utils
+
+    def _forbid(*_a, **_k):
+        raise AssertionError("must not spawn DNS threads or call getaddrinfo")
+
+    monkeypatch.setattr(utils.threading, "Thread", _forbid)
+    monkeypatch.setattr(utils.socket, "getaddrinfo", _forbid)
+
+    assert utils._try_resolve_ip("") is None
+    assert utils._try_resolve_ip("0.0.0.0") is None
+    assert utils._resolve_ip("") == ""
+    assert utils._resolve_ip("0.0.0.0") == "0.0.0.0"
+
+
+def test_resolve_ip_cache_evicts_at_max(monkeypatch):
+    import bambu_cli.utils as utils
+
+    mapping = {
+        "h1.local": "10.0.0.1",
+        "h2.local": "10.0.0.2",
+        "h3.local": "10.0.0.3",
+    }
+    monkeypatch.setattr(utils, "_RESOLVE_IP_CACHE_MAX", 2)
+    monkeypatch.setattr(
+        utils.socket, "getaddrinfo", lambda host, *_a, **_k: [(None, None, None, None, (mapping[host], 0))]
+    )
+    utils._RESOLVE_IP_CACHE.clear()
+    try:
+        assert utils._try_resolve_ip("h1.local") == "10.0.0.1"
+        assert utils._try_resolve_ip("h2.local") == "10.0.0.2"
+        assert set(utils._RESOLVE_IP_CACHE) == {"h1.local", "h2.local"}
+        assert utils._try_resolve_ip("h3.local") == "10.0.0.3"
+        assert set(utils._RESOLVE_IP_CACHE) == {"h3.local"}
+    finally:
+        utils._RESOLVE_IP_CACHE.clear()
+
+
+# ---------------------------------------------------------------------------
+# utils.get_sequence_id — sequential and concurrent monotonicity
+# ---------------------------------------------------------------------------
+
+
+def test_get_sequence_id_sequential_and_concurrent_monotonicity():
+    from concurrent.futures import ThreadPoolExecutor
+
+    import bambu_cli.utils as utils
+
+    prev = utils._sequence_counter
+    try:
+        utils._sequence_counter = 0
+        assert utils.get_sequence_id() == "1"
+        assert utils.get_sequence_id() == "2"
+
+        def _worker(_idx):
+            return [utils.get_sequence_id() for _ in range(100)]
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            batches = list(pool.map(_worker, range(8)))
+        ids = [int(seq) for batch in batches for seq in batch]
+        assert len(ids) == 800
+        assert len(set(ids)) == 800
+        assert sorted(ids) == list(range(3, 803))
+    finally:
+        utils._sequence_counter = prev
 
 
 # ---------------------------------------------------------------------------

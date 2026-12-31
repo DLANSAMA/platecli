@@ -26,7 +26,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Static
 
-from bambu_cli.mesh import OrientPlan, OrientRequest, plan_orientation
+from bambu_cli.mesh import Mesh, OrientPlan, OrientRequest, plan_orientation
 from bambu_cli.mesh.render import RGB
 from bambu_cli.tui.form_focus import FormScroll
 from bambu_cli.tui.keymap import BACK_KEY, HELP_KEY, SUBMIT_KEY
@@ -40,6 +40,8 @@ from bambu_cli.tui.orient_model import (
 from bambu_cli.tui.widgets.model_view import InteractiveModelView, ModelView, draw_model
 from bambu_cli.tui.widgets.summary import summary_grid
 from bambu_cli.tui.widgets.topbar import TopBar
+
+_NARROW_MIN_WIDTH = 80
 
 # Each line fits the 38-cell side panel; Enter and Esc are in the footer.
 KEYS_HELP = (
@@ -65,6 +67,7 @@ class OrientScreen(Screen[Any]):
         self._model_path = model_path
         self._start = request
         self.editor: PoseEditor | None = None
+        self._load_failed = False
         self._draws = 0  # bumped per draw request; a stale draw is dropped
         self._left = False
 
@@ -96,7 +99,13 @@ class OrientScreen(Screen[Any]):
                 yield Static(KEYS_HELP, id="orient-keys", markup=False)
         yield Footer()
 
+    def _apply_layout(self, width: int) -> None:
+        """Side-by-side at 80+ cols; stacked vertically below so the view never collapses."""
+        for body in self.query("#orient-body"):
+            body.set_class(width < _NARROW_MIN_WIDTH, "narrow")
+
     def on_mount(self) -> None:
+        self._apply_layout(self.app.size.width)
         self.query_one("#orient-view").border_title = "Model"
         self.run_worker(self._load_worker, thread=True, exclusive=True, group="orient-load", exit_on_error=False)
 
@@ -108,16 +117,25 @@ class OrientScreen(Screen[Any]):
     def _load_worker(self) -> None:
         loaded, error = self._deps.get_pipeline().load_pose_model(self._model_path)
         editor = PoseEditor(loaded, self._start) if loaded is not None else None
-        self.app.call_from_thread(self._loaded, editor, error)
+        try:
+            self.app.call_from_thread(self._loaded, editor, error)
+        except RuntimeError:
+            pass
 
     def _loaded(self, editor: PoseEditor | None, error: str | None) -> None:
         if self._left:
             return
         view = self.query_one("#orient-view", ModelView)
         if editor is None:
+            self._load_failed = True
             view.update(Text(error or "This model cannot be turned.", style="bold"))
             self.query_one("#orient-facts", Static).update("Press Esc to go back; the file is sliced as it is.")
+            for button in self.query("#orient-controls Button"):
+                if button.id != "orient-cancel":
+                    button.disabled = True
+            self.query_one("#orient-cancel", Button).focus()
             return
+        self._load_failed = False
         self.editor = editor
         self._refresh_panel()
         self._draw()
@@ -150,8 +168,11 @@ class OrientScreen(Screen[Any]):
         self._edit(PoseEditor.cycle_view)
 
     def action_use(self) -> None:
+        if self._load_failed:
+            self.dismiss(None)
+            return
         if self.editor is None:
-            self.dismiss(self._start)
+            self.dismiss(CANCELLED)
             return
         self.dismiss(self.editor.result())
 
@@ -186,6 +207,9 @@ class OrientScreen(Screen[Any]):
             self.action_cancel()
 
     def on_resize(self, event: events.Resize) -> None:
+        if self._left:
+            return
+        self._apply_layout(event.size.width)
         if self.editor is not None:
             self.call_after_refresh(self._draw)
 
@@ -204,7 +228,7 @@ class OrientScreen(Screen[Any]):
 
     def _draw(self) -> None:
         editor = self.editor
-        if editor is None:
+        if self._left or editor is None:
             return
         self._draws += 1
         model_view = self.query_one("#orient-view", ModelView)
@@ -252,15 +276,45 @@ class OrientScreen(Screen[Any]):
         picture = draw_model(loaded.mesh, plan.rotation, columns, rows, view=view, background=backdrop)
         if self._left or ticket != self._draws:
             return
-        self.app.call_from_thread(self._show, ticket, request, plan, picture)
+        try:
+            self.app.call_from_thread(
+                self._show,
+                ticket,
+                request,
+                plan,
+                loaded.mesh,
+                view,
+                (columns, rows),
+                backdrop,
+                picture,
+            )
+        except RuntimeError:
+            pass
 
-    def _show(self, ticket: int, request: OrientRequest, plan: OrientPlan, picture: Text) -> None:
+    def _show(
+        self,
+        ticket: int,
+        request: OrientRequest,
+        plan: OrientPlan,
+        mesh: Mesh,
+        view: str,
+        rendered_size: tuple[int, int],
+        backdrop: RGB,
+        picture: Text,
+    ) -> None:
         if self._left or ticket != self._draws or self.editor is None:
             return
         if self.editor.planned_request != request:
             self.editor.apply_plan(request, plan)
             self._refresh_panel()
-        self.query_one("#orient-view", ModelView).update(picture)
+        self.query_one("#orient-view", ModelView).show_model(
+            mesh,
+            plan.rotation,
+            view=view,
+            picture=picture,
+            size=rendered_size,
+            backdrop=backdrop,
+        )
 
 
 class _Cancelled:

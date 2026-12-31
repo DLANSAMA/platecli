@@ -35,6 +35,7 @@ class ProfileChoice:
     ip: str
     nozzle: str
     active: bool
+    raw_name: str = ""
 
     def label(self) -> str:
         """Format as a compact single-line label that fits 80x24."""
@@ -55,12 +56,15 @@ def profile_choices(raw_cfg: dict[str, Any], active_name: str | None) -> list[Pr
     for raw_name, entry in printers.items():
         if not isinstance(entry, dict):
             continue
-        name = display_safe(str(raw_name)).strip()
+        raw_key = str(raw_name)
+        if not raw_key.strip():
+            continue
+        name = display_safe(raw_key).strip()
         if not name:
             continue
-        raw_model = entry.get("model", entry.get("printer_model", "P1P"))
+        raw_model = entry.get("model", entry.get("printer_model"))
         resolved = resolve_printer_model(raw_model)
-        model = display_safe(resolved or str(raw_model or "P1P")).strip() or "Printer"
+        model = display_safe(resolved or str(raw_model or "").strip() or "model not set").strip() or "model not set"
         ip = display_safe(str(entry.get("printer_ip") or "0.0.0.0")).strip()
         nozzle = display_safe(str(entry.get("nozzle", entry.get("nozzle_size", "0.4")))).strip() or "0.4"
         choices.append(
@@ -69,7 +73,8 @@ def profile_choices(raw_cfg: dict[str, Any], active_name: str | None) -> list[Pr
                 model=model,
                 ip=ip,
                 nozzle=nozzle,
-                active=(str(raw_name) == active_name),
+                active=(raw_key == active_name),
+                raw_name=raw_key,
             )
         )
     return choices
@@ -92,7 +97,7 @@ class ProfileSwitchModal(ModalScreen[str | None]):
     def compose(self) -> ComposeResult:
         heading = "Choose a printer profile" if self._required else "Switch printer profile"
         if self._choices:
-            options = [Option(Text(choice.label()), id=choice.name) for choice in self._choices]
+            options = [Option(Text(choice.label()), id=choice.raw_name or choice.name) for choice in self._choices]
             body_children: list[Any] = [
                 Static(heading, id="profile-switch-title", markup=False),
                 OptionList(*options, id="profile-switch-list"),

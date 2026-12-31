@@ -142,9 +142,7 @@ class TestMalformedConfigFailFast:
         cfg = tmp_path / "config.json"
         orca, profiles = str(tmp_path / "orca"), str(tmp_path / "BBL")
         cfg.write_text(
-            json.dumps(
-                {"printer_ip": "192.168.1.10", "serial": "REAL", "orca_slicer": orca, "profiles_dir": profiles}
-            ),
+            json.dumps({"printer_ip": "192.168.1.10", "serial": "REAL", "orca_slicer": orca, "profiles_dir": profiles}),
             encoding="utf-8",
         )
 

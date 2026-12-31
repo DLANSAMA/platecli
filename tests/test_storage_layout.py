@@ -67,6 +67,36 @@ def test_non_550_permission_error_is_not_evidence_of_root_layout():
     assert printer.storage_layout() == "/model/"
 
 
+@pytest.mark.parametrize("reply", ["550 Permission denied", "550 Access restricted", "550 Too many connections"])
+def test_550_that_is_not_a_missing_directory_is_not_cached(reply):
+    # The FTP root cannot be listed either, so there is no evidence.
+    printer, ftp, get_ftp = _printer_with_nlst(
+        [ftplib.error_perm(reply), ftplib.error_perm(reply), ftplib.error_perm("550 "), ["a.3mf"]]
+    )
+    assert printer.storage_layout() == "/model/"
+    assert printer._storage_layout is None
+    # The next call probes again and can still learn the real layout.
+    assert printer.storage_layout() == "/"
+    assert get_ftp.call_count == 2
+
+
+def test_unclear_550_with_a_root_listing_that_has_no_model_selects_the_root_layout():
+    printer, _, _ = _printer_with_nlst([ftplib.error_perm("550 Failed to change directory"), ["recorder", "cache"]])
+    assert printer.storage_layout() == "/"
+
+
+def test_unclear_550_with_model_in_the_root_listing_is_not_cached():
+    printer, _, _ = _printer_with_nlst([ftplib.error_perm("550 Permission denied"), ["model", "cache"]])
+    assert printer.storage_layout() == "/model/"
+    assert printer._storage_layout is None
+
+
+@pytest.mark.parametrize("reply", ["550 ", "550", "550 No such file or directory", "550 /model/: not found"])
+def test_missing_directory_replies_select_the_root_layout(reply):
+    printer, _, _ = _printer_with_nlst([ftplib.error_perm(reply)])
+    assert printer.storage_layout() == "/"
+
+
 def test_simulation_mode_never_probes():
     printer = _test_printer(simulation_mode=True)
     printer.get_ftp_client = MagicMock(side_effect=AssertionError("sim must not open FTP"))
@@ -121,7 +151,7 @@ class _FakePrinter:
     def remote_file_path(self, filename, timeout=None):
         return f"{self.model_dir}{filename}"
 
-    def status(self, timeout=None, retries=2, *, require_complete=True):
+    def status(self, timeout=None, retries=2, *, require_complete=True, fresh=False):
         return {"gcode_state": "IDLE"}
 
     def upload_file(self, local, remote, **kwargs):
@@ -180,6 +210,20 @@ def test_files_listing_on_root_layout_hides_system_entries():
     names = [f["name"] for f in payload["files"]]
     assert names == ["vase.gcode.3mf"]
     assert payload["count"] == 1
+
+
+def test_files_listing_hides_half_finished_uploads_on_both_layouts():
+    import contextlib
+    import io as _io
+
+    from bambu_cli.commands.files import cmd_files
+
+    for layout in ("/model/", "/"):
+        printer = _FakePrinter(model_dir=layout, files=[f"{layout}plate-upload-ab12.part", f"{layout}vase.gcode.3mf"])
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cmd_files(argparse.Namespace(json=True, path=None), ctx=argparse.Namespace(printer=lambda: printer))
+        assert [f["name"] for f in json.loads(buf.getvalue())["files"]] == ["vase.gcode.3mf"]
 
 
 def test_files_listing_on_model_layout_is_unfiltered():

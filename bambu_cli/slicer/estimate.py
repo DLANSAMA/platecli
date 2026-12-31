@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import xml.etree.ElementTree as ET
 import zipfile
@@ -9,6 +10,7 @@ from dataclasses import dataclass
 
 from bambu_cli.constants import SLICE_INFO_MAX_READ_BYTES
 from bambu_cli.logging_utils import logger
+from bambu_cli.mesh import plate_number
 
 _MAX_SECONDS = 2592000  # 30 days
 _MAX_GRAMS = 10000.0
@@ -21,9 +23,6 @@ SLICE_INFO_READ_BYTES = SLICE_INFO_MAX_READ_BYTES  # 64 KB safety limit for XML 
 class Estimate:
     seconds: int | None
     grams: float | None
-
-
-_PLATE_GCODE_RE = re.compile(r"^Metadata/plate_(\d+)\.gcode$")
 
 
 def sliced_plates(path: str) -> list[int]:
@@ -39,9 +38,9 @@ def sliced_plates(path: str) -> list[int]:
         return []
     plates = set()
     for name in names:
-        match = _PLATE_GCODE_RE.match(name.replace("\\", "/"))
-        if match:
-            plates.add(int(match.group(1)))
+        number = plate_number(name)
+        if number is not None:
+            plates.add(number)
     return sorted(plates)
 
 
@@ -100,21 +99,30 @@ def _parse_slice_info(xml_text: str, plate: int | None = None) -> tuple[int | No
     return seconds, grams
 
 
-_TIME_PATTERN = re.compile(r"^(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?")
+_TIME_PATTERN = re.compile(r"^(?:(\d{1,9})d\s*)?(?:(\d{1,9})h\s*)?(?:(\d{1,9})m\s*)?(?:(\d{1,9})s)?$")
 
 
 def _parse_gcode_time(text: str) -> int | None:
-    """Convert a gcode time string like '1h 42m 15s' to total seconds."""
+    """Convert a gcode time string like '1d 2h 3m 4s' or '1h 42m 15s' to total seconds."""
     m = _TIME_PATTERN.match(text.strip())
     if not m or not any(m.groups()):
         return None
-    hours = int(m.group(1) or 0)
-    minutes = int(m.group(2) or 0)
-    secs = int(m.group(3) or 0)
-    total = hours * 3600 + minutes * 60 + secs
+    days = int(m.group(1) or 0)
+    hours = int(m.group(2) or 0)
+    minutes = int(m.group(3) or 0)
+    secs = int(m.group(4) or 0)
+    total = days * 86400 + hours * 3600 + minutes * 60 + secs
     if 0 < total <= _MAX_SECONDS:
         return total
     return None
+
+
+def _gcode_member_sort_key(member_name: str) -> tuple[int, int, str]:
+    norm = member_name.replace("\\", "/")
+    number = plate_number(norm)
+    if number is not None:
+        return (0, number, norm)
+    return (1, 0, norm)
 
 
 def _parse_gcode_header(gcode_bytes: bytes) -> tuple[int | None, float | None]:
@@ -125,14 +133,16 @@ def _parse_gcode_header(gcode_bytes: bytes) -> tuple[int | None, float | None]:
 
     for line in text.splitlines():
         if seconds is None and line.startswith("; model printing time:"):
-            time_str = line.split(":", 1)[1].strip()
+            time_str = line.split(":", 1)[1].split(";", 1)[0].strip()
             seconds = _parse_gcode_time(time_str)
         elif grams is None and line.startswith("; total filament weight [g] :"):
             weight_str = line.split(":", 1)[1].strip()
             try:
-                v = float(weight_str)
-                if 0 < v <= _MAX_GRAMS:
-                    grams = v
+                parts = [float(p.strip()) for p in weight_str.split(",")]
+                if all(math.isfinite(p) and p >= 0 for p in parts):
+                    total = sum(parts)
+                    if math.isfinite(total) and 0 < total <= _MAX_GRAMS:
+                        grams = total
             except (ValueError, TypeError):
                 pass
         if seconds is not None and grams is not None:
@@ -190,9 +200,9 @@ def read_3mf_estimate(path: str, plate: int | None = None) -> Estimate:
             # Fallback: gcode members under Metadata/, in plate order.  Keep
             # trying later plates if an earlier one carries no usable header.
             if plate is not None:
-                gcode_members = [n for n in gcode_members if n.replace("\\", "/") == f"Metadata/plate_{plate}.gcode"]
+                gcode_members = [n for n in gcode_members if plate_number(n) == plate]
             if gcode_members:
-                gcode_members.sort()
+                gcode_members.sort(key=_gcode_member_sort_key)
                 for n in gcode_members:
                     # Read only the header window; a real plate gcode can be tens of MB.
                     with zf.open(n) as fh:
@@ -210,20 +220,26 @@ def read_3mf_estimate(path: str, plate: int | None = None) -> Estimate:
 def format_estimate(est: Estimate) -> str:
     """Return a human-readable string for an Estimate.
 
-    Examples: '1h 42m, ~13 g', '42m', '~25.5 g', 'estimate unavailable'.
+    Examples: '1h 42m, ~13 g', '2d 3h 05m', '42m', '<1m', '<1 g', 'estimate unavailable'.
+    A missing value is left out; a small one is never shown as zero.
     """
     parts: list[str] = []
 
     if est.seconds is not None:
-        h = est.seconds // 3600
-        m = (est.seconds % 3600) // 60
-        if h > 0:
+        d, rest = divmod(est.seconds, 86400)
+        h, rest = divmod(rest, 3600)
+        m = rest // 60
+        if d > 0:
+            parts.append(f"{d}d {h}h {m:02d}m")
+        elif h > 0:
             parts.append(f"{h}h {m:02d}m")
-        else:
+        elif m > 0:
             parts.append(f"{m}m")
+        else:
+            parts.append("<1m")
 
     if est.grams is not None:
-        parts.append(f"~{est.grams:.0f} g")
+        parts.append("<1 g" if est.grams < 0.5 else f"~{est.grams:.0f} g")
 
     if not parts:
         return "estimate unavailable"

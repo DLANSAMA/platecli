@@ -204,6 +204,87 @@ def test_gcode_fallback_used_when_no_slice_info(tmp_path):
     assert est.grams == pytest.approx(5.0)
 
 
+def test_gcode_custom_filename_fallback_when_no_slice_info(tmp_path):
+    """Non-plate gcode under Metadata/ is still used as fallback when no slice_info exists."""
+    path = _write_zip(
+        tmp_path / "custom_gcode.3mf",
+        {"Metadata/custom.gcode": b"; model printing time: 15m 0s\n; total filament weight [g] : 8.5\n"},
+    )
+    assert read_3mf_estimate(path) == Estimate(seconds=900, grams=8.5)
+
+
+@pytest.mark.parametrize(
+    ("time_comment", "expected"),
+    [
+        ("1d 2h 3m 4s", 86400 + 7200 + 180 + 4),
+        ("1h 40m 39s; total estimated time: 1h 47m 13s", 3600 + 2400 + 39),
+        ("16m 13s; total estimated time: 22m 3s", 973),
+        ("1h junk", None),
+        ("unknown", None),
+        ("0s", None),
+        ("31d", None),
+    ],
+)
+def test_gcode_time_parsing(tmp_path, time_comment, expected):
+    gcode = f"; model printing time: {time_comment}\n".encode()
+    path = _write_zip(tmp_path / "time.3mf", {"Metadata/plate_1.gcode": gcode})
+    assert read_3mf_estimate(path).seconds == expected
+
+
+@pytest.mark.parametrize(
+    ("weight_comment", "expected"),
+    [
+        ("12.34, 5.67", pytest.approx(18.01)),
+        ("0, 12.34", pytest.approx(12.34)),
+        ("invalid", None),
+        ("12.34, bad", None),
+        ("nan", None),
+        ("-5", None),
+    ],
+)
+def test_gcode_weight_parsing(tmp_path, weight_comment, expected):
+    gcode = f"; total filament weight [g] : {weight_comment}\n".encode()
+    path = _write_zip(tmp_path / "weight.3mf", {"Metadata/plate_1.gcode": gcode})
+    assert read_3mf_estimate(path).grams == expected
+
+
+def test_slice_info_non_numeric_values_ignored(tmp_path):
+    path = _make_slice_info_zip(tmp_path, prediction="bad", weight="bad")
+    assert read_3mf_estimate(path) == Estimate(None, None)
+
+
+def test_multiplate_falls_back_to_requested_plate_gcode_when_missing_from_slice_info(tmp_path):
+    slice_info = (
+        b'<?xml version="1.0" encoding="UTF-8"?>\n'
+        b"<config>\n  <plate>\n"
+        b'    <metadata key="index" value="1"/>\n'
+        b'    <metadata key="prediction" value="600"/>\n'
+        b'    <metadata key="weight" value="10.0"/>\n'
+        b"  </plate>\n</config>\n"
+    )
+    path = _write_zip(
+        tmp_path / "multiplate_missing_slice_info.3mf",
+        {
+            "Metadata/slice_info.config": slice_info,
+            "Metadata/plate_1.gcode": b"; model printing time: 10m 0s\n; total filament weight [g] : 10.0\n",
+            "Metadata/plate_2.gcode": b"; model printing time: 45m 0s\n; total filament weight [g] : 22.5\n",
+        },
+    )
+    assert read_3mf_estimate(path, plate=2) == Estimate(seconds=2700, grams=22.5)
+
+
+def test_zero_padded_plate_gcode_is_not_a_plate(tmp_path):
+    path = _write_zip(
+        tmp_path / "padded_plate.3mf",
+        {
+            "Metadata/plate_01.gcode": b"; model printing time: 25m 0s\n; total filament weight [g] : 7.5\n",
+            "Metadata/plate_02.gcode": b"; model printing time: 50m 0s\n; total filament weight [g] : 15.0\n",
+        },
+    )
+    # Only canonical plate numbers (plate_1.gcode) name a plate; padded names are ignored.
+    assert read_3mf_estimate(path, plate=1) == Estimate(seconds=None, grams=None)
+
+
 # ---------------------------------------------------------------------------
 # format_estimate
 # ---------------------------------------------------------------------------
@@ -229,3 +310,26 @@ def test_format_grams_only():
     result = format_estimate(Estimate(None, 25.5))
     assert "~26 g" in result or "~25" in result
     assert "h" not in result
+
+
+def test_a_time_with_a_huge_number_does_not_raise_and_keeps_the_weight():
+    from bambu_cli.slicer.estimate import _parse_gcode_header, _parse_gcode_time
+
+    assert _parse_gcode_time("9" * 5000 + "s") is None
+    header = ("; model printing time: " + "9" * 5000 + "s\n; total filament weight [g] : 5.0\n").encode()
+    assert _parse_gcode_header(header) == (None, 5.0)
+
+
+def test_format_estimate_uses_days_and_never_shows_a_small_value_as_zero():
+    assert format_estimate(Estimate(90000, 12.5)) == "1d 1h 00m, ~12 g"
+    assert format_estimate(Estimate(86400 * 2 + 3 * 3600 + 5 * 60, None)) == "2d 3h 05m"
+    assert format_estimate(Estimate(45, 0.4)) == "<1m, <1 g"
+    assert format_estimate(Estimate(60, 0.6)) == "1m, ~1 g"
+    assert format_estimate(Estimate(None, None)) == "estimate unavailable"
+
+
+@pytest.mark.parametrize("weights", ["1.5,,2.5", "1.5,nan", "1.5,-1", ",", "0"])
+def test_a_missing_or_bad_weight_is_unknown_not_zero(weights):
+    from bambu_cli.slicer.estimate import _parse_gcode_header
+
+    assert _parse_gcode_header(f"; total filament weight [g] : {weights}\n".encode()) == (None, None)

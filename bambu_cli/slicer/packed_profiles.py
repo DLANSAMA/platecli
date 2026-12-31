@@ -38,6 +38,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -585,15 +586,16 @@ def default_cache_root() -> str:
 
     ``PLATE_CACHE_DIR`` overrides it on every platform.
     """
-    override = os.environ.get("PLATE_CACHE_DIR")
+    override = (os.environ.get("PLATE_CACHE_DIR") or "").strip()
     if override:
         return os.path.join(_expand_path(override) or override, "orca-profiles")
     if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or os.path.join("~", "AppData", "Local")
+        base = (os.environ.get("LOCALAPPDATA") or "").strip() or os.path.join("~", "AppData", "Local")
     elif sys.platform == "darwin":
         base = os.path.join("~", "Library", "Caches")
     else:
-        base = os.environ.get("XDG_CACHE_HOME") or os.path.join("~", ".cache")
+        xdg = (os.environ.get("XDG_CACHE_HOME") or "").strip()
+        base = xdg if os.path.isabs(xdg) else os.path.join("~", ".cache")
     return os.path.join(_expand_path(base) or base, "platecli", "orca-profiles")
 
 
@@ -611,6 +613,47 @@ def packed_cache_path(profiles_dir: str | None) -> str | None:
         return None
     candidate = f"{base}.opc"
     return candidate if os.path.isfile(candidate) else None
+
+
+def _prune_stale_unpacks(cache_root: str, vendor: str, keep_dest: str, *, min_age_s: float = 3600.0) -> None:
+    """Remove older unpacked directories for *vendor* in *cache_root*."""
+    keep_name = os.path.basename(keep_dest)
+    pattern = re.compile(rf"^{re.escape(vendor)}-[0-9a-f]{{8}}-\d+-v\d+$")
+    cutoff = time.time() - min_age_s
+    try:
+        entries = os.listdir(cache_root)
+    except OSError:
+        return
+    for entry in entries:
+        is_leftover_pruning = entry.startswith(".pruning-")
+        if entry == keep_name or (not is_leftover_pruning and not pattern.match(entry)):
+            continue
+        candidate = os.path.join(cache_root, entry)
+        if os.path.islink(candidate) or not os.path.isdir(candidate):
+            continue
+        try:
+            st = os.stat(candidate)
+        except OSError:
+            continue
+        if st.st_mtime > cutoff:
+            continue
+        if is_leftover_pruning:
+            pruned = candidate
+        else:
+            base_pruned = os.path.join(cache_root, f".pruning-{os.getpid()}-{entry}")
+            pruned = base_pruned
+            suffix = 0
+            while os.path.lexists(pruned):
+                suffix += 1
+                pruned = f"{base_pruned}-{suffix}"
+            try:
+                os.rename(candidate, pruned)
+            except OSError:
+                continue
+        try:
+            shutil.rmtree(pruned)
+        except OSError:
+            pass
 
 
 @lru_cache(maxsize=8)
@@ -636,7 +679,7 @@ def _unpacked_dir(cache_file: str, mtime_ns: int, size: int, cache_root: str) ->
         raise _unsupported(cache_file, str(exc)) from exc
     staging = None
     try:
-        os.makedirs(cache_root, exist_ok=True)
+        os.makedirs(cache_root, mode=0o700, exist_ok=True)
         staging = tempfile.mkdtemp(prefix=".unpack-", dir=cache_root)
         _write_tree(packed, staging, cache_file)
         try:
@@ -658,6 +701,7 @@ def _unpacked_dir(cache_file: str, mtime_ns: int, size: int, cache_root: str) ->
     finally:
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
+    _prune_stale_unpacks(cache_root, vendor, dest)
     logger.debug(f"Unpacked OrcaSlicer profile cache {cache_file} to {dest}")
     return dest
 
@@ -678,4 +722,15 @@ def resolve_profiles_dir(profiles_dir: str, *, cache_root: str | None = None) ->
         stat = os.stat(cache_file)
     except OSError as exc:
         raise _unsupported(cache_file, f"it could not be opened: {exc.strerror or exc}") from exc
-    return _unpacked_dir(cache_file, stat.st_mtime_ns, stat.st_size, cache_root or default_cache_root())
+    root = cache_root or default_cache_root()
+    dest = _unpacked_dir(cache_file, stat.st_mtime_ns, stat.st_size, root)
+    marker = os.path.join(dest, _MARKER)
+    if not os.path.isfile(marker):
+        _unpacked_dir.cache_clear()
+        dest = _unpacked_dir(cache_file, stat.st_mtime_ns, stat.st_size, root)
+    else:
+        try:
+            os.utime(dest, None)
+        except OSError:
+            pass
+    return dest

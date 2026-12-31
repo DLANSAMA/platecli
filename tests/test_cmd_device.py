@@ -1,6 +1,14 @@
 """Device state commands: light, pause, resume, stop -- including the --confirm gate."""
 
 from tests.bambu_test_base import *  # noqa: F401,F403
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _effect_shown(monkeypatch):
+    """These tests are about the payload and the gate; the read-back has its own (test_device_read_back.py)."""
+    monkeypatch.setattr("bambu_cli.commands.device._read_back", lambda *_a: (True, {}))
+
 
 class TestBambuCmdLight(unittest.TestCase):
     @patch("bambu_cli.commands.device.get_sequence_id", return_value="0")

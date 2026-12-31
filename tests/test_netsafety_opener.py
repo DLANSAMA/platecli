@@ -45,8 +45,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
 
     # Set by the cross-host tests below; a Location for /redirect-elsewhere.
     redirect_target = "/final"
-    # Set by the 429 retry test below; counts remaining 429 responses for /rate-limit-once.
+    # Set by the 503 retry test below; counts remaining 503 responses for /rate-limit-once.
     rate_limit_remaining = 0
+    # /refuse/<code> answers with that status and records the hit.
+    refusal_hits: list = []
 
     def do_GET(self):  # noqa: N802 -- BaseHTTPRequestHandler's required spelling
         path = self.path
@@ -55,15 +57,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/rate-limit-once":
             if type(self).rate_limit_remaining > 0:
                 type(self).rate_limit_remaining -= 1
-                self._send(429, b"rate limited", headers=[("Retry-After", "0")])
+                self._send(503, b"busy", headers=[("Retry-After", "0")])
             else:
                 self._send(200, BODY)
+        elif path.startswith("/refuse/"):
+            type(self).refusal_hits.append(path)
+            self._send(int(path.rsplit("/", 1)[1]), b"no", headers=[("Retry-After", "17")])
         elif path == "/echo":
             import json
 
             self._send(200, json.dumps(dict(self.headers.items())).encode(), [("Content-Type", "application/json")])
         elif path == "/redirect-elsewhere":
             self._send(302, headers=[("Location", type(self).redirect_target)])
+        elif path == "/redirect-permanent":
+            self._send(308, headers=[("Location", "/final")])
         elif path == "/redirect-once":
             self._send(302, headers=[("Location", "/final")])
         elif path.startswith("/hop/"):
@@ -100,6 +107,12 @@ def server():
 def _open(base, path):
     opener = build_safe_opener()
     return opener.open(urllib.request.Request(f"{base}{path}"), timeout=10)
+
+
+def test_a_308_redirect_is_followed(server):
+    # Python 3.10's urllib has no 308 handler of its own.
+    with settings_ctx(allow_private_ips=True), _open(server, "/redirect-permanent") as resp:
+        assert resp.read() == BODY
 
 
 def test_opener_registers_an_http_error_processor():
@@ -144,7 +157,7 @@ def test_500_raises_httperror(server):
 
 
 def test_polite_open_surfaces_httperror_so_its_retry_policy_can_see_it(server):
-    """polite_open only retries 429/503 because it catches HTTPError -- which
+    """polite_open only retries 503 because it catches HTTPError -- which
     requires the error processor to have raised one in the first place."""
     opener = build_safe_opener()
     req = urllib.request.Request(f"{server}/missing")
@@ -154,7 +167,7 @@ def test_polite_open_surfaces_httperror_so_its_retry_policy_can_see_it(server):
     excinfo.value.close()
 
 
-def test_polite_open_retries_429_and_closes_discarded_response_cleanly(server):
+def test_polite_open_retries_503_and_closes_discarded_response_cleanly(server):
     _Handler.rate_limit_remaining = 1
     opener = build_safe_opener()
     req = urllib.request.Request(f"{server}/rate-limit-once")
@@ -162,6 +175,23 @@ def test_polite_open_retries_429_and_closes_discarded_response_cleanly(server):
         assert resp.status == 200
         assert resp.read() == BODY
     assert _Handler.rate_limit_remaining == 0
+
+
+@pytest.mark.parametrize("code", [401, 403, 429])
+def test_polite_open_never_retries_a_refusal(server, code):
+    """401, 403 and 429 mean the site said no: one request, no waiting, no second try."""
+    _Handler.refusal_hits = []
+    opener = build_safe_opener()
+    req = urllib.request.Request(f"{server}/refuse/{code}")
+
+    def _no_sleep_allowed(_seconds):
+        raise AssertionError("a refusal must not be waited out and retried")
+
+    with settings_ctx(allow_private_ips=True), pytest.raises(urllib.error.HTTPError) as excinfo:
+        polite_open(opener, req, timeout=10, sleep=_no_sleep_allowed)
+    assert excinfo.value.code == code
+    assert _Handler.refusal_hits == [f"/refuse/{code}"]
+    excinfo.value.close()
 
 
 # --- the user-visible consequence ------------------------------------------
@@ -350,12 +380,64 @@ def test_same_host_redirect_keeps_credential_headers(server):
     assert seen.get("Authorization") == "Bearer SECRET"
 
 
-def test_cross_host_redirect_repicks_the_user_agent_for_the_new_host(server, cross_host, monkeypatch):
-    """UA policy is per host; a generic URL redirecting onto a first-party API
-    host must present the honest token, not the one chosen for the first URL."""
+def test_cross_host_redirect_keeps_the_identifying_user_agent(server, cross_host):
+    """There is one User-Agent everywhere; a redirect never swaps it for something else."""
     from bambu_cli import netsafety
 
-    monkeypatch.setattr(netsafety, "HONEST_UA_HOSTS", frozenset({"second-host.invalid"}))
     _Handler.redirect_target = f"{cross_host}/echo"
-    _, seen = _echo_headers(server, "/redirect-elsewhere", {"User-Agent": "Mozilla/5.0 generic"})
-    assert seen.get("User-Agent") == netsafety.platecli_user_agent()
+    ua = netsafety.platecli_user_agent()
+    _, seen = _echo_headers(server, "/redirect-elsewhere", {"User-Agent": ua})
+    assert seen.get("User-Agent") == ua
+    assert ua.startswith("platecli/") and "Mozilla" not in ua
+
+
+def test_redirect_to_a_model_site_is_refused_before_any_request(server, monkeypatch):
+    """The landing page of a model site is handed to the user, never fetched."""
+    from bambu_cli import netsafety
+    from bambu_cli.errors import BambuError
+
+    real_getaddrinfo = netsafety.socket.getaddrinfo
+    looked_up = []
+
+    def _guard(host, *a, **kw):
+        looked_up.append(host)
+        if host != "127.0.0.1":
+            raise AssertionError(f"network access to {host}")
+        return real_getaddrinfo(host, *a, **kw)
+
+    monkeypatch.setattr(netsafety.socket, "getaddrinfo", _guard)
+    _Handler.redirect_target = "http://www.printables.com/model/1-cube"
+    with settings_ctx(allow_private_ips=True), pytest.raises(BambuError) as excinfo:
+        _open(server, "/redirect-elsewhere")
+    assert excinfo.value.detail["cause"] == "manual_download_required"
+    assert excinfo.value.detail["site"] == "Printables"
+    assert set(looked_up) == {"127.0.0.1"}
+
+
+def test_redirect_from_https_to_http_is_refused():
+    from unittest.mock import MagicMock
+
+    from bambu_cli.errors import BambuError
+    from bambu_cli.netsafety import SafeHTTPRedirectHandler
+
+    fp = MagicMock()
+    req = urllib.request.Request("https://files.example.org/a.stl")
+    with pytest.raises(BambuError) as excinfo:
+        SafeHTTPRedirectHandler().redirect_request(req, fp, 302, "Found", {}, "http://files.example.org/a.stl")
+    assert excinfo.value.detail["cause"] == "insecure_redirect"
+    assert "https to plain http" in str(excinfo.value)
+    fp.close.assert_called_once()  # the discarded 3xx response is closed (no ResourceWarning)
+
+
+def test_redirect_from_http_to_https_and_https_to_https_are_allowed():
+    from unittest.mock import MagicMock
+
+    from bambu_cli.netsafety import SafeHTTPRedirectHandler
+
+    handler = SafeHTTPRedirectHandler()
+    for start, target in (
+        ("http://files.example.org/a.stl", "https://files.example.org/a.stl"),
+        ("https://files.example.org/a.stl", "https://cdn.example.net/a.stl"),
+    ):
+        new = handler.redirect_request(urllib.request.Request(start), MagicMock(), 302, "Found", {}, target)
+        assert new is not None and new.full_url == target

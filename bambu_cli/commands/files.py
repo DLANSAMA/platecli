@@ -1,11 +1,12 @@
 """File ops: upload, list, delete on the printer."""
 
 import os
+import re
 import sys
 
 from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
-from bambu_cli.config import get_upload_timeout
+from bambu_cli.config import get_network_timeout, get_upload_timeout
 from bambu_cli.constants import (
     EXIT_COMMAND_ERROR,
     EXIT_FILE_ERROR,
@@ -20,7 +21,7 @@ from bambu_cli.download.naming import (
     _print_ready_error_message,
     _safe_remote_name,
 )
-from bambu_cli.errors import BambuError, abort
+from bambu_cli.errors import AuthError, BambuError, TLSError, abort
 from bambu_cli.fsutil import _portable_basename
 from bambu_cli.gcode_limits import FileFingerprint, file_heater_problem
 from bambu_cli.logging_utils import logger
@@ -31,8 +32,9 @@ from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json
 
-# gcode_state values for which the printer is using its current file.
-_ACTIVE_GCODE_STATES = frozenset({"PREPARE", "RUNNING", "PAUSE", "SLICING"})
+# What the firmware reports as the file when it prints a plate of a 3MF: it does
+# not say which 3MF.
+_PLATE_MEMBER_RE = re.compile(r"plate_\d+")
 
 
 def _print_name_key(name):
@@ -44,33 +46,86 @@ def _print_name_key(name):
     return base
 
 
-def _printing_this_file(printer, filename):
-    """True when the printer reports an active print of ``filename``.
+def _printing_state(printer, filename):
+    """What the printer's own status says about ``filename``.
 
-    ``None`` when it reports an active print without naming the file: deltas
-    can add up to a "complete" report with neither ``gcode_file`` nor
-    ``subtask_name``, and "not this file" cannot be told apart from that.
+    Returns one of:
 
-    ``upload_file`` deletes the remote file before storing the new one, so an
-    upload with the name of the running print pulls the file out from under
-    the printer (what the firmware does then is unverified). Best effort: a
-    status query that fails returns False and the upload goes ahead.
+    - ``"this"``: an active print of ``filename``.
+    - ``"unnamed"``: an active print that names no file. Deltas can add up to a
+      "complete" report with neither ``gcode_file`` nor ``subtask_name``, and
+      "not this file" cannot be told apart from that.
+    - ``"other"``: idle, or printing a different file.
+    - ``"unknown"``: no complete, fresh status could be read.
 
-    ``require_complete=True``: mid-print the printer streams deltas that carry
-    neither ``gcode_state`` nor the file name, and the first message to arrive
-    is often one of them; reading only that let the guard pass while printing.
+    A fresh, complete status is required: mid-print the printer streams deltas
+    that carry neither ``gcode_state`` nor the file name, and a cached or
+    partial report must not let the guard pass while printing. TLS-pin and
+    login failures are real errors and propagate.
     """
+    from bambu_cli.protocols.mqtt_cmd import READY_GCODE_STATES
+
     try:
-        data = printer.status(retries=0, require_complete=True)
-    except Exception as exc:  # noqa: BLE001 -- a probe must never block the upload
-        logger.debug(f"Could not check the printer's current job before upload: {exc}")
-        return False
-    if not isinstance(data, dict) or str(data.get("gcode_state") or "").upper() not in _ACTIVE_GCODE_STATES:
-        return False
+        data = printer.status(retries=1, require_complete=True, fresh=True)
+    except (AuthError, TLSError):
+        raise
+    except Exception as exc:  # noqa: BLE001 -- any other failure means "cannot tell"
+        logger.debug(f"Could not read the printer's current job: {exc}")
+        return "unknown"
+    state = str(data.get("gcode_state") or "").strip().upper() if isinstance(data, dict) else ""
+    if not state:
+        return "unknown"
+    if state in READY_GCODE_STATES:
+        return "other"
+    # Any other state, a new one included, counts as printing.
     names = {_print_name_key(data.get("subtask_name")), _print_name_key(data.get("gcode_file"))} - {""}
-    if not names:
-        return None
-    return _print_name_key(filename) in names
+    if not any(not _PLATE_MEMBER_RE.fullmatch(name) for name in names):
+        return "unnamed"
+    return "this" if _print_name_key(filename) in names else "other"
+
+
+def _refuse_if_printing(printer, filename, *, verb, exists=None, extra=None):
+    """Abort unless it is known that ``filename`` is not the file being printed.
+
+    Fails closed: when the status cannot be read the command is refused. The
+    one exception is an upload (``exists`` given: a callable answering whether
+    the file is on the printer) when the printer says there is no such file:
+    with no existing file there is nothing to pull out from under a print.
+    """
+    state = _printing_state(printer, filename)
+    if state == "other":
+        return
+    extra = extra or {}
+    if state == "unknown":
+        if exists is not None:
+            try:
+                there = exists()
+            except (AuthError, TLSError):
+                raise
+            except Exception as exc:  # noqa: BLE001 -- unknown stays unknown
+                logger.debug(f"Could not check whether {filename} is on the printer: {exc}")
+                there = None
+            if there is False:
+                return
+        abort(
+            f"Could not read the printer's status, so it is unknown whether it is printing {filename}. "
+            f"Not {verb} it. Try again when the printer answers.",
+            exit_code=EXIT_PRINTER_ERROR,
+            failed_step="upload" if exists is not None else "delete",
+            extra={**extra, "printer_status": "unknown"},
+        )
+    what = (
+        f"is printing {filename}"
+        if state == "this"
+        else f"is printing but did not say which file, so it may be {filename}"
+    )
+    abort(
+        f"The printer {what} right now; {verb} it would pull that file out from under the print. "
+        "Wait for the print to finish" + (", or upload under a different name." if exists is not None else "."),
+        exit_code=EXIT_PRINTER_ERROR,
+        failed_step="upload" if exists is not None else "delete",
+        extra=extra,
+    )
 
 
 def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
@@ -105,7 +160,7 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
         )
 
     filename = _portable_basename(filepath)
-    if _safe_remote_name(filename) is None:
+    if filename.startswith("-") or _safe_remote_name(filename) is None:
         message = f"Refusing to upload file with unsafe name: {_name_for_message(filename)!r}"
         abort(
             message,
@@ -165,7 +220,7 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
         printer = ctx.printer()
         try:
             # Uploads go over FTPS, so the dry-run must exercise FTPS, not MQTT.
-            with printer.get_ftp_client(timeout=5):
+            with printer.get_ftp_client(timeout=get_network_timeout(args)):
                 pass
             logger.info("   ✅ Printer reachable.")
         except BambuError as exc:
@@ -212,20 +267,17 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
         return filename
 
     printer = ctx.printer()
-    printing = _printing_this_file(printer, filename)
-    if printing is not False:
-        what = (
-            f"is printing {filename}"
-            if printing
-            else f"is printing but did not say which file, so it may be {filename}"
-        )
-        abort(
-            f"The printer {what} right now; uploading would replace that file mid-print. "
-            "Wait for the print to finish, or upload under a different name.",
-            exit_code=EXIT_PRINTER_ERROR,
-            failed_step="upload",
+    try:
+        _refuse_if_printing(
+            printer,
+            filename,
+            verb="replacing",
+            exists=lambda: printer.remote_file_exists(printer.remote_file_path(filename)),
             extra={"file": filepath, "remote_name": filename},
         )
+    except BambuError as exc:
+        exc.extra = {"file": filepath, "remote_name": filename, **exc.extra}
+        raise
     logger.info(f"📤 Uploading {filename} ({filesize // 1024}KB)...")
 
     progress = None
@@ -233,48 +285,59 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
     upload_callback = None
     on_resume = None
     uploaded_bytes = 0
-    if control is not None:
-        control.report("Uploading", 0, filename)
-
-        def _control_cb(block):
-            nonlocal uploaded_bytes
-            uploaded_bytes += len(block)
-            pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
-            control.report("Uploading", pct, filename)
-
-        def _control_resume(n):
-            nonlocal uploaded_bytes
-            uploaded_bytes = int(n)
-            pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
-            control.report("Uploading", pct, filename)
-
-        upload_callback = _control_cb
-        on_resume = _control_resume
-    else:
-        try:
-            if not getattr(args, "json", False) and getattr(args, "progress", True) and sys.stdout.isatty():
-                from rich.progress import DownloadColumn, Progress, TimeRemainingColumn, TransferSpeedColumn
-
-                progress = Progress(
-                    "[progress.description]{task.description}",
-                    "[progress.percentage]{task.percentage:>3.0f}%",
-                    DownloadColumn(),
-                    TransferSpeedColumn(),
-                    TimeRemainingColumn(),
-                    transient=True,
-                )
-                progress.start()
-                task_id = progress.add_task(f"Uploading {filename}...", total=filesize)
-
-                def _cb(block):
-                    progress.update(task_id, advance=len(block))
-
-                upload_callback = _cb
-                on_resume = lambda n: progress.update(task_id, completed=n)
-        except ImportError:
-            pass
-
     try:
+        if control is not None:
+            control.report("Uploading", 0, filename)
+
+            def _control_cb(block):
+                nonlocal uploaded_bytes
+                uploaded_bytes = min(filesize, uploaded_bytes + len(block))
+                pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
+                control.report("Uploading", pct, filename)
+
+            def _control_resume(n):
+                nonlocal uploaded_bytes
+                uploaded_bytes = max(0, min(filesize, int(n)))
+                pct = int((uploaded_bytes / filesize) * 100) if filesize > 0 else None
+                control.report("Uploading", pct, filename)
+
+            upload_callback = _control_cb
+            on_resume = _control_resume
+        else:
+            try:
+                if not getattr(args, "json", False) and getattr(args, "progress", True) and sys.stdout.isatty():
+                    from rich.progress import DownloadColumn, Progress, TimeRemainingColumn, TransferSpeedColumn
+
+                    started_progress = Progress(
+                        "[progress.description]{task.description}",
+                        "[progress.percentage]{task.percentage:>3.0f}%",
+                        DownloadColumn(),
+                        TransferSpeedColumn(),
+                        TimeRemainingColumn(),
+                        transient=True,
+                    )
+                    started_progress.start()
+                    progress = started_progress
+                    task_id = progress.add_task(f"Uploading {filename}...", total=filesize)
+
+                    def _cb(block):
+                        nonlocal uploaded_bytes
+                        next_bytes = min(filesize, uploaded_bytes + len(block))
+                        delta = max(0, next_bytes - uploaded_bytes)
+                        uploaded_bytes = next_bytes
+                        if delta:
+                            progress.update(task_id, advance=delta)
+
+                    def _on_resume(n):
+                        nonlocal uploaded_bytes
+                        uploaded_bytes = max(0, min(filesize, int(n)))
+                        progress.update(task_id, completed=uploaded_bytes)
+
+                    upload_callback = _cb
+                    on_resume = _on_resume
+            except ImportError:
+                pass
+
         success = printer.upload_file(
             filepath,
             printer.remote_file_path(filename),
@@ -286,11 +349,16 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
         exc.extra = {"file": filepath, "remote_name": filename, **exc.extra}
         raise
     finally:
-        if progress:
+        if progress is not None:
             progress.stop()
 
     if success:
+        replaced = getattr(printer, "last_upload_replaced", None)
+        if replaced is not True and replaced is not False:
+            replaced = None
         logger.info(f"✅ Uploaded {filename} to printer")
+        if replaced:
+            logger.warning(f"⚠️  Replaced the existing {filename} on the printer.")
         if bool(_namespace_get(args, "json", False)):
             from bambu_cli.contracts import Upload
 
@@ -303,6 +371,7 @@ def cmd_upload(args, ctx=None, *, control: OperationControl | None = None):
                     bytes=filesize,
                     uploaded=True,
                     size_verified=printer.last_size_verified,
+                    replaced=replaced,
                 )
             )
         return filename
@@ -346,6 +415,10 @@ def cmd_files(args, ctx=None):
             # cache, ipcam, ...) and OTA bundles that /model/ never had; show
             # print-ready files only so the listing stays meaningful.
             files = [f for f in files if _is_print_ready_name(_portable_basename(f))]
+        # Half-finished uploads (see BambuPrinter.upload_file) are not files.
+        from bambu_cli.printer import is_upload_temp_name
+
+        files = [f for f in files if not is_upload_temp_name(f)]
         remote_files = [{"name": _portable_basename(path), "path": path} for path in files]
         if json_mode:
             from bambu_cli.contracts import Files, RemoteFile
@@ -384,7 +457,7 @@ def cmd_delete(args, ctx=None):
     """Delete a file from the printer via FTPS."""
     ctx = ctx or RuntimeContext.for_request(args)
     filename = str(args.file or "")
-    if _safe_remote_name(filename) is None:
+    if filename.startswith("-") or _safe_remote_name(filename) is None:
         message = f"Refusing to delete file with unsafe name: {_name_for_message(filename)!r}"
         abort(
             message,
@@ -410,6 +483,7 @@ def cmd_delete(args, ctx=None):
 
     try:
         printer = ctx.printer()
+        _refuse_if_printing(printer, filename, verb="deleting", extra={"file": filename, "deleted": False})
         if printer.delete_file(printer.remote_file_path(filename)):
             logger.info(f"🗑️  Deleted {filename} from printer")
             if bool(_namespace_get(args, "json", False)):

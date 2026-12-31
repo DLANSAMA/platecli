@@ -38,13 +38,10 @@ QUALITY_PRESETS: dict[str, dict[str, Any]] = {
 
 # Material presets: filament profile substring + temps sourced from Bambu @base profiles.
 #
-# `filament` is matched by slicer/cmd.py as a case-insensitive SUBSTRING against
-# every "@base" filename in <profiles_dir>/filament/, taking the FIRST os.listdir
-# hit.  listdir order is filesystem-dependent, so an ambiguous substring resolves
-# differently on Linux and Windows.  Each value below is therefore spelled out far
-# enough to match exactly one @base profile -- e.g. a bare "ABS" also matches
-# "Bambu Support for ABS @base.json" (support-interface filament!), "Bambu ABS-GF"
-# and "Generic ABS".  test_material_filament_substrings_are_unambiguous pins this.
+# `filament` has an "@" in it, so slicer/cmd.py matches it as written against the
+# file names in <profiles_dir>/filament/ (a name without one is matched by whole
+# words, and refused when it fits several materials). Each value below names exactly
+# one @base profile; test_material_filament_substrings_are_unambiguous pins this.
 #
 # Temps are resolved through each profile's `inherits` chain, scoped to the BBL
 # vendor dir (resolving across vendors picks up e.g. Snapmaker bases and yields

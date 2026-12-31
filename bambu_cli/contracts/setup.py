@@ -37,7 +37,7 @@ class Setup(Contract):
     schema_name: ClassVar[str] = "setup"
     schema_title: ClassVar[str] = "platecli setup summary envelope"
     schema_description: ClassVar[str] = (
-        "Reports whether each setting is configured rather than its value, so the summary stays safe to paste into a bug report. The access code itself is never included; access_code_storage says only where it lives."
+        "Reports whether each setting is configured rather than its value, so the summary stays safe to paste into a bug report. The access code itself is never included; access_code_storage says only where it lives. The printer certificate fingerprint is a public hash, shown so it can be checked against the printer; cert_fingerprint_source says whether it was given, kept from the earlier config, or captured from the printer during this setup."
     )
     keep_none: ClassVar[frozenset[str]] = frozenset({"model", "nozzle"})
 
@@ -55,6 +55,11 @@ class Setup(Contract):
     insecure_tls: bool = spec(required=True, default=False)
     access_code_file: str | None = None
     printer: str | None = None
+    cert_fingerprint: str | None = None
+    cert_fingerprint_source: Literal["given", "kept", "captured"] | None = None
+    config_backup: str | None = None
+    reset_keys: list[str] | None = None
+    warnings: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +82,7 @@ class ConfigCmd(Contract):
     default_printer: str | None = None
     printers: list[PrinterProfileSummary] | None = None
     removed: str | None = None
+    removed_secret_file: str | None = None
     remaining_printers: list[str] | None = None
     next_command: list[str] | None = None
 
@@ -106,6 +112,7 @@ class MigrateAccessCode(Contract):
     access_code_file: str | None = None
     reason: str | None = None
     printer: str | None = None
+    config_backup: str | None = None
 
 
 @dataclass(frozen=True)

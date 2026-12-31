@@ -84,11 +84,22 @@ exits `6` with `failed_step: "mqtt"`, `"sent": true`, `"acknowledged": false` an
 `next_command: ["status", "--json"]`. Check the printer state before sending it
 again. An exit `2` with `"sent": false` still means nothing reached the printer.
 
+For `pause`, `resume`, `stop` and `light`, the acknowledgement is not the result.
+After sending, `plate` reads the printer's status until it shows the effect
+(`PAUSE`; `RUNNING` or `PREPARE`; a stopped state; the chamber light's mode) and
+only then reports success. If the effect does not show within about 8 reads, the
+error exits `6` with `"sent": true`, `"confirmed": false` and `paused` / `resumed` /
+`stopped` / `changed` set to `null`: not known, so neither `true` nor `false`.
+`gcode` success means the printer accepted the line; it does not report whether
+the line ran.
+
 **Print refusals by model and mode:**
 
 | Situation | Exit | `failed_step` | Notes |
 |-----------|------|---------------|-------|
 | Dual-nozzle printer (H2D, H2D Pro, H2C, X2D) asked to slice, `print`, or `job` / `send` with `--confirm` (without `--upload-only`) | `1` | `config` | Refused before any download, slice, upload or network work. `print` checks this before the `--confirm` gate, so it exits `1`, not `5`, even without `--confirm`. A `job` / `send` that only uploads is not refused |
+| Print start (or its dry run) while the printer is not in `IDLE`, `FINISH`, `FAILED` or `STOP` | `4` | `print` | `detail.cause` is `"printer_busy"`, `"sent": false`. `job --confirm` checks before the upload and again before the start |
+| Print start when the printer's state cannot be read | `2` | `print` | `detail.cause` is `"printer_state_unknown"`, `"sent": false` |
 | Print start while Developer Mode is off | `4` | `print` | `detail.cause` is `"developer_mode_off"` |
 | Print start never acknowledged | `6` | | The message adds a Developer Mode hint unless Developer Mode was seen on |
 
@@ -131,9 +142,9 @@ form when looking a code up; the human-readable log line shows both.
 | [`ams_change.json`](schemas/ams_change.json) | `ams change` (incl. confirmation_required) |
 | [`ams_retry_load.json`](schemas/ams_retry_load.json) | `ams retry-load` (incl. confirmation_required) |
 | [`snapshot.json`](schemas/snapshot.json) | `snapshot` |
-| [`upload.json`](schemas/upload.json) | `upload` success / `--dry-run` (`size_verified` is `false` when the printer did not answer FTPS `SIZE`) |
+| [`upload.json`](schemas/upload.json) | `upload` success / `--dry-run` (`size_verified` is `false` when the printer answered neither FTPS `SIZE` nor a directory listing; `replaced` is `true` when a file of the same name was replaced and is absent when unknown) |
 | [`files.json`](schemas/files.json) | `files` listing |
-| [`setup.json`](schemas/setup.json) | `setup` summary |
+| [`setup.json`](schemas/setup.json) | `setup` summary (`cert_fingerprint` and `cert_fingerprint_source` = `given`/`kept`/`captured`; `config_backup` when a dated copy was saved; `reset_keys` when a different printer reset old settings; `warnings`) |
 | [`migrate_access_code.json`](schemas/migrate_access_code.json) | `setup --migrate-access-code` |
 | [`go.json`](schemas/go.json) | `go` error envelope (`--json` always errors) |
 | [`tui.json`](schemas/tui.json) | `tui` error envelope (`--json` always errors) |
@@ -238,6 +249,18 @@ Streams one JSON object per line until a terminal state. Schema:
 {"event":"terminal","command":"status","gcode_state":"FINISH","mc_percent":100}
 ```
 
+The `terminal` event carries `job_seen`: whether a print was seen running. A printer
+keeps reporting its last job's state, so a first report that is already terminal is
+given 20 seconds for a print to start; if none does, the stream ends with
+`"job_seen": false`.
+
+| How it ended | Exit |
+|--------------|------|
+| `FINISH`; or `IDLE` with no print seen | `0` |
+| `FAILED` or `STOP` (after the `terminal` event); or a print that was seen running and then went `IDLE` without reporting that it finished | `4` |
+| Interrupted with Ctrl-C before a `terminal` event (`failed_step: "interrupted"`); the print may still be running | `5` |
+| Connection lost for 60 s, or no report for 3 minutes; no `terminal` event | `2` |
+
 Use `--sim` to exercise the shape without a printer.
 
 ### `doctor`
@@ -250,7 +273,7 @@ Schema: [`doctor.json`](schemas/doctor.json). Serial and other secrets are redac
   "status": "ok",
   "command": "doctor",
   "ok": true,
-  "output": "/tmp/printer_capabilities.json",
+  "output": "/home/me/printer_capabilities.json",
   "printer_ip": "<redacted>",
   "certificate_fingerprint": "0123456789abcdef...",
   "developer_mode": null,
@@ -258,6 +281,8 @@ Schema: [`doctor.json`](schemas/doctor.json). Serial and other secrets are redac
   "capabilities": { }
 }
 ```
+
+`output` appears only when `--output` names a file to write; without it no file is written and the capabilities are in the JSON itself. `capabilities.chamber_light` is `true` or `false` when the printer's own report lists lights, and `null` when it does not say.
 
 `developer_mode` is the same tri-state as in `status` (`false` still exits `0`;
 doctor warns). `reported_model` is the model key the printer's `get_version`
@@ -278,7 +303,7 @@ Schema: [`preflight.json`](schemas/preflight.json). Supports `--strict`.
 
 ### `slice`
 
-Success after OrcaSlicer produces a valid `.gcode.3mf` (schema: [`slice.json`](schemas/slice.json)):
+Success after OrcaSlicer produces a valid `.gcode.3mf` with at least one non-empty `Metadata/plate_<n>.gcode` and logs no error (schema: [`slice.json`](schemas/slice.json)). An error-level line in OrcaSlicer's output fails the slice even when a file was written, except the known OpenGL and thumbnail noise of a headless run; the failure's `slicer_output` lists the lines:
 
 ```json
 {
@@ -315,7 +340,7 @@ and `rotation` is the 3×3 matrix applied to the file's coordinates. Pass
 `warning` on to the person when it is present: in `keep` mode a pose that rests
 on a point or an edge (a failed slice then carries `next_command` with
 `--orient auto`), or, as `mode: keep` without measurements, a file auto could not
-read, a 3MF with several objects, or one over 64 MiB, which is then sliced as
+read, a 3MF with several objects, or one over 64 MiB (unpacked, for a 3MF), which is then sliced as
 exported. With `--json` nothing is drawn; `preview` with the same flags writes
 the picture to a PNG. A pre-sliced 3MF reports `"presliced": true` and is never
 re-oriented: `--orient auto`, `--face` or `--rotate` on one is refused with exit
@@ -384,7 +409,7 @@ ranked but not re-oriented (without flags its `selected` pose is `keep`).
 (from above and from the front) and every ranked face into one PNG, with
 down-facing surface that needs support tinted (schema:
 [`preview.json`](schemas/preview.json)). The default output is
-`<model>_preview.png` beside the model.
+`<model>_preview.png` beside the model. A name already taken gets `-1`, `-2`, and so on (`output` reports the file written); a file named with `--output` is written as named.
 
 ```json
 {"status": "ok", "command": "preview", "file": "~/models/bracket.stl", "output": "~/models/bracket_preview.png",
@@ -411,11 +436,28 @@ Schema: [`download.json`](schemas/download.json).
 Archive downloads may also include `archive_entry`. Errors redact `source` /
 `download_url`. Private IPs are refused unless `--allow-private-ips`.
 
+`download`, `job` and `send` never fetch from a model-sharing site (Printables,
+MakerWorld, Thingiverse, Thangs, Cults, MyMiniFactory, Creality Cloud, or any
+subdomain). Such a link, also with `--dry-run` or `--list-files`, fails before any
+network access with exit `5`, `"failed_step": "validate"` and
+`"detail": {"cause": "manual_download_required", "site": "Printables", "page_url": "...", "next_step": "plate job <path of the downloaded file>"}`.
+A redirect that lands on one of those sites fails the same way. Other `detail.cause`
+values on a URL download: `site_refused` (the server answered 401, 403 or 429; not
+retried; `http_status`, and `retry_after` when sent), `not_a_file` (the address is a
+web page), `insecure_redirect` (https redirected to http), `download_deadline`
+(exit `2`; the whole download took longer than the 60 second download timeout plus
+the size limit at 128 KiB/s).
+
+`--list-files` (a [`file_list.json`](schemas/file_list.json) envelope) lists the
+files of a ZIP. Its `source_kind` is `zip` or `file`; the `printables` value and the
+`title` field were removed.
+
 ### `config`
 
 `config show`, `config validate`, `config list`, `config use`, and `config remove`
 share [`config_cmd.json`](schemas/config_cmd.json) (named `config_cmd` so the schema
 is not blocked by a `config.json` gitignore).
+`config remove` adds `removed_secret_file` when it deleted the profile's own access code file.
 
 - **`show`** (secrets redacted): prints the full redacted `config.json`, or scopes
   output to one resolved profile when `--printer <name>` or `PLATE_PRINTER` is set
@@ -455,11 +497,13 @@ Success / dry-run: [`job_ok.json`](schemas/job_ok.json).
 Failure: [`job_error.json`](schemas/job_error.json).
 
 Every `job` / `send` envelope (dry-run, success and failure) carries `plan_fingerprint`:
-a SHA-256 of the printer serial and model, the source, the content of a local source
+a SHA-256 of the printer serial, model and nozzle, the slicer and profile folder, the source, the content of a local source
 file, and every slicing and print-start option (not `--confirm`, `--dry-run`, `--json`,
 `--output` or `--threads`). Review a `--dry-run`, then pass its value to
 `--expect-plan` on the real run. If the plan differs, the run exits `5`
 (`failed_step: validate`) before anything is downloaded, sliced, uploaded or printed.
+A local source is hashed again before the upload and before the print start, and a change
+refuses the rest of the run. A source that cannot be read has no fingerprint.
 A URL source is bound to the URL, not to the bytes it serves later. The fingerprint
 shows that a run is the one that was reviewed; it does not show that a person reviewed it.
 
@@ -472,6 +516,8 @@ that holds a model but no sliced plate is a project, not a printable: `job`
 slices it like an STL. A 3MF with neither is refused before upload (exit `3`,
 `failed_step: validate`), as is a `--plate` that is not sliced (exit `5`).
 `--plate` other than 1 is refused for a model that `job` slices itself.
+When `--copies` spill onto more than one plate, `job --confirm` uploads the file but
+starts nothing (exit `5`), because one start prints one plate; `plates` lists them.
 
 `job` takes the same `--orient`, `--face` and `--rotate` flags as `slice`; when it
 slices, the summary carries the same `orientation` object. On a printer-ready
@@ -538,7 +584,7 @@ Print-start errors worth branching on:
   `--upload-only`). A `job` / `send` without `--confirm` that has to slice is refused
   with exit `1` and `"failed_step": "slice"`, also before any download, slice or upload,
   and `--dry-run` predicts it. The exceptions are a `.3mf`, a ZIP holding a `.3mf`, and
-  a URL whose path names no model file (a Printables page, an `?id=` link): their
+  a URL whose path names no model file (an `?id=` link): their
   contents are unknown until the download or extraction, so one that needs slicing is
   refused after it.
 - Developer Mode off: exit `4`, `"failed_step": "print"`, `"printed": false` and
@@ -547,7 +593,9 @@ Print-start errors worth branching on:
   waits up to about 2 seconds for the printer's answer first, so a success acknowledgement
   that follows the report within that time still counts as success; it does not wait out
   the acknowledgement timeout.
-- No acknowledgement in time: exit `6`; the message adds a Developer Mode hint
+- No acknowledgement in time, or the connection lost after sending: exit `6` with
+  `"sent": true` and `"confirmed": false`. The print may have started, so check the
+  printer before trying again. The message adds a Developer Mode hint
   unless the reports showed it on.
 
 Printers without `sdcard_url` in the model table (every 2025 model) are started
@@ -601,23 +649,34 @@ Three subcommands. `ams set` does not require `--confirm` (metadata only);
   carries the same normalised view `status --json` puts under `ams` (null on
   printers without an AMS)
 - [`ams_set.json`](schemas/ams_set.json): `"status": "ams_filament_set"`,
-  `"unit"`, `"slot"`, `"tray_type"`, `"set": true`, and `"applied"` — true when
-  the read-back saw the change in the printer's report. AMS commands get no
-  MQTT acknowledgement, so `applied: false` means sent but not yet observed;
+  `"unit"`, `"slot"`, `"tray_type"`, and `"set"` / `"applied"` — both true when
+  the read-back saw every requested field (type, colour, temperatures) in the
+  printer's report. AMS commands get no
+  MQTT acknowledgement, so this read-back is the only confirmation;
   pass `--tray-info-idx` (the filament profile code, e.g. `GFA01` for Bambu
   PLA Matte) or the tested A1 firmware ignores the setting
 - [`ams_change.json`](schemas/ams_change.json): dual envelope —
-  `"status": "ams_tray_changed"` with `"changed": true` plus `"applied"` on
-  success, or `"status": "confirmation_required"` with `"changed": false` plus
-  `next_command` when `--confirm` is absent. During a runout pause the tested
+  `"status": "ams_tray_changed"` with `"changed"` and `"applied"`, both true when
+  the printer reported the new active tray, or `"status": "confirmation_required"` with `"changed": false` plus
+  `next_command` when `--confirm` is absent. Refused with exit `5` when it would
+  feed cold: `--temp` (or, without it, the nozzle's current target) must reach the
+  tray's minimum, or 170 °C when the tray does not say. When that tray is already the
+  active one nothing is sent and the result is `"changed": false`, `"applied": true`. During a runout pause the tested
   A1 ignores the switch; use `ams retry-load` there
 - [`ams_retry_load.json`](schemas/ams_retry_load.json): dual envelope —
-  `"status": "ams_retry_load"` with `"resumed": true` plus `"applied"` (true
+  `"status": "ams_retry_load"` with `"resumed"` and `"applied"` (both true
   when the printer went back to printing: it auto-matched a backup spool —
   same filament type, nearest colour — and resumed), or
   `"status": "confirmation_required"` with `"resumed": false` plus
   `next_command` when `--confirm` is absent. The spool choice is the
   firmware's; verified live on the A1 with a BMCU reporting as AMS Lite
+
+When the printer never shows the effect, all three exit `6` with `"sent": true`,
+`"confirmed": false`, `"applied": false`, `null` for `set` / `changed` / `resumed`, and
+`next_command: ["ams", "status", "--json"]`. `ams change` sends nothing and exits `4`
+when the printer does not report the tray it was asked for, and so does `ams retry-load`
+when the printer is not paused. Both send nothing and exit `2` (`failed_step: "mqtt"`)
+when the printer does not answer.
 
 ### `snapshot`
 
@@ -641,7 +700,7 @@ sending the image to a user.
   - `--upload-timeout <seconds>`
 - **Security & confinement**:
   - `--allow-private-ips`: opt in to private/LAN model fetches (default deny). Not sticky config.
-  - `--max-download-mb`: size cap for URL download and ZIP members (default 2048).
+  - `--max-download-mb`: size cap for URL download and ZIP members (default 2048). A URL download also has an overall deadline: the 60 second download timeout plus the size limit at 128 KiB/s (exit `2`, `"detail": {"cause": "download_deadline"}`).
 - **Simulation**:
   - `--sim`: no real printer traffic for supported paths.
 

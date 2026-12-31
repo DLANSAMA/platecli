@@ -199,6 +199,25 @@ def test_snapshot_sim_custom_grab_frame_injection_still_succeeds(tmp_path):
     assert out.read_bytes() == jpeg
 
 
+def test_snapshot_sim_default_grab_frame_none_skips_direct_grab(tmp_path):
+    from bambu_cli.commands.snapshot import cmd_snapshot
+    from bambu_cli.context import get_current
+
+    args = SimpleNamespace(output=str(tmp_path / "sim.jpg"), json=False, allow_camera_streamer=False, unique=False)
+    with (
+        settings_ctx(simulation=True, printer_model="P1S"),
+        patch(
+            "bambu_cli.commands.snapshot._grab_camera_frame_direct",
+            side_effect=AssertionError("must not attempt direct grab in --sim"),
+        ),
+        pytest.raises(BambuError) as cm,
+    ):
+        cmd_snapshot(args, ctx=get_current())
+
+    assert cm.value.exit_code == 2
+    assert "simulation mode has no camera" in str(cm.value).lower()
+
+
 # ---------------------------------------------------------------------------
 # CLI subprocess tests
 # ---------------------------------------------------------------------------

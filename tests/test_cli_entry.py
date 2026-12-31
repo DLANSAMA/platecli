@@ -6,7 +6,7 @@ import pathlib
 import subprocess
 import tempfile
 
-from bambu_cli.constants import EXIT_FILE_ERROR
+from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR, VERSION
 
 
 class TestMain(unittest.TestCase):
@@ -138,6 +138,148 @@ class TestMain(unittest.TestCase):
         # Bare-stderr fallback path fired (logging_utils.py:73-74).
         self.assertIn("ERROR", stderr_buf.getvalue())
 
+    def test_lazy_printer_factory_and_ensure_printer_factory_preserve_existing(self):
+        import bambu_cli.cli as cli
+        from bambu_cli.context import RuntimeContext, Settings, get_printer_factory, set_printer_factory
+
+        prev_factory = get_printer_factory()
+        try:
+            set_printer_factory(None)
+            cli._ensure_printer_factory()
+            self.assertIs(get_printer_factory(), cli._lazy_printer_factory)
+
+            ctx = RuntimeContext(settings=Settings(printer_ip="192.0.2.55", serial="SN123"), simulation=True)
+            printer = ctx.printer()
+            self.assertIsInstance(printer, BambuPrinter)
+            self.assertEqual(printer.ip, "192.0.2.55")
+            self.assertEqual(printer.serial, "SN123")
+            self.assertTrue(printer.simulation_mode)
+
+            def _custom_factory(_ctx):
+                return "custom"
+
+            set_printer_factory(_custom_factory)
+            cli._ensure_printer_factory()
+            self.assertIs(get_printer_factory(), _custom_factory)
+        finally:
+            set_printer_factory(prev_factory)
+
+    def test_bare_plate_should_launch_wizard_suppresses_version_and_json(self):
+        from types import SimpleNamespace
+
+        import bambu_cli.cli as cli
+
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            patch("sys.stdout.isatty", return_value=True),
+        ):
+            self.assertTrue(cli._bare_plate_should_launch_wizard(SimpleNamespace(cmd=None, version=False, json=False)))
+            self.assertFalse(cli._bare_plate_should_launch_wizard(SimpleNamespace(cmd=None, version=True, json=False)))
+            self.assertFalse(cli._bare_plate_should_launch_wizard(SimpleNamespace(cmd=None, version=False, json=True)))
+
+    @patch("sys.argv", ["plate", "--version"])
+    def test_main_version_plain_prints_version(self):
+        import bambu_cli.cli as cli
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cli.main()
+        self.assertEqual(buf.getvalue().strip(), f"plate {VERSION}")
+
+    @patch("sys.argv", ["plate", "setup", "--json"])
+    @patch("bambu_cli.cli.setup_logging")
+    def test_json_setup_noninteractive_success_returns_without_dispatch(self, _mock_setup_logging):
+        import bambu_cli.cli as cli
+
+        with (
+            patch("sys.stdin.isatty", return_value=False),
+            patch("bambu_cli.setup_cmd._cmd_setup_noninteractive") as mock_setup,
+            patch("bambu_cli.cli._resolve_command", side_effect=AssertionError("should not dispatch")),
+        ):
+            cli.main()
+        mock_setup.assert_called_once()
+
+    @patch("sys.argv", ["plate", "setup", "--json"])
+    @patch("bambu_cli.cli.setup_logging")
+    def test_json_setup_noninteractive_unexpected_error_after_emit_skips_duplicate_envelope(self, _mock_setup_logging):
+        import bambu_cli.cli as cli
+        from bambu_cli.utils import emit_json
+
+        def _emit_then_fail(_args):
+            emit_json({"status": "ok", "command": "setup"})
+            raise RuntimeError("after emit")
+
+        buf = io.StringIO()
+        with (
+            patch("sys.stdin.isatty", return_value=False),
+            patch("bambu_cli.setup_cmd._cmd_setup_noninteractive", side_effect=_emit_then_fail),
+            patch("bambu_cli.cli._safe_log_error") as mock_log_err,
+            contextlib.redirect_stdout(buf),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            cli.main()
+
+        self.assertEqual(cm.exception.code, EXIT_COMMAND_ERROR)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload, {"status": "ok", "command": "setup"})
+        mock_log_err.assert_called_once_with("Uncaught exception: after emit", exc_info=True)
+
+    @patch("bambu_cli.cli.setup_logging")
+    def test_main_handler_system_exit_json_and_plain(self, _mock_setup_logging):
+        import bambu_cli.cli as cli
+
+        cases = [
+            (["plate", "--json", "--sim", "status"], 2, True),
+            (["plate", "--json", "--sim", "status"], 0, False),
+            (["plate", "--sim", "status"], 2, False),
+        ]
+        for argv, exit_code, expect_envelope in cases:
+            with self.subTest(argv=argv, exit_code=exit_code):
+                buf = io.StringIO()
+                with (
+                    patch("sys.argv", argv),
+                    patch("bambu_cli.commands.cmd_status", side_effect=SystemExit(exit_code)),
+                    contextlib.redirect_stdout(buf),
+                    self.assertRaises(SystemExit) as cm,
+                ):
+                    cli.main()
+                self.assertEqual(cm.exception.code, exit_code)
+                if expect_envelope:
+                    payload = json.loads(buf.getvalue())
+                    self.assertEqual(payload["status"], "error")
+                    self.assertEqual(payload["command"], "status")
+                    self.assertEqual(payload["exit_code"], exit_code)
+                    self.assertEqual(payload["error"], "status failed; see stderr for details")
+                else:
+                    self.assertEqual(buf.getvalue(), "")
+
+    @patch("bambu_cli.cli.setup_logging")
+    def test_main_handler_unexpected_exception_json_and_plain(self, _mock_setup_logging):
+        import bambu_cli.cli as cli
+
+        for json_flag in (True, False):
+            argv = ["plate", "--json", "--sim", "status"] if json_flag else ["plate", "--sim", "status"]
+            with self.subTest(json_flag=json_flag):
+                buf = io.StringIO()
+                with (
+                    patch("sys.argv", argv),
+                    patch("bambu_cli.commands.cmd_status", side_effect=RuntimeError("boom")),
+                    patch("bambu_cli.cli._safe_log_error") as mock_log_err,
+                    contextlib.redirect_stdout(buf),
+                    self.assertRaises(SystemExit) as cm,
+                ):
+                    cli.main()
+                self.assertEqual(cm.exception.code, EXIT_COMMAND_ERROR)
+                mock_log_err.assert_called_once_with("Uncaught exception: boom", exc_info=True)
+                if json_flag:
+                    payload = json.loads(buf.getvalue())
+                    self.assertEqual(payload["status"], "error")
+                    self.assertEqual(payload["command"], "status")
+                    self.assertEqual(payload["exit_code"], EXIT_COMMAND_ERROR)
+                    self.assertEqual(payload["error"], "Unexpected error: boom")
+                else:
+                    self.assertEqual(buf.getvalue(), "")
+
 
 class TestBambuCmdSetup(unittest.TestCase):
     def setUp(self):
@@ -189,7 +331,13 @@ class TestBambuCmdSetup(unittest.TestCase):
         from bambu_cli.commands import cmd_setup
 
         mock_getpass.return_value = "12345678"
-        self.input_mock_obj.side_effect = ["", "P1P", "", "n", "y"]  # use this printer? (default yes) first, then confirm inline access_code
+        self.input_mock_obj.side_effect = [
+            "",
+            "P1P",
+            "",
+            "n",
+            "y",
+        ]  # use this printer? (default yes) first, then confirm inline access_code
 
         tmpdir = tempfile.mkdtemp()
         cfg_path = _os.path.join(tmpdir, "config.json")

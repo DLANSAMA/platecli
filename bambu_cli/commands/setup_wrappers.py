@@ -11,8 +11,8 @@ def cmd_setup(args):
 def cmd_download(args, **collaborators):
     """Download a model file from a remote URL.
 
-    Optional keyword collaborators (``opener_factory``, ``resolve_printables``,
-    ``noncolliding_path``) are forwarded to the download implementation for tests.
+    Optional keyword collaborators (``opener_factory``, ``noncolliding_path``,
+    ``clock``) are forwarded to the download implementation for tests.
     """
     from bambu_cli.download.downloader import _cmd_download
 
@@ -56,11 +56,13 @@ def cmd_job(args, *, control=None):
     from bambu_cli.commands.files import cmd_upload
     from bambu_cli.commands.print_cmd import cmd_print
     from bambu_cli.job import JobSteps, _cmd_job
+    from bambu_cli.protocols.mqtt import ensure_ready_to_print
 
     steps = JobSteps(
         download=cmd_download,
         slice=cmd_slice,
         upload=cmd_upload,
         print_=cmd_print,
+        check_ready=ensure_ready_to_print,
     )
     return _cmd_job(args, steps, control=control)

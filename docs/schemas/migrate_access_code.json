@@ -32,6 +32,9 @@
     },
     "printer": {
       "type": "string"
+    },
+    "config_backup": {
+      "type": "string"
     }
   },
   "additionalProperties": true

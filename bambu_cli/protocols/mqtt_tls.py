@@ -128,10 +128,11 @@ def probe_cert_fingerprint(host, port=990, timeout=5):
     """Open a TLS connection purely to read the server cert's SHA-256 fingerprint."""
     from bambu_cli.tlspin import fingerprint_sha256
 
+    resolved = _resolve_ip(host, timeout=timeout)
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    with socket.create_connection((host, port), timeout) as raw, ctx.wrap_socket(raw, server_hostname=host) as tls:
+    with socket.create_connection((resolved, port), timeout) as raw, ctx.wrap_socket(raw, server_hostname=host) as tls:
         return fingerprint_sha256(tls.getpeercert(binary_form=True))
 
 

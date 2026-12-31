@@ -1,7 +1,7 @@
-"""Shared file catalog model for multi-file Printables pages and ZIP archives.
+"""Shared file catalog model for multi-file ZIP archives.
 
 Pure data and selection logic (Rank 10 — stdlib + constants only) so
-``printables/``, ``download/``, ``job/``, ``interactive/``, and ``tui/`` all
+``download/``, ``job/``, ``interactive/``, and ``tui/`` all
 share one representation and one selector parser without circular or sideways
 imports.
 """
@@ -24,7 +24,7 @@ def format_byte_size(size_bytes: int) -> str:
 
 @dataclass(frozen=True)
 class CatalogEntry:
-    """One supported model or print file inside a Printables page or ZIP archive."""
+    """One supported model or print file inside a ZIP archive."""
 
     index: int
     name: str
@@ -73,12 +73,11 @@ def _norm_archive_path(value: str) -> str:
 
 @dataclass(frozen=True)
 class FileCatalog:
-    """Ordered list of supported files from a Printables model page or ZIP archive."""
+    """Ordered list of supported files from a ZIP archive."""
 
     source: str
     source_kind: str
     entries: tuple[CatalogEntry, ...]
-    title: str | None = None
 
     @property
     def default_entry(self) -> CatalogEntry | None:

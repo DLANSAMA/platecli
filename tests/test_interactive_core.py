@@ -832,6 +832,23 @@ def test_slicer_preflight_problem_checks_dual_nozzle_capability_before_orca_path
     assert core.slicer_preflight_problem(settings) == caps.slice_refusal
 
 
+@pytest.mark.parametrize("blank_profiles", ["", "   "])
+def test_slicer_preflight_problem_reports_unconfigured_profiles_dir(tmp_path, monkeypatch, blank_profiles):
+    settings = _install_ready_settings(tmp_path, profiles_dir=blank_profiles)
+    monkeypatch.setattr("bambu_cli.config.detect_profiles_dir", lambda: None)
+
+    problem = core.slicer_preflight_problem(settings)
+    assert problem is not None
+    assert problem.startswith("OrcaSlicer profile directory is not configured.")
+    assert "not found under" not in problem
+
+    monkeypatch.setattr("bambu_cli.config.detect_profiles_dir", lambda: "/detected/BBL")
+    hint_problem = core.slicer_preflight_problem(settings)
+    assert hint_problem is not None
+    assert "/detected/BBL" in hint_problem
+    assert "profiles_dir" in hint_problem
+
+
 def test_source_requires_slicing_classifies_local_and_url_sources(tmp_path):
     stl = tmp_path / "cube.stl"
     stl.write_text("solid cube\nendsolid cube\n", encoding="utf-8")
@@ -845,7 +862,7 @@ def test_source_requires_slicing_classifies_local_and_url_sources(tmp_path):
     assert core.source_requires_slicing(str(archive)) is False
     assert core.source_requires_slicing("https://example.com/benchy.stl") is True
     assert core.source_requires_slicing("https://example.com/benchy.gcode.3mf") is False
-    assert core.source_requires_slicing("https://www.printables.com/model/3161-3d-benchy") is False
+    assert core.source_requires_slicing("https://example.com/files/3dbenchy") is False
 
 
 def test_ams_readers_and_detectors_forward_retries_zero(tmp_path, monkeypatch):
@@ -885,3 +902,48 @@ def test_ams_readers_and_detectors_forward_retries_zero(tmp_path, monkeypatch):
     )
     assert core.ams_change_problem(core.read_loaded_ams_material, _args(), state, retries=0) is None
     assert recorded_retries == [2, 0, 0, 0, 0]
+
+
+def test_feed_line_and_ams_change_problem_neutralize_escape_sequences(monkeypatch):
+    osc52 = "\x1b]52;c;ZWNobw==\x07"
+    csi = "\x1b[2J"
+
+    state = core.WizardState(
+        material="PLA",
+        selected_ams_slot=0,
+        selected_ams_material=f"PLA{osc52}",
+    )
+    line = core.feed_line(state)
+    assert "AMS A1" in line
+    assert "\x1b" not in line and "\x07" not in line
+
+    # Tray-list detector path: both expected and current tray_type are sanitized.
+    trays = [
+        core.AmsTrayOption(
+            slot=0,
+            label="A1",
+            material_type=f"PETG{csi}",
+            preset="PETG",
+            color="0000FF",
+            remain=50,
+            active=True,
+        )
+    ]
+    tray_problem = core.ams_change_problem(lambda _args: trays, argparse.Namespace(), state)
+    assert tray_problem is not None
+    assert "PETG" in tray_problem
+    assert "\x1b" not in tray_problem and "\x07" not in tray_problem
+
+    # Legacy single-material detector path: expected and current material are sanitized.
+    legacy_problem = core.ams_change_problem(_reader("PETG", 0), argparse.Namespace(), state)
+    assert legacy_problem is not None
+    assert "PETG" in legacy_problem
+    assert "\x1b" not in legacy_problem and "\x07" not in legacy_problem
+
+    probe = core._DetectionProbe()
+    probe(0)
+    monkeypatch.setattr(core, "_run_detector", lambda *_a, **_kw: (f"PETG{csi}", probe))
+    direct_problem = core.ams_change_problem(lambda _args: None, argparse.Namespace(), state)
+    assert direct_problem is not None
+    assert "PETG" in direct_problem
+    assert "\x1b" not in direct_problem and "\x07" not in direct_problem

@@ -96,3 +96,8 @@ class StatusEvent(Contract):
         default=None,
         description="Decoded active `print_error` and `hms` alerts; omitted when no alerts are active.",
     )
+    job_seen: bool | None = spec(
+        default=None,
+        description="On a `terminal` event: whether a print was seen running. False means the state is left over "
+        "from an earlier job.",
+    )

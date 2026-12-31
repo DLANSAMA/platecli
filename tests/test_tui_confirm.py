@@ -254,7 +254,7 @@ async def test_backing_out_of_the_modal_keeps_the_prepared_file(tmp_path):
         await _settle(pilot)
         screen = await _prepare_to_preview(pilot, stl)
         printable = screen.result.state.printable_path
-        modal = await _open_modal(pilot, screen)
+        await _open_modal(pilot, screen)
         await pilot.press("escape")
         await _settle(pilot)
         assert isinstance(pilot.app.screen, PrepareScreen)
@@ -756,6 +756,31 @@ async def test_failed_start_print_restores_focus_to_confirm_print_and_preserves_
         await _press_button(pilot, modal, "#confirm-cancel")
 
 
+async def test_an_unanswered_start_leaves_only_cancel(tmp_path):
+    """The printer may be printing: neither a second start nor a second upload is offered."""
+    from textual.widgets import Button
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    job = Recorder(raises=BambuError("sent, not acknowledged", exit_code=6, extra={"sent": True}))
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
+
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        modal = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal, "#confirm-print")
+
+        assert modal.query_one("#confirm-print", Button).disabled
+        assert modal.query_one("#confirm-upload", Button).disabled
+        assert modal.focused is not None and modal.focused.id == "confirm-cancel"
+        modal._start_job(confirm=True)
+        await _settle(pilot)
+        assert len(job.calls) == 1
+        await _press_button(pilot, modal, "#confirm-cancel")
+
+
 async def test_failed_upload_only_restores_focus_to_confirm_upload_and_preserves_tab_order(tmp_path):
     from textual.widgets import Button
 
@@ -1102,3 +1127,237 @@ async def test_dual_nozzle_confirm_modal_focuses_upload_and_disables_print(tmp_p
         assert "plate print" not in status
 
 
+async def test_confirm_modal_ams_mismatch_then_upload_only_dismisses_with_ams_mismatch_and_refreshes_prepare(
+    tmp_path, monkeypatch
+):
+    """After Start print fails with AMS mismatch, falling back to Upload only passes ams_mismatch=True."""
+    from textual.widgets import RadioButton
+
+    from bambu_cli.interactive.core import AmsTrayOption
+    from bambu_cli.tui.screens.confirm import UPLOADED
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    job = Recorder()
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job)
+
+    initial_trays = [
+        AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FFFFFF", remain=80, active=True),
+    ]
+    swapped_trays = [
+        AmsTrayOption(slot=0, label="A1", material_type="PETG", preset="PETG", color="0000FF", remain=95, active=True),
+    ]
+    state = {"swapped": False, "reads": 0}
+
+    def detector(_args):
+        state["reads"] += 1
+        return swapped_trays if state["swapped"] else initial_trays
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=detector))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, stl)
+        assert state["reads"] == 1
+        assert screen.selected_material() == "PLA"
+
+        outcomes = []
+        orig_closed = screen._confirm_closed
+
+        def _capture_closed(outcome):
+            outcomes.append(outcome)
+            return orig_closed(outcome)
+
+        monkeypatch.setattr(screen, "_confirm_closed", _capture_closed)
+
+        state["swapped"] = True
+        modal = await _open_modal(pilot, screen)
+        await _press_button(pilot, modal, "#confirm-print")
+        assert isinstance(pilot.app.screen, ConfirmModal)
+        assert modal._ams_mismatch is True
+        assert "now PETG in AMS A1" in _text(modal.query_one("#confirm-status", Static))
+        assert job.calls == []
+
+        await _press_button(pilot, modal, "#confirm-upload")
+        assert isinstance(pilot.app.screen, PrepareScreen)
+        assert len(outcomes) == 1
+        assert outcomes[0].kind == UPLOADED
+        assert outcomes[0].ams_mismatch is True
+        assert len(job.calls) == 1
+        assert job.calls[0].confirm is False
+        assert state["reads"] == 3
+        assert "PETG" in str(screen.query_one("#feed-slot-0", RadioButton).label)
+        assert "(detected in AMS)" in str(screen.query_one("#material-petg", RadioButton).label)
+        assert screen.selected_material() == "PETG"
+
+
+@pytest.mark.parametrize(
+    ("printer_name", "printer_ip", "sim", "expected_title"),
+    [
+        ("office-x1", "0.0.0.0", True, "Send this to office-x1 (simulated)?"),
+        (None, "0.0.0.0", True, "Send this to the simulated printer?"),
+        ("office-x1", "0.0.0.0", False, "Send this to office-x1?"),
+        (None, "0.0.0.0", False, "Send this to the printer?"),
+    ],
+)
+async def test_confirm_modal_title_variants(tmp_path, printer_name, printer_ip, sim, expected_title):
+    from bambu_cli.context import RuntimeContext, Settings
+    from bambu_cli.interactive.core import WizardState
+
+    prev_ctx = _context.get_current()
+    try:
+        _context.set_current(
+            RuntimeContext(
+                settings=Settings(printer_ip=printer_ip, serial="SN001"),
+                printer_name=printer_name,
+                simulation=sim,
+            )
+        )
+        stl = _make_stl(tmp_path)
+        steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=Recorder())
+        app = PlateApp(_args(), _deps(steps))
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            modal = ConfirmModal(_args(), _deps(steps), WizardState(source=stl, printable_path=stl))
+            app.push_screen(modal)
+            await _settle(pilot)
+            assert _text(modal.query_one("#confirm-title", Static)) == expected_title
+    finally:
+        _context.set_current(prev_ctx)
+
+
+async def test_confirm_modal_reports_job_progress_and_ignores_escape_while_running(tmp_path):
+    import threading
+
+    from textual.widgets import Button
+
+    from bambu_cli.tui.widgets.busy import BusyStatus
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    started = threading.Event()
+    proceed = threading.Event()
+
+    def job_with_progress(ns, control=None):
+        assert control is not None
+        control.report("Uploading", 45)
+        started.set()
+        proceed.wait(10)
+
+    steps = GoSteps(download=Recorder(), slice=_slicer_into_workdir(tmp_path), job=job_with_progress)
+    app = PlateApp(_args(), _deps(steps))
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            screen = await _prepare_to_preview(pilot, stl)
+            modal = await _open_modal(pilot, screen)
+
+            modal.query_one("#confirm-print", Button).press()
+            while not started.is_set():
+                await pilot.pause()
+            await pilot.pause()
+
+            busy = modal.query_one("#confirm-busy", BusyStatus)
+            assert "45%" in _text(busy.query_one(".busy-label", Static))
+
+            # Escape and cancel must be ignored while the job worker is running.
+            await pilot.press("escape")
+            modal.action_cancel()
+            await pilot.pause()
+            assert app.screen is modal
+            assert modal.busy_with_job is True
+
+            proceed.set()
+            await _settle(pilot)
+            assert isinstance(app.screen, MonitorScreen)
+    finally:
+        proceed.set()
+
+
+async def test_confirm_modal_guards_and_worker_edge_states(tmp_path):
+    from types import SimpleNamespace
+
+    from textual.app import App
+    from textual.widgets import Button
+    from textual.worker import WorkerState
+
+    from bambu_cli.interactive.core import WizardState
+    from bambu_cli.tui.screens.confirm import ConfirmOutcome
+
+    _install_ready_settings(tmp_path, printer_model="H2D")
+    presliced = _sliced_3mf(tmp_path, name="h2d.gcode.3mf")
+    job = Recorder()
+    steps = GoSteps(download=Recorder(), slice=Recorder(), job=job)
+    app = PlateApp(_args(), _deps(steps))
+
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _prepare_to_preview(pilot, presliced)
+        modal = await _open_modal(pilot, screen)
+
+        # Defense-in-depth: even if #confirm-print receives Button.Pressed on H2D, it refuses to run.
+        print_btn = modal.query_one("#confirm-print", Button)
+        modal.on_button_pressed(Button.Pressed(print_btn))
+        modal.on_button_pressed(Button.Pressed(Button("Other", id="unrelated")))
+        await pilot.pause()
+        assert job.calls == []
+        assert modal.busy_with_job is False
+
+        # Non-"job" worker events are ignored; ERROR and CANCELLED states reset busy state cleanly.
+        modal.on_worker_state_changed(SimpleNamespace(worker=SimpleNamespace(group="other"), state=WorkerState.SUCCESS))
+        modal._job_running = True
+        modal.on_worker_state_changed(SimpleNamespace(worker=SimpleNamespace(group="job"), state=WorkerState.CANCELLED))
+        assert modal.busy_with_job is False
+        assert app.job_in_flight is False
+
+        modal._job_running = True
+        modal._job_confirm = False
+        modal.on_worker_state_changed(
+            SimpleNamespace(
+                worker=SimpleNamespace(group="job", error=RuntimeError("worker crashed")),
+                state=WorkerState.ERROR,
+            )
+        )
+        assert modal.busy_with_job is False
+        assert "worker crashed" in _text(modal.query_one("#confirm-status", Static))
+
+        # 2-tuple and non-tuple worker results fall back cleanly and dismiss on success.
+        outcomes: list[ConfirmOutcome] = []
+        modal._owns = False
+        modal.dismiss = outcomes.append  # type: ignore[method-assign]
+        modal._job_running = True
+        modal.on_worker_state_changed(
+            SimpleNamespace(
+                worker=SimpleNamespace(group="job", result=(False, "retryable")),
+                state=WorkerState.SUCCESS,
+            )
+        )
+        assert "retryable" in _text(modal.query_one("#confirm-status", Static))
+
+        modal._job_running = True
+        modal._job_confirm = False
+        modal.on_worker_state_changed(
+            SimpleNamespace(
+                worker=SimpleNamespace(group="job", result="ok"),
+                state=WorkerState.SUCCESS,
+            )
+        )
+        assert len(outcomes) == 1
+        assert outcomes[0].kind == "uploaded"
+
+        # Progress updates arriving when idle/unmounted or when app is unavailable do not raise.
+        modal._apply_job_progress("Uploading", 50, None)
+
+    # Progress callback after app teardown swallows RuntimeError.
+    modal._on_job_progress("Uploading", 90, None)
+
+    # Modal hosted in an App without set_job_in_flight skips setter cleanly.
+    class BareHost(App):
+        pass
+
+    bare = BareHost()
+    async with bare.run_test() as pilot:
+        bare_modal = ConfirmModal(_args(), _deps(steps), WizardState(source=str(presliced)))
+        bare.push_screen(bare_modal)
+        await pilot.pause()
+        bare_modal._set_app_job_in_flight(True)
+        bare_modal._apply_job_progress("Uploading", 10, None)

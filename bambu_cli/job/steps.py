@@ -35,6 +35,9 @@ class JobSteps:
     slice: Callable | None = None
     upload: Callable | None = None
     print_: Callable | None = None
+    #: Optional: raises when the printer cannot take a print now. Asked before the
+    #: upload of a job that will start one, so a busy printer costs no transfer.
+    check_ready: Callable | None = None
 
     def _resolve(self, value, name):
         if value is None:

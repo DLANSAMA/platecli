@@ -2,7 +2,7 @@
 
 Names that come from outside the process (the printer's FTP listing, MQTT
 report fields such as ``gcode_file`` or an AMS ``tray_type``, mDNS instance
-names, Printables model names) can carry terminal control sequences. Rich and
+names, model names) can carry terminal control sequences. Rich and
 Textual stop *markup* injection when text is wrapped in ``Text()``, but they
 pass ESC through, so ``\\x1b]52;c;...`` can write the user's clipboard and
 ``\\x1b[2J`` can clear the screen. Bidi overrides can make ``evil.gcode`` read

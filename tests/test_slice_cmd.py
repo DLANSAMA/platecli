@@ -1,3 +1,5 @@
+import argparse
+
 from tests.bambu_test_base import *  # noqa: F401,F403
 from bambu_cli.errors import BambuError
 
@@ -463,26 +465,27 @@ class TestBambuCmdSliceEdgeCases(unittest.TestCase):
         mock_proc = _setup_slice_proc(MagicMock())
         mock_run.return_value = mock_proc
 
-        args = MagicMock()
-        args.file = "test.stl"
-        args.output = "/tmp/out"
-        args.copies = 2
-        args.quality = "standard"
-        args.supports = False
-        args.nozzle_temp = 220
-        args.bed_temp = 60
-        args.infill = 15
-        args.pattern = "grid"
+        with tempfile.TemporaryDirectory() as outdir:
+            args = MagicMock()
+            args.file = "test.stl"
+            args.output = outdir
+            args.copies = 2
+            args.quality = "standard"
+            args.supports = False
+            args.nozzle_temp = 220
+            args.bed_temp = 60
+            args.infill = 15
+            args.pattern = "grid"
 
-        with (
-            settings_ctx(profiles_dir="/tmp", orca_slicer="/tmp/orca"),
-            patch("platform.system", return_value="Windows"),
-            patch(
-                "bambu_cli.slicer.cmd._resolve_filament_profile",
-                return_value=("/tmp/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
-            ),
-        ):
-            cmd_slice(args)
+            with (
+                settings_ctx(profiles_dir="/tmp", orca_slicer="/tmp/orca"),
+                patch("platform.system", return_value="Windows"),
+                patch(
+                    "bambu_cli.slicer.cmd._resolve_filament_profile",
+                    return_value=("/tmp/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
+                ),
+            ):
+                cmd_slice(args)
 
         call_args = mock_run.call_args[0][0]
         self.assertIn("--arrange", call_args)
@@ -572,28 +575,30 @@ class TestBambuCmdSliceEdgeCases(unittest.TestCase):
 
         with settings_ctx(profiles_dir="/tmp"):
             mock_listdir.return_value = ["0.20mm Standard @BBL P1P.json"]
-            result = _discover_process_profile("standard", quality_map)
+            result = _discover_process_profile("standard", quality_map, "P1P")
             self.assertTrue("0.20mm Standard @BBL P1P.json" in result)
 
             mock_listdir.return_value = ["0.20mm Extra @BBL P1P.json"]
-            result = _discover_process_profile("missing", quality_map)
+            result = _discover_process_profile("missing", quality_map, "P1P")
             self.assertTrue("0.20mm Extra @BBL P1P.json" in result)
 
             # Test fallback to 0.20mm when requested layer height is not found
             mock_listdir.return_value = ["0.20mm Extra @BBL P1P.json"]
-            result = _discover_process_profile("0.16mm", quality_map)
+            result = _discover_process_profile("0.16mm", quality_map, "P1P")
             self.assertTrue("0.20mm Extra @BBL P1P.json" in result)
             mock_logger.warning.assert_called_with("⚠️  Requested quality not found, using: 0.20mm Extra @BBL P1P.json")
 
             # Test no slicer profiles found at all
             mock_listdir.return_value = []
-            result = _discover_process_profile("standard", quality_map)
+            result = _discover_process_profile("standard", quality_map, "P1P")
             self.assertIsNone(result)
-            mock_logger.error.assert_called_with(f"No slicer profiles for P1P found in {os.path.join('/tmp', 'process')}")
+            mock_logger.error.assert_called_with(
+                f"No slicer profiles for P1P found in {os.path.join('/tmp', 'process')}"
+            )
 
             # Test directory does not exist
             mock_isdir.return_value = False
-            result = _discover_process_profile("standard", quality_map)
+            result = _discover_process_profile("standard", quality_map, "P1P")
             self.assertIsNone(result)
 
     @patch("subprocess.Popen")
@@ -609,53 +614,53 @@ class TestBambuCmdSliceEdgeCases(unittest.TestCase):
     ):
         from bambu_cli.slicer import cmd_slice
 
-        def fake_exists(path):
-            if path == os.path.join("/tmp/out", "test_sliced.3mf"):
-                return False
-            return True
+        with tempfile.TemporaryDirectory() as outdir:
 
-        mock_exists.side_effect = fake_exists
+            def fake_exists(path):
+                return path != os.path.join(outdir, "test_sliced.3mf")
 
-        mock_process = MagicMock()
-        mock_process.name = "process.json"
-        mock_filament = MagicMock()
-        mock_filament.name = "filament.json"
-        mock_create.return_value = (mock_process, mock_filament)
+            mock_exists.side_effect = fake_exists
 
-        mock_machine = MagicMock()
-        mock_machine.name = "machine.json"
-        mock_create_machine.return_value = mock_machine
+            mock_process = MagicMock()
+            mock_process.name = "process.json"
+            mock_filament = MagicMock()
+            mock_filament.name = "filament.json"
+            mock_create.return_value = (mock_process, mock_filament)
 
-        # Mock Popen
-        mock_proc = _setup_slice_proc(
-            MagicMock(),
-            returncode=1,
-            stdout=b"2024-01-01 ] [error] Missing wall settings\n2024-01-01 nothing to be sliced",
-        )
-        mock_run.return_value = mock_proc
+            mock_machine = MagicMock()
+            mock_machine.name = "machine.json"
+            mock_create_machine.return_value = mock_machine
 
-        args = MagicMock()
-        args.file = "test.stl"
-        args.output = "/tmp/out"
-        args.copies = 1
-        args.quality = "standard"
-        args.supports = False
-        args.nozzle_temp = 220
-        args.bed_temp = 60
-        args.infill = 15
-        args.pattern = "grid"
+            # Mock Popen
+            mock_proc = _setup_slice_proc(
+                MagicMock(),
+                returncode=1,
+                stdout=b"2024-01-01 ] [error] Missing wall settings\n2024-01-01 nothing to be sliced",
+            )
+            mock_run.return_value = mock_proc
 
-        with (
-            settings_ctx(profiles_dir="/tmp", orca_slicer="/tmp/orca"),
-            patch("platform.system", return_value="Windows"),
-            patch(
-                "bambu_cli.slicer.cmd._resolve_filament_profile",
-                return_value=("/tmp/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
-            ),
-        ):
-            with self.assertRaises((SystemExit, BambuError)) as cm:
-                cmd_slice(args)
-            self.assertEqual(getattr(cm.exception, "exit_code", getattr(cm.exception, "code", None)), 5)
+            args = MagicMock()
+            args.file = "test.stl"
+            args.output = outdir
+            args.copies = 1
+            args.quality = "standard"
+            args.supports = False
+            args.nozzle_temp = 220
+            args.bed_temp = 60
+            args.infill = 15
+            args.pattern = "grid"
+
+            with (
+                settings_ctx(profiles_dir="/tmp", orca_slicer="/tmp/orca"),
+                patch("platform.system", return_value="Windows"),
+                patch(
+                    "bambu_cli.slicer.cmd._resolve_filament_profile",
+                    return_value=("/tmp/filament/Bambu PLA Basic @base.json", ["Bambu PLA Basic"]),
+                ),
+            ):
+                with self.assertRaises((SystemExit, BambuError)) as cm:
+                    cmd_slice(args)
+                self.assertEqual(getattr(cm.exception, "exit_code", getattr(cm.exception, "code", None)), 5)
 
         mock_logger.error.assert_any_call("   Missing wall settings")
         mock_logger.error.assert_any_call("   2024-01-01 nothing to be sliced")
@@ -834,6 +839,749 @@ class TestListSettingsStreams(unittest.TestCase):
         self.assertNotIn("Override any of these", out)
         logged = " ".join(str(c) for c in mock_logger.info.call_args_list)
         self.assertIn("Settable OrcaSlicer settings", logged)
+
+    def test_list_settings_warns_when_profiles_empty(self):
+        import io
+        from contextlib import redirect_stdout
+
+        from bambu_cli.slicer.cmd import cmd_slice
+
+        with tempfile.TemporaryDirectory() as empty_dir:
+            args = argparse.Namespace(list_settings=True, json=False)
+            buf = io.StringIO()
+            with (
+                settings_ctx(profiles_dir=empty_dir),
+                patch("bambu_cli.logging_utils._BACKEND") as mock_logger,
+                redirect_stdout(buf),
+            ):
+                result = cmd_slice(args)
+        self.assertEqual(result, empty_dir)
+        warned = " ".join(str(c) for c in mock_logger.warning.call_args_list)
+        self.assertIn("No OrcaSlicer profiles found", warned)
+
+
+class TestResolveFilamentProfile(unittest.TestCase):
+    """Loose 2.5.x subfolder scanning and @BBL <model> vs @base preference."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.fil_dir = os.path.join(self.tmpdir.name, "filament")
+        os.makedirs(os.path.join(self.fil_dir, "P1P"))
+        os.makedirs(os.path.join(self.fil_dir, ".hidden"))
+        self.base_path = os.path.join(self.fil_dir, "Bambu PLA Basic @base.json")
+        self.p1p_path = os.path.join(self.fil_dir, "P1P", "Bambu PLA Basic @BBL P1P.json")
+        for path in (self.base_path, self.p1p_path, os.path.join(self.fil_dir, ".hidden", "Ignored @base.json")):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({}, fh)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_scans_model_subfolders_and_prefers_model_preset(self):
+        from bambu_cli.slicer.cmd import _resolve_filament_profile
+
+        matched, available = _resolve_filament_profile(self.fil_dir, "PLA Basic", model_code="P1P")
+        self.assertEqual(matched, self.p1p_path)
+        self.assertIn("Bambu PLA Basic @BBL P1P", available)
+        self.assertNotIn("Ignored", available)
+
+    def test_preserves_explicit_base_and_falls_back_without_model_code(self):
+        from bambu_cli.slicer.cmd import _resolve_filament_profile
+
+        explicit_match, _ = _resolve_filament_profile(self.fil_dir, "Bambu PLA Basic @base", model_code="P1P")
+        self.assertEqual(explicit_match, self.base_path)
+
+        default_match, _ = _resolve_filament_profile(self.fil_dir, "PLA Basic")
+        self.assertEqual(default_match, self.base_path)
+
+    def test_exact_base_match_beats_longer_substring_model_match(self):
+        from bambu_cli.slicer.cmd import _resolve_filament_profile
+
+        exact_base = os.path.join(self.fil_dir, "Generic PLA @base.json")
+        longer_model = os.path.join(self.fil_dir, "P1P", "Generic PLA Silk @BBL P1P.json")
+        for path in (exact_base, longer_model):
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({}, fh)
+
+        matched, _ = _resolve_filament_profile(self.fil_dir, "Generic PLA", model_code="P1P")
+        self.assertEqual(matched, exact_base)
+
+    def test_nozzle_and_compatible_printers_selection(self):
+        from bambu_cli.slicer.cmd import _resolve_filament_profile
+
+        p1p_04 = self.p1p_path
+        p1p_02 = os.path.join(self.fil_dir, "P1P", "Bambu PLA Basic @BBL P1P 0.2 nozzle.json")
+        x1c_04 = os.path.join(self.fil_dir, "Bambu PLA Basic @BBL X1C.json")
+        with open(p1p_04, "w", encoding="utf-8") as fh:
+            json.dump({"compatible_printers": ["Bambu Lab P1P 0.4 nozzle"]}, fh)
+        with open(p1p_02, "w", encoding="utf-8") as fh:
+            json.dump({"compatible_printers": ["Bambu Lab P1P 0.2 nozzle"]}, fh)
+        with open(x1c_04, "w", encoding="utf-8") as fh:
+            json.dump({"compatible_printers": ["Bambu Lab X1 Carbon 0.4 nozzle", "Bambu Lab P1S 0.4 nozzle"]}, fh)
+
+        # P1P 0.2 nozzle picks @BBL P1P 0.2 nozzle.json over @BBL P1P.json
+        matched_02, _ = _resolve_filament_profile(
+            self.fil_dir, "PLA Basic", model_code="P1P", compatible_printer="Bambu Lab P1P 0.2 nozzle"
+        )
+        self.assertEqual(matched_02, p1p_02)
+
+        # P1S 0.4 nozzle picks @BBL X1C.json via compatible_printers over @base.json
+        matched_p1s, _ = _resolve_filament_profile(
+            self.fil_dir, "PLA Basic", model_code="P1S", compatible_printer="Bambu Lab P1S 0.4 nozzle"
+        )
+        self.assertEqual(matched_p1s, x1c_04)
+
+        # Explicit @BBL P1P tag still overrides compatible_printer ranking
+        explicit, _ = _resolve_filament_profile(
+            self.fil_dir,
+            "Bambu PLA Basic @BBL P1P",
+            model_code="P1P",
+            compatible_printer="Bambu Lab P1P 0.2 nozzle",
+        )
+        self.assertEqual(explicit, p1p_04)
+
+    def test_unreadable_filament_dir_and_subdir_oserror_tolerated(self):
+        from bambu_cli.slicer.cmd import _resolve_filament_profile
+
+        real_listdir = os.listdir
+
+        def fail_top(path):
+            if path == self.fil_dir:
+                raise PermissionError("denied")
+            return real_listdir(path)
+
+        with patch("os.listdir", side_effect=fail_top):
+            matched, available = _resolve_filament_profile(self.fil_dir, "PLA Basic", model_code="P1P")
+        self.assertIsNone(matched)
+        self.assertEqual(available, [])
+
+        p1p_subdir = os.path.join(self.fil_dir, "P1P")
+
+        def fail_subdir(path):
+            if path == p1p_subdir:
+                raise PermissionError("subdir denied")
+            return real_listdir(path)
+
+        with patch("os.listdir", side_effect=fail_subdir):
+            matched, available = _resolve_filament_profile(self.fil_dir, "PLA Basic", model_code="P1P")
+        self.assertEqual(matched, self.base_path)
+        self.assertEqual(available, ["Bambu PLA Basic"])
+
+    def test_ignores_non_json_and_nested_dirs_in_model_subfolder(self):
+        from bambu_cli.slicer.cmd import _resolve_filament_profile
+
+        with open(os.path.join(self.fil_dir, "P1P", "README.txt"), "w", encoding="utf-8") as fh:
+            fh.write("notes\n")
+        os.makedirs(os.path.join(self.fil_dir, "P1P", "nested.json"), exist_ok=True)
+
+        matched, available = _resolve_filament_profile(self.fil_dir, "PLA Basic", model_code="P1P")
+        self.assertEqual(matched, self.p1p_path)
+        self.assertNotIn("README.txt", available)
+        self.assertNotIn("nested", available)
+
+
+class TestCmdSliceEdgeHardening(unittest.TestCase):
+    """Targeted tests for STEP error paths, output replace errors, inputs, and summary."""
+
+    def _make_profiles(self, root: str) -> str:
+        profiles = os.path.join(root, "profiles")
+        for sub in ("machine", "process", "filament"):
+            os.makedirs(os.path.join(profiles, sub), exist_ok=True)
+        with open(os.path.join(profiles, "machine", "Bambu Lab P1P 0.4 nozzle.json"), "w", encoding="utf-8") as fh:
+            json.dump({"nozzle_diameter": ["0.4"]}, fh)
+        with open(os.path.join(profiles, "process", "0.20mm Standard @BBL P1P.json"), "w", encoding="utf-8") as fh:
+            json.dump({}, fh)
+        with open(os.path.join(profiles, "filament", "Bambu PLA Basic @base.json"), "w", encoding="utf-8") as fh:
+            json.dump({}, fh)
+        return profiles
+
+    def _make_orca(self, root: str) -> str:
+        orca = os.path.join(root, "orca-slicer")
+        with open(orca, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\n")
+        os.chmod(orca, 0o755)
+        return orca
+
+    def test_step_errors_report_original_step_path_not_temp_stl(self):
+        import subprocess
+
+        import bambu_cli.utils as utils
+        from bambu_cli.slicer import cmd_slice
+
+        with tempfile.TemporaryDirectory() as root:
+            step_path = os.path.join(root, "bracket.step")
+            with open(step_path, "w", encoding="utf-8") as fh:
+                fh.write("ISO-10303-21;\n")
+            step_tmp_dir = os.path.join(root, "bambu_step_xyz")
+            os.makedirs(step_tmp_dir)
+            temp_stl = os.path.join(step_tmp_dir, "bracket_.stl")
+            with open(temp_stl, "w", encoding="utf-8") as fh:
+                fh.write("solid s\nendsolid s\n")
+
+            profiles = self._make_profiles(root)
+            orca = self._make_orca(root)
+            outdir = os.path.join(root, "out")
+            os.makedirs(outdir)
+
+            # 1. Invalid quality after STEP conversion
+            args = argparse.Namespace(file=step_path, output=outdir, quality="bogus", json=True, copies=1)
+            utils._LAST_ERROR_PAYLOAD = None
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._convert_step_to_stl", return_value=(temp_stl, True)),
+                self.assertRaises(BambuError) as cm,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm.exception.extra["file"], step_path)
+            self.assertEqual(utils._LAST_ERROR_PAYLOAD["file"], step_path)
+            self.assertFalse(os.path.exists(step_tmp_dir))
+
+            # Recreate temp_stl for the next post-conversion failures
+            os.makedirs(step_tmp_dir)
+            with open(temp_stl, "w", encoding="utf-8") as fh:
+                fh.write("solid s\nendsolid s\n")
+
+            # 2. Invalid output dir after STEP conversion
+            args_bad_out = argparse.Namespace(file=step_path, output="-bad", quality="standard", json=True, copies=1)
+            utils._LAST_ERROR_PAYLOAD = None
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._convert_step_to_stl", return_value=(temp_stl, True)),
+                self.assertRaises(BambuError) as cm_out,
+            ):
+                cmd_slice(args_bad_out)
+            self.assertEqual(cm_out.exception.extra["file"], step_path)
+
+            # 3. Missing filament profile after STEP conversion
+            os.makedirs(step_tmp_dir)
+            with open(temp_stl, "w", encoding="utf-8") as fh:
+                fh.write("solid s\nendsolid s\n")
+            args_bad_fil = argparse.Namespace(
+                file=step_path, output=outdir, quality="standard", filament="DoesNotExist", json=True, copies=1
+            )
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._convert_step_to_stl", return_value=(temp_stl, True)),
+                self.assertRaises(BambuError) as cm_fil,
+            ):
+                cmd_slice(args_bad_fil)
+            self.assertEqual(cm_fil.exception.extra["file"], step_path)
+
+            # 4. OrcaSlicer TimeoutExpired and OSError after STEP conversion
+            for exc_to_raise in (subprocess.TimeoutExpired(["orca"], 5), OSError("exec error")):
+                os.makedirs(step_tmp_dir, exist_ok=True)
+                with open(temp_stl, "w", encoding="utf-8") as fh:
+                    fh.write("solid s\nendsolid s\n")
+                args_run = argparse.Namespace(file=step_path, output=outdir, quality="standard", json=True, copies=1)
+                with (
+                    settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                    patch("bambu_cli.slicer.cmd._convert_step_to_stl", return_value=(temp_stl, True)),
+                    patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=exc_to_raise),
+                    self.assertRaises(BambuError) as cm_run,
+                ):
+                    cmd_slice(args_run)
+                self.assertEqual(cm_run.exception.extra["file"], step_path)
+
+    def test_os_replace_and_output_ops_oserror_converted_to_file_error(self):
+        import subprocess
+        import zipfile
+
+        from bambu_cli.constants import EXIT_FILE_ERROR
+        from bambu_cli.errors import FileError
+        from bambu_cli.slicer import cmd_slice
+
+        with tempfile.TemporaryDirectory() as root:
+            stl_path = os.path.join(root, "part.stl")
+            with open(stl_path, "w", encoding="utf-8") as fh:
+                fh.write("solid s\nendsolid s\n")
+            profiles = self._make_profiles(root)
+            orca = self._make_orca(root)
+            outdir = os.path.join(root, "out")
+            os.makedirs(outdir)
+            outpath = os.path.join(outdir, "part_sliced.3mf")
+
+            def _write_produced(cmd, *_a, **_k):
+                work_dir = cmd[cmd.index("--outputdir") + 1]
+                out_name = cmd[cmd.index("--export-3mf") + 1]
+                with zipfile.ZipFile(os.path.join(work_dir, out_name), "w") as zf:
+                    zf.writestr("[Content_Types].xml", "<Types/>")
+                    zf.writestr("Metadata/plate_1.gcode", "; gcode\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            # 1. os.replace PermissionError when outpath does not exist yet
+            args = argparse.Namespace(file=stl_path, output=outdir, quality="standard", json=True, copies=1)
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_write_produced),
+                patch("os.replace", side_effect=PermissionError("locked by viewer")),
+                self.assertRaises(FileError) as cm,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm.exception.exit_code, EXIT_FILE_ERROR)
+            self.assertEqual(cm.exception.failed_step, "slicer")
+            self.assertEqual(cm.exception.extra["file"], stl_path)
+            self.assertEqual(cm.exception.extra["output"], outpath)
+
+            # 2. os.replace PermissionError when pre-existing outpath exists
+            with open(outpath, "wb") as fh:
+                fh.write(b"existing-good-3mf")
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_write_produced),
+                patch("os.replace", side_effect=PermissionError("locked on overwrite")),
+                self.assertRaises(FileError) as cm2,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm2.exception.exit_code, EXIT_FILE_ERROR)
+            with open(outpath, "rb") as fh:
+                self.assertEqual(fh.read(), b"existing-good-3mf")
+
+            # 3. os.path.getsize OSError when outpath exists and run failed (produced_validation is None)
+            def _write_failed_produced(cmd, *_a, **_k):
+                work_dir = cmd[cmd.index("--outputdir") + 1]
+                out_name = cmd[cmd.index("--export-3mf") + 1]
+                with open(os.path.join(work_dir, out_name), "wb") as fh:
+                    fh.write(b"partial")
+                return subprocess.CompletedProcess(cmd, 1, stdout="[error] boom", stderr="")
+
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_write_failed_produced),
+                patch("os.path.getsize", side_effect=OSError("stat failed")),
+                self.assertRaises(FileError) as cm3,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm3.exception.exit_code, EXIT_FILE_ERROR)
+
+            # 4. os.unlink OSError when rejected produced file cannot be unlinked
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_write_failed_produced),
+                patch("os.unlink", side_effect=PermissionError("cannot unlink")),
+                self.assertRaises(FileError) as cm4,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm4.exception.exit_code, EXIT_FILE_ERROR)
+
+    def test_missing_file_directory_input_and_settings_summary(self):
+        import subprocess
+        import zipfile
+
+        from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
+        from bambu_cli.slicer import cmd_slice
+
+        # Missing file triggers failed_step="parse"
+        args_missing = argparse.Namespace(file=None, list_settings=False, json=True)
+        with self.assertRaises(BambuError) as cm_missing:
+            cmd_slice(args_missing)
+        self.assertEqual(cm_missing.exception.exit_code, EXIT_COMMAND_ERROR)
+        self.assertEqual(cm_missing.exception.failed_step, "parse")
+
+        with tempfile.TemporaryDirectory() as root:
+            # Directory input triggers failed_step="validate" with EXIT_FILE_ERROR
+            args_dir = argparse.Namespace(file=root, list_settings=False, json=True)
+            with self.assertRaises(BambuError) as cm_dir:
+                cmd_slice(args_dir)
+            self.assertEqual(cm_dir.exception.exit_code, EXIT_FILE_ERROR)
+            self.assertEqual(cm_dir.exception.failed_step, "validate")
+
+            # settings_summary includes copies > 1, support_type, and walls
+            stl_path = os.path.join(root, "part.stl")
+            with open(stl_path, "w", encoding="utf-8") as fh:
+                fh.write("solid s\nendsolid s\n")
+            profiles = self._make_profiles(root)
+            orca = self._make_orca(root)
+            outdir = os.path.join(root, "out")
+            os.makedirs(outdir)
+
+            def _write_multi(cmd, *_a, **_k):
+                work_dir = cmd[cmd.index("--outputdir") + 1]
+                out_name = cmd[cmd.index("--export-3mf") + 1]
+                with zipfile.ZipFile(os.path.join(work_dir, out_name), "w") as zf:
+                    zf.writestr("[Content_Types].xml", "<Types/>")
+                    zf.writestr("Metadata/plate_1.gcode", "; gcode\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            args_summary = argparse.Namespace(
+                file=stl_path,
+                output=outdir,
+                quality="standard",
+                copies=3,
+                supports=True,
+                support_type="tree",
+                walls=4,
+                json=False,
+            )
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_write_multi),
+                patch("bambu_cli.logging_utils._BACKEND") as mock_logger,
+            ):
+                cmd_slice(args_summary)
+            info_msgs = [str(c[0][0]) for c in mock_logger.info.call_args_list if c[0]]
+            summary_lines = [m for m in info_msgs if "Slicing part.stl" in m]
+            self.assertEqual(len(summary_lines), 1)
+            self.assertIn("3 copies", summary_lines[0])
+            self.assertIn("supports ON (tree)", summary_lines[0])
+            self.assertIn("4 walls", summary_lines[0])
+
+    def test_list_settings_wraps_packed_profiles_error(self):
+        from bambu_cli.slicer.cmd import _list_settings
+        from bambu_cli.slicer.packed_profiles import PackedProfilesError
+
+        args = argparse.Namespace(json=True, list_settings=True)
+        settings = MagicMock()
+        settings.profiles_dir = "/tmp/packed"
+        err = PackedProfilesError("unsupported packed", extra={"newest_supported_orca": "2.5.3"})
+        with (
+            patch("bambu_cli.slicer.cmd.resolve_profiles_dir", side_effect=err),
+            self.assertRaises(BambuError) as cm,
+        ):
+            _list_settings(args, settings)
+        self.assertEqual(cm.exception.failed_step, "profiles")
+        self.assertEqual(cm.exception.extra["profiles_dir"], "/tmp/packed")
+        self.assertEqual(cm.exception.extra["newest_supported_orca"], "2.5.3")
+
+    def test_filament_suggestions_capped_and_validation_and_dir_errors(self):
+        import subprocess
+        import zipfile
+
+        from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
+        from bambu_cli.slicer import cmd_slice
+
+        with tempfile.TemporaryDirectory() as root:
+            stl_path = os.path.join(root, "part.stl")
+            with open(stl_path, "w", encoding="utf-8") as fh:
+                fh.write("solid s\nendsolid s\n")
+            profiles = self._make_profiles(root)
+            for idx in range(2, 6):
+                path = os.path.join(profiles, "filament", f"Bambu PLA Basic {idx} @base.json")
+                with open(path, "w", encoding="utf-8") as fh:
+                    json.dump({}, fh)
+            orca = self._make_orca(root)
+            outdir = os.path.join(root, "out")
+            os.makedirs(outdir)
+
+            # 1. Invalid slice option fails validation before profile lookup
+            args_bad_opt = argparse.Namespace(file=stl_path, output=outdir, infill=150, json=True, copies=1)
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                self.assertRaises(BambuError) as cm_opt,
+            ):
+                cmd_slice(args_bad_opt)
+            self.assertEqual(cm_opt.exception.exit_code, EXIT_COMMAND_ERROR)
+            self.assertEqual(cm_opt.exception.failed_step, "validate")
+
+            # 2. Output pointing to an existing regular file fails _ensure_output_dir
+            file_as_outdir = os.path.join(root, "not_a_dir")
+            with open(file_as_outdir, "w", encoding="utf-8") as fh:
+                fh.write("occupied")
+            args_file_out = argparse.Namespace(file=stl_path, output=file_as_outdir, quality="standard", json=True)
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                self.assertRaises(BambuError) as cm_dir,
+            ):
+                cmd_slice(args_file_out)
+            self.assertEqual(cm_dir.exception.exit_code, EXIT_FILE_ERROR)
+            self.assertEqual(cm_dir.exception.failed_step, "validate")
+            self.assertIn("Could not prepare output directory", str(cm_dir.exception))
+
+            # 3. Unknown filament typo with >=4 close matches caps suggestions at 3
+            args_suggest = argparse.Namespace(
+                file=stl_path, output=outdir, quality="standard", filament="PLA Basc", json=True, copies=1
+            )
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                self.assertRaises(BambuError) as cm_fil,
+            ):
+                cmd_slice(args_suggest)
+            self.assertEqual(cm_fil.exception.exit_code, EXIT_COMMAND_ERROR)
+            self.assertEqual(len(cm_fil.exception.extra["suggestions"]), 3)
+
+            # 4. quality=None defaults to "standard" and supports=True without support_type omits parenthetical
+            def _write_ok(cmd, *_a, **_k):
+                work_dir = cmd[cmd.index("--outputdir") + 1]
+                out_name = cmd[cmd.index("--export-3mf") + 1]
+                with zipfile.ZipFile(os.path.join(work_dir, out_name), "w") as zf:
+                    zf.writestr("[Content_Types].xml", "<Types/>")
+                    zf.writestr("Metadata/plate_1.gcode", "; gcode\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            args_none_q = argparse.Namespace(
+                file=stl_path, output=outdir, quality=None, supports=True, support_type=None, json=False, copies=1
+            )
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_write_ok),
+                patch("bambu_cli.logging_utils._BACKEND") as mock_logger,
+            ):
+                sliced = cmd_slice(args_none_q)
+            self.assertTrue(sliced.endswith("part_sliced.3mf"))
+            summary = " ".join(str(c[0][0]) for c in mock_logger.info.call_args_list if c[0])
+            self.assertIn("supports ON)", summary)
+            self.assertNotIn("supports ON (", summary)
+
+    def test_missing_process_filament_and_corrupt_profile_diagnostics(self):
+        from bambu_cli.constants import EXIT_CONFIG_ERROR
+        from bambu_cli.slicer import cmd_slice
+        from bambu_cli.slicer.profiles import _slicer_executable_problem as real_slicer_problem
+
+        with tempfile.TemporaryDirectory() as root:
+            stl_path = os.path.join(root, "part.stl")
+            with open(stl_path, "w", encoding="utf-8") as fh:
+                fh.write("solid s\nendsolid s\n")
+            orca = self._make_orca(root)
+            outdir = os.path.join(root, "out")
+            os.makedirs(outdir)
+            detected_dir = self._make_profiles(os.path.join(root, "detected"))
+
+            # 1. Missing process profile (with and without detected_profiles_dir hint)
+            proc_empty = self._make_profiles(os.path.join(root, "no_proc"))
+            os.unlink(os.path.join(proc_empty, "process", "0.20mm Standard @BBL P1P.json"))
+            args = argparse.Namespace(file=stl_path, output=outdir, quality="standard", json=True, copies=1)
+            for candidate, expect_hint in ((detected_dir, True), (None, False)):
+                with (
+                    settings_ctx(profiles_dir=proc_empty, orca_slicer=orca),
+                    patch("bambu_cli.config.detect_profiles_dir", return_value=candidate),
+                    patch("bambu_cli.logging_utils._BACKEND") as mock_logger,
+                    self.assertRaises(BambuError) as cm_proc,
+                ):
+                    cmd_slice(args)
+                self.assertEqual(cm_proc.exception.exit_code, EXIT_CONFIG_ERROR)
+                self.assertEqual(cm_proc.exception.failed_step, "profiles")
+                self.assertEqual(cm_proc.exception.extra["detected_profiles_dir"], candidate)
+                self.assertEqual(
+                    any("Detected OrcaSlicer profiles" in str(c) for c in mock_logger.info.call_args_list),
+                    expect_hint,
+                )
+
+            # 2. Empty filament directory (with and without detected_profiles_dir hint)
+            fil_empty = self._make_profiles(os.path.join(root, "no_fil"))
+            fil_file = os.path.join(fil_empty, "filament", "Bambu PLA Basic @base.json")
+            os.unlink(fil_file)
+            for candidate, expect_hint in ((detected_dir, True), (None, False)):
+                with (
+                    settings_ctx(profiles_dir=fil_empty, orca_slicer=orca),
+                    patch("bambu_cli.config.detect_profiles_dir", return_value=candidate),
+                    patch("bambu_cli.logging_utils._BACKEND") as mock_logger,
+                    self.assertRaises(BambuError) as cm_fil,
+                ):
+                    cmd_slice(args)
+                self.assertEqual(cm_fil.exception.exit_code, EXIT_CONFIG_ERROR)
+                self.assertEqual(cm_fil.exception.extra["profile"], "filament")
+                self.assertEqual(
+                    any("Detected OrcaSlicer profiles" in str(c) for c in mock_logger.info.call_args_list),
+                    expect_hint,
+                )
+
+            # 3. Resolved filament file disappears before final existence guard
+            vanishing = self._make_profiles(os.path.join(root, "vanishing"))
+            vanish_fil = os.path.join(vanishing, "filament", "Bambu PLA Basic @base.json")
+
+            def _unlink_then_check(path):
+                if os.path.exists(vanish_fil):
+                    os.unlink(vanish_fil)
+                return real_slicer_problem(path)
+
+            for candidate, expect_hint in ((detected_dir, True), (None, False)):
+                with open(vanish_fil, "w", encoding="utf-8") as fh:
+                    json.dump({}, fh)
+                with (
+                    settings_ctx(profiles_dir=vanishing, orca_slicer=orca),
+                    patch("bambu_cli.slicer.cmd._slicer_executable_problem", side_effect=_unlink_then_check),
+                    patch("bambu_cli.config.detect_profiles_dir", return_value=candidate),
+                    patch("bambu_cli.logging_utils._BACKEND") as mock_logger,
+                    self.assertRaises(BambuError) as cm_vanish,
+                ):
+                    cmd_slice(args)
+                self.assertEqual(cm_vanish.exception.exit_code, EXIT_CONFIG_ERROR)
+                self.assertEqual(cm_vanish.exception.extra["profile"], "filament")
+                self.assertIn("Missing filament profile", str(cm_vanish.exception))
+                self.assertEqual(
+                    any("Detected OrcaSlicer profiles" in str(c) for c in mock_logger.info.call_args_list),
+                    expect_hint,
+                )
+
+            # 4. Corrupt machine JSON triggers temp-profile preparation error
+            corrupt = self._make_profiles(os.path.join(root, "corrupt"))
+            with open(os.path.join(corrupt, "machine", "Bambu Lab P1P 0.4 nozzle.json"), "w", encoding="utf-8") as fh:
+                fh.write("{corrupt json")
+            with (
+                settings_ctx(profiles_dir=corrupt, orca_slicer=orca),
+                self.assertRaises(BambuError) as cm_corrupt,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm_corrupt.exception.exit_code, EXIT_CONFIG_ERROR)
+            self.assertEqual(cm_corrupt.exception.failed_step, "profiles")
+            self.assertIn("Failed to prepare OrcaSlicer profiles", str(cm_corrupt.exception))
+
+    def test_mkdtemp_oserror_and_operation_control(self):
+        import subprocess
+        import zipfile
+
+        from bambu_cli.constants import EXIT_FILE_ERROR
+        from bambu_cli.operation import OperationCancelled, OperationControl
+        from bambu_cli.slicer import cmd_slice
+
+        with tempfile.TemporaryDirectory() as root:
+            stl_path = os.path.join(root, "part.stl")
+            with open(stl_path, "w", encoding="utf-8") as fh:
+                fh.write("solid s\nendsolid s\n")
+            profiles = self._make_profiles(root)
+            orca = self._make_orca(root)
+            outdir = os.path.join(root, "out")
+            os.makedirs(outdir)
+            args = argparse.Namespace(file=stl_path, output=outdir, quality="standard", json=True, copies=1)
+
+            # 1. mkdtemp failure surfaces EXIT_FILE_ERROR
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("tempfile.mkdtemp", side_effect=OSError("disk full")),
+                self.assertRaises(BambuError) as cm_tmp,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm_tmp.exception.exit_code, EXIT_FILE_ERROR)
+            self.assertEqual(cm_tmp.exception.failed_step, "validate")
+
+            # 2. Pre-cancelled OperationControl aborts before OrcaSlicer starts
+            cancelled_ctrl = OperationControl()
+            cancelled_ctrl.cancel()
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer") as mock_run,
+                self.assertRaises(OperationCancelled),
+            ):
+                cmd_slice(args, control=cancelled_ctrl)
+            mock_run.assert_not_called()
+
+            # 3. Active OperationControl receives Slicing progress update
+            events: list[tuple[str, int | None, str | None]] = []
+            active_ctrl = OperationControl(on_progress=lambda st, pct, det: events.append((st, pct, det)))
+
+            def _write_ok(cmd, *_a, **_k):
+                work_dir = cmd[cmd.index("--outputdir") + 1]
+                out_name = cmd[cmd.index("--export-3mf") + 1]
+                with zipfile.ZipFile(os.path.join(work_dir, out_name), "w") as zf:
+                    zf.writestr("[Content_Types].xml", "<Types/>")
+                    zf.writestr("Metadata/plate_1.gcode", "; gcode\n")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_write_ok),
+            ):
+                cmd_slice(args, control=active_ctrl)
+            self.assertIn(("Slicing", 0, "part.stl"), events)
+
+    def test_produced_getsize_and_unlink_oserror_branches(self):
+        import subprocess
+        import zipfile
+
+        from bambu_cli.constants import EXIT_FILE_ERROR
+        from bambu_cli.errors import FileError
+        from bambu_cli.slicer import cmd_slice
+
+        real_getsize = os.path.getsize
+        real_unlink = os.unlink
+
+        with tempfile.TemporaryDirectory() as root:
+            stl_path = os.path.join(root, "part.stl")
+            with open(stl_path, "w", encoding="utf-8") as fh:
+                fh.write("solid s\nendsolid s\n")
+            profiles = self._make_profiles(root)
+            orca = self._make_orca(root)
+            outdir = os.path.join(root, "out")
+            os.makedirs(outdir)
+            outpath = os.path.join(outdir, "part_sliced.3mf")
+            args = argparse.Namespace(file=stl_path, output=outdir, quality="standard", json=True, copies=1)
+
+            def _writer(returncode: int):
+                def _run(cmd, *_a, **_k):
+                    work_dir = cmd[cmd.index("--outputdir") + 1]
+                    out_name = cmd[cmd.index("--export-3mf") + 1]
+                    with zipfile.ZipFile(os.path.join(work_dir, out_name), "w") as zf:
+                        zf.writestr("[Content_Types].xml", "<Types/>")
+                        zf.writestr("Metadata/plate_1.gcode", "; gcode\n")
+                    return subprocess.CompletedProcess(cmd, returncode, stdout="", stderr="")
+
+                return _run
+
+            def _unlink_fail_produced(path, *unlink_args, **unlink_kwargs):
+                if ".plate-slice-" in path:
+                    raise OSError("locked")
+                return real_unlink(path, *unlink_args, **unlink_kwargs)
+
+            # 1. os.replace fails + cleanup os.unlink fails when outpath does not exist yet
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_writer(0)),
+                patch("os.replace", side_effect=PermissionError("locked")),
+                patch("os.unlink", side_effect=_unlink_fail_produced),
+                self.assertRaises(FileError) as cm_new,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm_new.exception.exit_code, EXIT_FILE_ERROR)
+
+            # Create pre-existing outpath for remaining cases
+            with open(outpath, "wb") as fh:
+                fh.write(b"existing")
+
+            # 2. os.replace fails + cleanup os.unlink fails when outpath already exists
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_writer(0)),
+                patch("os.replace", side_effect=PermissionError("locked")),
+                patch("os.unlink", side_effect=_unlink_fail_produced),
+                self.assertRaises(FileError) as cm_exist,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm_exist.exception.exit_code, EXIT_FILE_ERROR)
+
+            # 3. pre_snapshot present + rc=0 + getsize(produced) raises OSError
+            def _getsize_fail_produced(path):
+                if ".plate-slice-" in path:
+                    raise OSError("stat failed")
+                return real_getsize(path)
+
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_writer(0)),
+                patch("os.path.getsize", side_effect=_getsize_fail_produced),
+                self.assertRaises(FileError) as cm_stat0,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm_stat0.exception.exit_code, EXIT_FILE_ERROR)
+
+            # 4. pre_snapshot present + rc=1 + getsize(produced) fails + cleanup unlink fails
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_writer(1)),
+                patch("os.path.getsize", side_effect=_getsize_fail_produced),
+                patch("os.unlink", side_effect=_unlink_fail_produced),
+                self.assertRaises(FileError) as cm_stat1,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm_stat1.exception.exit_code, EXIT_FILE_ERROR)
+
+            # 5. pre_snapshot present + rc=1 + 2nd getsize(produced) inside _produced_is_accepted fails + unlink fails
+            calls = {"n": 0}
+
+            def _getsize_fail_second(path):
+                if ".plate-slice-" in path:
+                    calls["n"] += 1
+                    if calls["n"] >= 2:
+                        raise OSError("vanished on second stat")
+                return real_getsize(path)
+
+            with (
+                settings_ctx(profiles_dir=profiles, orca_slicer=orca),
+                patch("bambu_cli.slicer.cmd._run_orcaslicer", side_effect=_writer(1)),
+                patch("os.path.getsize", side_effect=_getsize_fail_second),
+                patch("os.unlink", side_effect=_unlink_fail_produced),
+                self.assertRaises(FileError) as cm_stat2,
+            ):
+                cmd_slice(args)
+            self.assertEqual(cm_stat2.exception.exit_code, EXIT_FILE_ERROR)
 
 
 if __name__ == "__main__":

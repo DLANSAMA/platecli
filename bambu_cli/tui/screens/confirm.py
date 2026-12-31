@@ -65,6 +65,9 @@ BACK = "back"
 
 _PRINTED_MESSAGE = "Printing. Watching it live — leaving the monitor never stops the print."
 _UPLOADED_MESSAGE = "Uploaded, not started. Start it from the printer's screen or with 'plate print'."
+_START_UNCONFIRMED_MESSAGE = (
+    "The start was sent but the printer never answered. It may be printing: check the printer before starting again."
+)
 _UPLOADED_ONLY_MESSAGE = "Uploaded, not started. Start it from the printer's screen."
 
 
@@ -94,6 +97,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         self._rows = list(rows or [])
         self._owns = True
         self._job_running = False
+        self._start_unconfirmed = False
         self._job_confirm = False
         self._ams_mismatch = False
         self._capabilities = active_printer_capabilities()
@@ -167,7 +171,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         """Decline: keep the sliced file the way the wizard keeps it."""
         if self._job_running:
             return
-        message = decline_message(self._state)
+        message = _START_UNCONFIRMED_MESSAGE if self._start_unconfirmed else decline_message(self._state)
         cleanup_workdir(self._state)
         self._owns = False
         self.dismiss(ConfirmOutcome(DECLINED, message, ams_mismatch=self._ams_mismatch))
@@ -175,7 +179,7 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
     # --- the job worker -----------------------------------------------------
 
     def _start_job(self, *, confirm: bool) -> None:
-        if self._job_running:
+        if self._job_running or self._start_unconfirmed:
             return
         self._job_running = True
         self._job_confirm = confirm
@@ -230,6 +234,8 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
                 call_with_control(self._deps.get_steps().get_job(), job_ns, control=control)
         except BambuError as exc:
             error = str(exc) or "The job failed."
+            # Sent but unanswered: the printer may already be printing.
+            self._start_unconfirmed = confirm and exc.extra.get("sent") is True
         except Exception as exc:  # noqa: BLE001 -- a worker must never crash the UI
             error = str(exc) or f"The job failed ({type(exc).__name__})."
         if error is not None:
@@ -299,13 +305,21 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         if self.is_mounted:
             self.query_one("#confirm-busy", BusyStatus).stop()
         if error is not None:
-            # Keep ownership: the user can retry or cancel deliberately.
+            # Keep ownership: the user can retry or cancel deliberately. After an
+            # unanswered start only leaving is offered: a second start, or an
+            # upload over the file, could hit a print that is already running.
             if self.is_mounted:
                 for button in self.query(Button):
-                    button.disabled = button.id == "confirm-print" and not self._capabilities.can_start_print
+                    button.disabled = button.id != "confirm-cancel" and (
+                        self._start_unconfirmed
+                        or (button.id == "confirm-print" and not self._capabilities.can_start_print)
+                    )
                 status = self.query_one("#confirm-status", Static)
                 status.update(error)
                 status.scroll_visible(animate=False, immediate=True)
+                if self._start_unconfirmed:
+                    focus_initial_control(self, "#confirm-cancel")
+                    return
                 focus_initial_control(
                     self,
                     "#confirm-print" if confirm and self._capabilities.can_start_print else "#confirm-upload",
@@ -315,7 +329,13 @@ class ConfirmModal(ModalScreen[ConfirmOutcome]):
         cleanup_workdir(self._state)
         self._owns = False
         uploaded_msg = _UPLOADED_MESSAGE if self._capabilities.can_start_print else _UPLOADED_ONLY_MESSAGE
-        self.dismiss(ConfirmOutcome(PRINTED if confirm else UPLOADED, _PRINTED_MESSAGE if confirm else uploaded_msg))
+        self.dismiss(
+            ConfirmOutcome(
+                PRINTED if confirm else UPLOADED,
+                _PRINTED_MESSAGE if confirm else uploaded_msg,
+                ams_mismatch=self._ams_mismatch,
+            )
+        )
 
     def _set_app_job_in_flight(self, value: bool) -> None:
         setter = getattr(self.app, "set_job_in_flight", None)

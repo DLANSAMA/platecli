@@ -2,8 +2,8 @@
 
 A ``from`` import names a base and a list of names, and a name can itself be a
 submodule. Judging the base alone let ``from bambu_cli import protocols`` (base
-is the bare package, which owns no unit) and ``from bambu_cli.printables import
-client`` (base is the public package, the name is the sealed module) pass the
+is the bare package, which owns no unit) and ``from bambu_cli.slicer import
+estimate`` (base is the package, the name is a module inside it) pass the
 checker. These tests pin the resolution on the AST, independent of the tree.
 """
 
@@ -35,11 +35,10 @@ def test_absolute_import_of_a_sibling_package_from_the_bare_package_is_an_edge()
     assert "protocols" in {check_layers.unit_of(t) for t in targets}
 
 
-def test_sealed_module_imported_by_name_from_its_package_is_visible():
+def test_module_imported_by_name_from_its_package_is_visible():
     file = PKG / "download" / "naming.py"
-    targets = check_layers.import_targets(file, _from_node("from bambu_cli.printables import client"))
-    assert "bambu_cli.printables.client" in targets
-    assert "bambu_cli.printables.client" in check_layers.SEALED
+    targets = check_layers.import_targets(file, _from_node("from bambu_cli.slicer import estimate"))
+    assert "bambu_cli.slicer.estimate" in targets
 
 
 def test_same_package_relative_import_stays_inside_its_unit():

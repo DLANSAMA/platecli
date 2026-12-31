@@ -10,6 +10,8 @@ from bambu_cli.contracts.base import Contract
 
 @dataclass(frozen=True)
 class AmsTray:
+    keep_none: ClassVar[frozenset[str]] = frozenset({"type", "color", "remain"})
+
     slot: int | None = None
     type: str | None = None
     color: str | None = None
@@ -20,6 +22,8 @@ class AmsTray:
 
 @dataclass(frozen=True)
 class AmsUnit:
+    keep_none: ClassVar[frozenset[str]] = frozenset({"humidity", "temp"})
+
     id: int | None = None
     humidity: int | None = None
     temp: float | None = None
@@ -28,7 +32,7 @@ class AmsUnit:
 
 @dataclass(frozen=True)
 class AmsState:
-    keep_none: ClassVar[frozenset[str]] = frozenset({"external_tray"})
+    keep_none: ClassVar[frozenset[str]] = frozenset({"active_tray", "external_tray"})
 
     active_tray: int | None = None
     units: list[AmsUnit] | None = None
@@ -70,8 +74,8 @@ class AmsChange(Contract):
     command: Literal["ams"]
     changed: bool
     #: True when the printer's report confirmed the effect; AMS commands carry
-    #: no MQTT ack, so read-back is the verification. False means sent but not
-    #: yet observed (feeding can take a while).
+    #: no MQTT ack, so read-back is the verification. An effect that is never
+    #: seen is an error envelope (exit 6, `sent: true`), not `false` here.
     applied: bool = False
     next_command: list[str] | None = None
 

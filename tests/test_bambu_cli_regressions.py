@@ -15,19 +15,21 @@ These pin four real bugs that shipped because CI only tested `scripts.bambu`:
       bambu_cli/protocols/camera.py `_grab_camera_frame_direct`.
 """
 
-import os
-import types
 import inspect
+import os
 import tempfile
-from unittest.mock import patch, MagicMock
+import types
+from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.bambu_test_base import settings_ctx
-from bambu_cli import bambu
 from bambu_cli import slicer
-from bambu_cli.protocols import ftps
 from bambu_cli.errors import BambuError
+from bambu_cli.protocols import ftps
+from bambu_cli.slicer import cmd as _slicer_cmd
+from bambu_cli.slicer import orca as _slicer_orca
+from tests.bambu_test_base import settings_ctx
+
 
 def _slice_args(tmpdir, infile):
     """A plain namespace with every attribute cmd_slice reads via getattr/args.x."""
@@ -48,6 +50,7 @@ def _slice_args(tmpdir, infile):
         json=False,
         sim=False,
     )
+
 
 def _fake_popen_factory(returncode, stdout="", stderr="", touch_path=None):
     """Return a class that stands in for subprocess.Popen and yields the given result.
@@ -77,13 +80,14 @@ def _fake_popen_factory(returncode, stdout="", stderr="", touch_path=None):
         def poll(self):
             return self.returncode
 
-        def wait(self):
+        def wait(self, timeout=None):
             return self.returncode
 
         def kill(self):
             pass
 
     return _FakePopen
+
 
 def _write_profiles(tmpdir):
     paths = {}
@@ -98,9 +102,11 @@ def _write_profiles(tmpdir):
         fh.write("{}")
     return paths
 
+
 # ---------------------------------------------------------------------------
 # (a) benign GL/thumbnail non-zero exit is treated as success; real errors fail
 # ---------------------------------------------------------------------------
+
 
 def _write_valid_3mf(path):
     """Write a minimal non-corrupt Bambu-style .3mf (zip with expected members)."""
@@ -113,6 +119,7 @@ def _write_valid_3mf(path):
         )
         zf.writestr("3D/3dmodel.model", '<?xml version="1.0"?><model></model>')
         zf.writestr("Metadata/plate_1.gcode", "; plate\nG28\n")
+
 
 def test_a_benign_gl_noise_nonzero_is_success():
     """rc=1 with GLFW/skip-thumbnail noise + a valid non-empty .3mf -> returns path."""
@@ -139,11 +146,11 @@ def test_a_benign_gl_noise_nonzero_is_success():
         # constructs under PROFILES_DIR don't exist on disk, and the produced
         # output .3mf (which we DID write) must read as present.
         with (
-            patch.object(slicer.orca.subprocess, "Popen", FakePopen),
-            patch.object(slicer.cmd, "_slicer_executable_problem", return_value=None),
-            patch.object(slicer.cmd, "_create_temp_profiles", return_value=(tmp_proc, tmp_fil)),
-            patch.object(slicer.cmd, "_create_temp_machine", return_value=tmp_mach),
-            patch.object(slicer.cmd, "_validate_slice_options", return_value=None),
+            patch.object(_slicer_orca.subprocess, "Popen", FakePopen),
+            patch.object(_slicer_cmd, "_slicer_executable_problem", return_value=None),
+            patch.object(_slicer_cmd, "_create_temp_profiles", return_value=(tmp_proc, tmp_fil)),
+            patch.object(_slicer_cmd, "_create_temp_machine", return_value=tmp_mach),
+            patch.object(_slicer_cmd, "_validate_slice_options", return_value=None),
             patch("bambu_cli.slicer.cmd.os.path.exists", return_value=True),
             patch("bambu_cli.slicer.output.os.path.exists", return_value=True),
             patch("bambu_cli.slicer.cmd.os.path.getsize", return_value=real_size),
@@ -153,6 +160,7 @@ def test_a_benign_gl_noise_nonzero_is_success():
             result = slicer.cmd_slice(args)
 
         assert result == outpath, "benign GL-noise non-zero exit should be treated as success"
+
 
 def test_a_corrupt_3mf_rejected_despite_benign_gl_noise():
     """Non-empty but corrupt/truncated .3mf must fail even with GLFW noise present."""
@@ -177,22 +185,23 @@ def test_a_corrupt_3mf_rejected_despite_benign_gl_noise():
         FakePopen = _fake_popen_factory(1, stdout="", stderr=stderr, touch_path=outpath)
 
         with (
-            patch.object(slicer.orca.subprocess, "Popen", FakePopen),
-            patch.object(slicer.cmd, "_slicer_executable_problem", return_value=None),
-            patch.object(slicer.cmd, "_create_temp_profiles", return_value=(tmp_proc, tmp_fil)),
-            patch.object(slicer.cmd, "_create_temp_machine", return_value=tmp_mach),
-            patch.object(slicer.cmd, "_validate_slice_options", return_value=None),
+            patch.object(_slicer_orca.subprocess, "Popen", FakePopen),
+            patch.object(_slicer_cmd, "_slicer_executable_problem", return_value=None),
+            patch.object(_slicer_cmd, "_create_temp_profiles", return_value=(tmp_proc, tmp_fil)),
+            patch.object(_slicer_cmd, "_create_temp_machine", return_value=tmp_mach),
+            patch.object(_slicer_cmd, "_validate_slice_options", return_value=None),
             patch("bambu_cli.slicer.cmd.os.path.exists", return_value=True),
             patch("bambu_cli.slicer.output.os.path.exists", return_value=True),
             patch("bambu_cli.slicer.cmd.os.path.getsize", return_value=4100),
             patch("bambu_cli.slicer.output.os.path.getsize", return_value=4100),
             settings_ctx(orca_slicer="/usr/bin/true", profiles_dir=tmpdir),
+            pytest.raises((SystemExit, BambuError)) as excinfo,
         ):
-            with pytest.raises((SystemExit, BambuError)) as excinfo:
-                slicer.cmd_slice(args)
+            slicer.cmd_slice(args)
 
         code = getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None))
         assert code not in (0, None), f"corrupt .3mf must exit non-zero, got {code!r}"
+
 
 def test_a_real_error_still_fails():
     """rc=1 with 'nothing to be sliced' and no .3mf -> must sys.exit non-zero."""
@@ -218,24 +227,26 @@ def test_a_real_error_still_fails():
             return path != outpath
 
         with (
-            patch.object(slicer.orca.subprocess, "Popen", FakePopen),
-            patch.object(slicer.cmd, "_slicer_executable_problem", return_value=None),
-            patch.object(slicer.cmd, "_create_temp_profiles", return_value=(tmp_proc, tmp_fil)),
-            patch.object(slicer.cmd, "_create_temp_machine", return_value=tmp_mach),
-            patch.object(slicer.cmd, "_validate_slice_options", return_value=None),
+            patch.object(_slicer_orca.subprocess, "Popen", FakePopen),
+            patch.object(_slicer_cmd, "_slicer_executable_problem", return_value=None),
+            patch.object(_slicer_cmd, "_create_temp_profiles", return_value=(tmp_proc, tmp_fil)),
+            patch.object(_slicer_cmd, "_create_temp_machine", return_value=tmp_mach),
+            patch.object(_slicer_cmd, "_validate_slice_options", return_value=None),
             patch("bambu_cli.slicer.cmd.os.path.exists", side_effect=exists_side_effect),
             patch("bambu_cli.slicer.output.os.path.exists", side_effect=exists_side_effect),
             settings_ctx(orca_slicer="/usr/bin/true", profiles_dir=tmpdir),
+            pytest.raises((SystemExit, BambuError)) as excinfo,
         ):
-            with pytest.raises((SystemExit, BambuError)) as excinfo:
-                slicer.cmd_slice(args)
+            slicer.cmd_slice(args)
 
         code = getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None))
         assert code not in (0, None), f"real slice error must exit non-zero, got {code!r}"
 
+
 # ---------------------------------------------------------------------------
 # (b) FTPS teardown uses close(), never quit()
 # ---------------------------------------------------------------------------
+
 
 class _RecordingFtp:
     """Fake ftp object that records which teardown methods were called."""
@@ -252,54 +263,63 @@ class _RecordingFtp:
     def voidcmd(self, *a, **k):
         self.calls.append("voidcmd")
 
+
 def test_b_get_ftp_client_teardown_uses_close_not_quit():
     from tests.bambu_test_base import _test_printer
 
     printer = _test_printer()
     fake = _RecordingFtp()
-    with patch.object(ftps, "_create_raw_ftp", return_value=fake):
-        with printer.get_ftp_client(timeout=5):
-            pass
+    with patch.object(ftps, "_create_raw_ftp", return_value=fake), printer.get_ftp_client(timeout=5):
+        pass
     assert "close" in fake.calls, "get_ftp_client must close the FTP connection"
     assert "quit" not in fake.calls, "get_ftp_client must NOT call the hanging quit()"
+
 
 def test_b_get_ftp_client_teardown_uses_close_not_quit_on_error():
     from tests.bambu_test_base import _test_printer
 
     printer = _test_printer()
     fake = _RecordingFtp()
-    with patch.object(ftps, "_create_raw_ftp", return_value=fake), pytest.raises(RuntimeError):
-        with printer.get_ftp_client(timeout=5):
-            raise RuntimeError("boom")
+    with (
+        patch.object(ftps, "_create_raw_ftp", return_value=fake),
+        pytest.raises(RuntimeError),
+        printer.get_ftp_client(timeout=5),
+    ):
+        raise RuntimeError("boom")
     assert "close" in fake.calls, "__exit__ on error must close the FTP connection"
     assert "quit" not in fake.calls, "__exit__ must NOT call the hanging quit()"
+
 
 # ---------------------------------------------------------------------------
 # (c) download path can resolve _record_download_success (was a NameError)
 # ---------------------------------------------------------------------------
+
 
 def test_c_record_download_success_importable():
     from bambu_cli.utils import _record_download_success
 
     assert callable(_record_download_success)
 
+
 def test_c_cmd_download_references_record_download_success_without_nameerror():
-    """The _cmd_download body must reference a *resolvable* name.
+    """The download run must reference a *resolvable* name.
 
     The original bug was a bare NameError on `_record_download_success` at runtime.
     Assert (1) the symbol appears in the function source and (2) it is importable
     exactly the way the fix imports it (function-scope import)."""
     from bambu_cli.download import downloader as downloader_mod
 
-    src = inspect.getsource(downloader_mod._cmd_download)
+    src = inspect.getsource(downloader_mod._DownloadRun._record)
     assert "_record_download_success" in src, "download path should call _record_download_success"
     ns = {}
     exec("from bambu_cli.utils import _record_download_success", ns)
     assert callable(ns["_record_download_success"])
 
+
 # ---------------------------------------------------------------------------
 # (d) snapshot prefers the direct camera grab and does NOT use Docker
 # ---------------------------------------------------------------------------
+
 
 def test_d_snapshot_uses_direct_grab_not_docker():
     from bambu_cli.commands.snapshot import cmd_snapshot as _cmd_snapshot
@@ -330,14 +350,17 @@ def test_d_snapshot_uses_direct_grab_not_docker():
             assert "docker" not in joined.lower(), f"snapshot must not call docker, saw: {cmd!r}"
         assert mock_run.call_count == 0, "direct grab path must not shell out at all"
 
+
 # ---------------------------------------------------------------------------
 # Download hardening regressions (SSRF + size limits)
 # ---------------------------------------------------------------------------
+
 
 def test_get_safe_connection_blocks_private_ip():
     """DNS resolving to a private address must be refused (SSRF guard)."""
     import socket
     import urllib.error
+
     from bambu_cli import download
 
     addr_info = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.5", 80))]
@@ -347,10 +370,12 @@ def test_get_safe_connection_blocks_private_ip():
             download._get_safe_connection("evil.example.com", 80, 5, None)
         download._dns_cache.clear()
 
+
 def test_safe_opener_has_no_default_http_handlers():
     """Every hop (including redirects) must connect via the Safe* handlers, and
     environment proxies must be disabled so validation cannot be bypassed."""
     import urllib.request
+
     from bambu_cli import download
 
     opener = download.build_safe_opener()
@@ -365,6 +390,7 @@ def test_safe_opener_has_no_default_http_handlers():
     proxy_handlers = [h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
     for handler in proxy_handlers:
         assert not handler.proxies
+
 
 def test_download_enforces_size_limit_mid_stream(tmp_path):
     """A response with no Content-Length must still be cut off at the limit."""
@@ -389,6 +415,7 @@ def test_download_enforces_size_limit_mid_stream(tmp_path):
     assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == EXIT_FILE_ERROR
     leftovers = [p for p in tmp_path.iterdir() if p.stat().st_size > 0]
     assert not leftovers, f"partial download not cleaned up: {leftovers}"
+
 
 def test_ftps_data_socket_unwrap_is_noop():
     """Bambu firmware never answers TLS close-notify on the data channel;

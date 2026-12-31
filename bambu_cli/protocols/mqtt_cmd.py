@@ -20,6 +20,10 @@ from bambu_cli.utils import get_sequence_id
 _REQUIRED_STATUS_KEYS = ("gcode_state", "mc_percent", "bed_temper", "nozzle_temper")
 TERMINAL_GCODE_STATES = frozenset({"FINISH", "FAILED", "STOP", "IDLE"})
 
+#: States in which a new print may be started. Anything else, including a state
+#: this version does not know, means "busy".
+READY_GCODE_STATES = TERMINAL_GCODE_STATES
+
 
 def decode_report(msg):
     """Parse an MQTT payload into a dict, or None for anything else.
@@ -142,12 +146,38 @@ def send_command(
         client.user_data_set({})
         publish_done = threading.Event()
         success = [False]
+        publish_failed = [False]
+        publish_error: list[Exception | None] = [None]
 
-        def on_connect(client, userdata, flags, rc, properties=None, published=published, publish_done=publish_done):
+        def on_connect(
+            client,
+            userdata,
+            flags,
+            rc,
+            properties=None,
+            published=published,
+            publish_done=publish_done,
+            publish_failed=publish_failed,
+            publish_error=publish_error,
+        ):
             if rc == 0:
                 if not published[0]:
+                    try:
+                        info = client.publish(f"device/{printer.serial}/request", payload, qos=1)
+                    except Exception as exc:
+                        logger.debug(f"MQTT publish failed: {exc}")
+                        publish_error[0] = exc
+                        publish_failed[0] = True
+                        publish_done.set()
+                        return
+                    pub_rc = getattr(info, "rc", 0)
+                    if isinstance(pub_rc, int) and not isinstance(pub_rc, bool) and pub_rc != 0:
+                        logger.debug(f"MQTT publish returned rc={pub_rc}")
+                        publish_error[0] = OSError(f"MQTT publish failed with rc={pub_rc}")
+                        publish_failed[0] = True
+                        publish_done.set()
+                        return
                     published[0] = True
-                    client.publish(f"device/{printer.serial}/request", payload, qos=1)
             else:
                 logger.error(display_safe(format_mqtt_connect_error(rc)))
                 publish_done.set()
@@ -162,11 +192,17 @@ def send_command(
         client.on_publish = on_publish
 
         acked = False
-        error = None
+        error: Exception | None = None
         try:
             _connect(printer, client)
             client.loop_start()
             acked = publish_done.wait(timeout)
+        except KeyboardInterrupt:
+            # Nothing may be re-sent, and "cancelled" would be untrue: the
+            # command has already been handed to the connection.
+            if published[0]:
+                raise _unconfirmed(timeout, interrupted=True) from None
+            raise
         except (OSError, ssl.SSLError) as e:
             tls_err = classify_tls_error(e, transport="mqtt", during_connect=not published[0])
             if tls_err is not None:
@@ -179,10 +215,12 @@ def send_command(
         # Re-check after teardown: a PUBACK (or a refusal) that landed while the
         # loop was being stopped still counts; the expired wait() result alone
         # reported an acknowledged command as unacknowledged.
-        if acked or publish_done.is_set():
+        if not publish_failed[0] and (acked or publish_done.is_set()):
             return success[0]
         if published[0]:
             raise _unconfirmed(timeout)
+        if error is None:
+            error = publish_error[0]
         if attempt < retries:
             if error is not None:
                 logger.warning(f"MQTT command attempt {attempt + 1} failed: {error}. Retrying...")
@@ -195,18 +233,24 @@ def send_command(
     return False
 
 
-def _unconfirmed(timeout):
+def _unconfirmed(timeout, *, interrupted=False):
     """The error for a command that went out without an acknowledgement."""
     from bambu_cli.errors import CommandUnconfirmed
 
     next_command = build_next_command(["status", "--json"], ctx=get_current())
     status_cmd = format_plate_command(next_command, include_json=False)
-    return CommandUnconfirmed(
-        f"The command was sent, but the printer did not acknowledge it within {timeout:g}s. "
-        f"It may already have run; check `{status_cmd}` before sending it again.",
+    why = (
+        "but you interrupted the wait for the printer's answer"
+        if interrupted
+        else f"but the printer did not acknowledge it within {timeout:g}s"
+    )
+    error = CommandUnconfirmed(
+        f"The command was sent, {why}. It may already have run; check `{status_cmd}` before sending it again.",
         extra={"sent": True, "acknowledged": False},
         next_command=next_command,
     )
+    error.interrupted = interrupted
+    return error
 
 
 def status_is_complete(data):
@@ -293,9 +337,12 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True, fresh
             status_received=status_received,
         ):
             if rc == 0:
-                client.subscribe(f"device/{printer.serial}/report")
-                push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
-                client.publish(f"device/{printer.serial}/request", push)
+                try:
+                    client.subscribe(f"device/{printer.serial}/report")
+                    push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
+                    client.publish(f"device/{printer.serial}/request", push)
+                except Exception as exc:
+                    logger.debug(f"MQTT status setup error: {exc}")
             else:
                 logger.error(display_safe(format_mqtt_connect_error(rc)))
                 connect_failed[0] = True
@@ -306,46 +353,49 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True, fresh
             if data is None or not isinstance(data.get("print"), dict):
                 return
             report = normalize_report(data["print"])
+            if not report:
+                return
             with merged_lock:
                 merged.update(report)
                 complete = status_is_complete(merged)
-            if complete or not require_complete:
+                has_data = bool(merged)
+            if complete or (not require_complete and has_data):
                 status_received.set()
 
         client.on_connect = on_connect
         client.on_message = on_message
 
+        error: Exception | None = None
         try:
             _connect(printer, client)
             client.loop_start()
-            if status_received.wait(timeout):
-                if connect_failed[0]:
-                    return None
-                with merged_lock:
-                    snapshot = dict(merged)
-                if snapshot:
-                    return snapshot
-            if attempt < retries:
-                with merged_lock:
-                    saw_partial = bool(merged)
-                if saw_partial:
-                    logger.warning(
-                        f"Printer sent only partial status on attempt {attempt + 1}. Re-requesting full state..."
-                    )
-                else:
-                    logger.warning(f"MQTT status timeout on attempt {attempt + 1}. Retrying...")
-                _sleep_fn(2**attempt)
+            status_received.wait(timeout)
         except (OSError, ssl.SSLError) as e:
             tls_err = classify_tls_error(e, transport="mqtt", during_connect=True)
             if tls_err is not None:
                 raise tls_err from e
-            if attempt < retries:
-                logger.warning(f"MQTT status attempt {attempt + 1} failed: {e}. Retrying...")
-                _sleep_fn(2**attempt)
-            else:
-                logger.error(f"MQTT status error: {e}")
+            error = e
         finally:
             _teardown_mqtt_client(client)
+
+        if connect_failed[0]:
+            return None
+        with merged_lock:
+            snapshot = dict(merged)
+        if snapshot and (not require_complete or status_is_complete(snapshot)):
+            return snapshot
+        if attempt < retries:
+            if error is not None:
+                logger.warning(f"MQTT status attempt {attempt + 1} failed: {error}. Retrying...")
+            elif snapshot:
+                logger.warning(
+                    f"Printer sent only partial status on attempt {attempt + 1}. Re-requesting full state..."
+                )
+            else:
+                logger.warning(f"MQTT status timeout on attempt {attempt + 1}. Retrying...")
+            _sleep_fn(2**attempt)
+        elif error is not None:
+            logger.error(f"MQTT status error: {error}")
 
     with merged_lock:
         partial = dict(merged)
@@ -355,10 +405,8 @@ def get_status(printer, timeout=None, retries=2, *, require_complete=True, fresh
             "Printer returned only partial status updates, never a full snapshot "
             f"(missing {', '.join(missing)}). It may be busy mid-print; retry the command.",
             detail={"missing_keys": missing, "received_keys": sorted(partial)},
-            next_command="plate status",
+            next_command=["status", "--json"],
         )
-    if partial and (not require_complete or status_is_complete(partial)):
-        return partial
     return None
 
 
@@ -380,18 +428,21 @@ def get_version(printer, timeout=5, retries=1):
         client = _factory(printer)
         client.user_data_set({})
 
-        def on_connect(client, userdata, flags, rc, properties=None):
+        def on_connect(client, userdata, flags, rc, properties=None, received=received):
             if rc == 0:
-                client.subscribe(f"device/{printer.serial}/report")
-                client.publish(
-                    f"device/{printer.serial}/request",
-                    json.dumps({"info": {"sequence_id": get_sequence_id(), "command": "get_version"}}),
-                )
+                try:
+                    client.subscribe(f"device/{printer.serial}/report")
+                    client.publish(
+                        f"device/{printer.serial}/request",
+                        json.dumps({"info": {"sequence_id": get_sequence_id(), "command": "get_version"}}),
+                    )
+                except Exception as exc:
+                    logger.debug(f"MQTT get_version setup error: {exc}")
             else:
                 logger.error(display_safe(format_mqtt_connect_error(rc)))
                 received.set()
 
-        def on_message(client, userdata, msg):
+        def on_message(client, userdata, msg, result=result, received=received):
             data = decode_report(msg)
             if data is None:
                 return
@@ -403,20 +454,21 @@ def get_version(printer, timeout=5, retries=1):
         client.on_connect = on_connect
         client.on_message = on_message
 
+        got_reply = False
         try:
             _connect(printer, client)
             client.loop_start()
-            if received.wait(timeout):
-                return result["modules"]
-            if attempt < retries:
-                _sleep_fn(2**attempt)
+            got_reply = received.wait(timeout)
         except (OSError, ssl.SSLError) as e:
             tls_err = classify_tls_error(e, transport="mqtt", during_connect=True)
             if tls_err is not None:
                 raise tls_err from e
-            if attempt < retries:
-                _sleep_fn(2**attempt)
         finally:
             _teardown_mqtt_client(client)
+
+        if got_reply or received.is_set():
+            return result["modules"]
+        if attempt < retries:
+            _sleep_fn(2**attempt)
 
     return None

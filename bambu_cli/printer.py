@@ -1,6 +1,7 @@
 import contextlib
 import logging
 import os
+import re
 import secrets
 import ssl
 import threading
@@ -42,6 +43,86 @@ def _ftp_size_errors() -> tuple[type[BaseException], ...]:
     import ftplib
 
     return ftplib.all_errors + (ssl.SSLError, TypeError, ValueError)
+
+
+# Uploads land under this name first and are renamed onto the real name once
+# the size checks out, so a failed transfer never touches an existing file.
+UPLOAD_TEMP_PREFIX = "plate-upload-"
+UPLOAD_TEMP_SUFFIX = ".part"
+# Where the old file waits while the new one takes its name, on a printer that
+# will not rename onto an existing file. Deliberately not hidden from ``files``:
+# if one is ever left behind, it is somebody's file.
+UPLOAD_ASIDE_PREFIX = "plate-replaced-"
+
+# FTP replies that mean "the server will not do this command" (as opposed to
+# a full disk or a lost login), so a plain upload under the final name may
+# still work.
+_COMMAND_REFUSED_CODES = frozenset({"500", "501", "502", "503", "504", "550", "553"})
+
+
+def is_upload_temp_name(name: str) -> bool:
+    """True for the temporary names ``upload_file`` writes before the rename."""
+    base = name.rsplit("/", 1)[-1]
+    return base.startswith(UPLOAD_TEMP_PREFIX)
+
+
+class _TempUploadUnsupported(Exception):
+    """The printer refused the temporary-name upload or the rename."""
+
+
+def _basename(path: str) -> str:
+    return path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _parse_list_line(line: str) -> tuple[str, int] | None:
+    """(name, size) from one LIST line (Unix or DOS style), else None."""
+    text = line.rstrip("\r\n")
+    parts = text.split(None, 8)
+    if len(parts) >= 9 and parts[4].isdigit():
+        return parts[8], int(parts[4])
+    parts = text.split(None, 3)
+    if len(parts) == 4 and parts[2].isdigit():
+        return parts[3], int(parts[2])
+    return None
+
+
+def _ftp_listing_errors() -> tuple[type[BaseException], ...]:
+    return _ftp_size_errors() + (AttributeError,)
+
+
+def _cleanup_partial_download(partial_fd: int | None, partial_path: str) -> None:
+    if partial_fd is not None:
+        with contextlib.suppress(OSError):
+            os.close(partial_fd)
+    with contextlib.suppress(OSError):
+        os.remove(partial_path)
+
+
+def _is_rest_perm_error(exc: BaseException) -> bool:
+    """True when an FTPS 5xx permanent error looks like a rejection of REST."""
+    msg = str(exc).strip()
+    if msg.startswith("530"):
+        return False
+    return msg[:3] in {"500", "501", "502", "504"} or re.search(r"\brest\b", msg, re.IGNORECASE) is not None
+
+
+_MISSING_DIR_WORDS = re.compile(
+    r"no such|not found|does not exist|doesn't exist|not exist|cannot find|can't find|unknown directory",
+    re.IGNORECASE,
+)
+
+
+def _is_missing_directory_reply(exc: BaseException) -> bool:
+    """True for a 550 that says "this directory is not there".
+
+    A bare ``550`` carries no text and is how the A1 generation answers. A 550
+    that names a permission or any other cause says nothing about the layout.
+    """
+    msg = str(exc).strip()
+    if not msg.startswith("550"):
+        return False
+    text = msg[3:].strip(" -:")
+    return text == "" or _MISSING_DIR_WORDS.search(text) is not None
 
 
 def _ftps_perm_error(exc: BaseException, *, operation: str, cls: type[BambuError]) -> BambuError:
@@ -98,6 +179,12 @@ class BambuPrinter:
         self.last_size_verified: bool | None = None
         self.last_upload_error: str | None = None
         self.last_upload_attempts: int = 0
+        # Whether the last upload replaced a file of the same name: True,
+        # False, or None when the printer could not say.
+        self.last_upload_replaced: bool | None = None
+        # Set once the printer has refused the temporary-name upload or the
+        # rename; later uploads on this instance go straight to the final name.
+        self._temp_upload_unsupported = False
         # Printer-side storage layout: the X1/P1 family keeps files under
         # "/model/", the A1 generation in the FTP root ("/"). Detected lazily
         # on first use (an NLST probe) and cached for the process lifetime.
@@ -115,24 +202,25 @@ class BambuPrinter:
         is a read-only directory listing. Pass an already-open FTP session as
         ``ftp`` to probe on it instead of opening a second connection. A probe
         that fails for a *transient* reason (network, TLS) must not pin the
-        layout, so it is retried on the next call; the permanent-550 result is
-        the only one cached as the root layout.
+        layout, so it is retried on the next call; only a "no such directory"
+        reply is cached as the root layout.
         """
         if self.simulation_mode:
             return FTP_MODEL_DIR
         if self._storage_layout is not None:
             return self._storage_layout
 
-        def probe(session):
-            import ftplib
+        import ftplib
 
+        def probe(session):
             try:
                 session.nlst(FTP_MODEL_DIR)
             except ftplib.error_perm as e:
-                # Bare 550 = the directory does not exist on this firmware
-                # (A1 generation); anything else (5xx with text, 4xx) is
-                # not evidence about the layout and must not be cached.
-                if str(e).strip().startswith("550"):
+                # A "no such directory" answer (bare 550 or one that says the
+                # directory is missing) = no /model/ on this firmware (A1
+                # generation). A permission or other 5xx/4xx reply is not
+                # evidence about the layout and must not be cached.
+                if _is_missing_directory_reply(e) or self._root_listing_lacks_model(session, e):
                     logger.info("Printer keeps files in the FTP root (no /model/ directory; A1-style layout).")
                     self._storage_layout = FTP_ROOT_DIR
                     return self._storage_layout
@@ -144,7 +232,15 @@ class BambuPrinter:
             return probe(ftp)
         try:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as session:
-                return probe(session)
+                try:
+                    return probe(session)
+                except ftplib.error_perm as e:
+                    logger.debug(f"Storage layout probe failed ({e}); assuming {FTP_MODEL_DIR} for this call.")
+                    return FTP_MODEL_DIR
+        except ftplib.error_perm as e:
+            exc = _ftps_perm_error(e, operation="Storage layout probe", cls=NetworkError)
+            logger.error(str(exc))
+            raise exc from e
         except _ftp_ssl_errors() as e:
             tls_err = classify_tls_error(e, transport="ftps", during_connect=True)
             if tls_err is not None:
@@ -153,6 +249,19 @@ class BambuPrinter:
             # but leave the cache unset so the next call probes again.
             logger.debug(f"Storage layout probe failed ({e}); assuming {FTP_MODEL_DIR} for this call.")
             return FTP_MODEL_DIR
+
+    @staticmethod
+    def _root_listing_lacks_model(session, exc: BaseException) -> bool:
+        """For a 550 that does not say "no such directory": True when the FTP
+        root lists entries and none of them is ``model``. Any other outcome
+        (no listing, or ``model`` is there) is not evidence about the layout."""
+        if not str(exc).strip().startswith("550"):
+            return False
+        try:
+            names = [_basename(str(n)) for n in session.nlst(FTP_ROOT_DIR)]
+        except _ftp_listing_errors():
+            return False
+        return bool(names) and "model" not in names
 
     def remote_file_path(self, filename: str, timeout: float | None = None) -> str:
         """Full FTPS path for ``filename`` under the printer's storage layout."""
@@ -253,13 +362,82 @@ class BambuPrinter:
             except _ftp_ssl_errors():
                 pass
 
+    def _listing_entry(self, ftp, remote_path: str) -> tuple[bool, int | None] | None:
+        """(exists, size) for ``remote_path`` from a directory listing.
+
+        Tries MLSD, then LIST, then NLST (which has names only, so no size).
+        None when none gives a usable listing, so callers can tell "not there"
+        from "cannot tell". An empty listing counts as unusable.
+        """
+        directory, _, name = remote_path.rpartition("/")
+        if not directory and remote_path.startswith("/"):
+            directory = "/"
+        if not name:
+            return None
+        try:
+            entries = list(ftp.mlsd(directory or ".", facts=["size", "type"]))
+            sizes = {}
+            for entry_name, facts in entries:
+                size_text = facts.get("size") if isinstance(facts, dict) else None
+                sizes[str(entry_name)] = int(size_text) if size_text is not None and str(size_text).isdigit() else None
+            if sizes:
+                return (name in sizes, sizes.get(name))
+        except _ftp_listing_errors():
+            pass
+        try:
+            lines: list[str] = []
+            ftp.retrlines(f"LIST {directory}" if directory else "LIST", lines.append)
+            parsed = [_parse_list_line(line) for line in lines if isinstance(line, str)]
+            found = dict(item for item in parsed if item)
+            if found:
+                return (name in found, found.get(name))
+        except _ftp_listing_errors():
+            pass
+        try:
+            names = [_basename(str(n)) for n in ftp.nlst(directory or ".")]
+            if names:
+                return (name in names, None)
+        except _ftp_listing_errors():
+            pass
+        return None
+
     def _probe_remote_size(self, ftp, remote_path: str) -> int | None:
-        """Best-effort remote file size lookup. Returns None if unavailable."""
+        """Best-effort remote file size: SIZE first, then a directory listing.
+
+        Returns None when the printer answers neither.
+        """
         try:
             size = ftp.size(remote_path)
-            return int(size) if size is not None else None
+            if size is not None:
+                return int(size)
         except _ftp_size_errors():
+            pass
+        entry = self._listing_entry(ftp, remote_path)
+        if entry is not None and entry[0]:
+            return entry[1]
+        return None
+
+    def _remote_exists(self, ftp, remote_path: str) -> bool | None:
+        """True/False when the printer can say whether the file exists, else None."""
+        # A refused SIZE alone proves nothing: a bare 550 is also how a printer
+        # answers "no such directory", so only a listing can say "not there".
+        try:
+            if ftp.size(remote_path) is not None:
+                return True
+        except _ftp_size_errors():
+            pass
+        entry = self._listing_entry(ftp, remote_path)
+        return entry[0] if entry is not None else None
+
+    def remote_file_exists(self, remote_path: str, timeout: float | None = None) -> bool | None:
+        """Whether ``remote_path`` exists on the printer (None = cannot tell).
+
+        Opens its own FTPS session. Network and TLS errors propagate.
+        """
+        if _has_command_injection_chars(remote_path):
             return None
+        with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp:
+            return self._remote_exists(ftp, remote_path)
 
     def _backoff_delay(self, attempt: int) -> float:
         """Exponential backoff with jitter, in seconds."""
@@ -267,12 +445,65 @@ class BambuPrinter:
         return base + secrets.SystemRandom().uniform(0, base * 0.25)
 
     def _delete_remote_quiet(self, ftp, remote_path: str) -> None:
-        import ftplib
-
         try:
             ftp.delete(remote_path)
-        except ftplib.all_errors:
+        except _ftp_ssl_os_errors():
             pass
+
+    def _delete_aside(self, ftp, aside: str) -> None:
+        """Drop the replaced file; say so when it stays behind under its temporary name."""
+        try:
+            ftp.delete(aside)
+        except _ftp_ssl_os_errors() as exc:
+            logger.warning(f"⚠️ The replaced file is still on the printer as {aside} ({exc}).")
+
+    def _cleanup_cut_overwrite(self, remote_path: str, old_size: int | None, timeout: float | None) -> None:
+        """After a direct upload that broke before its first block was confirmed.
+
+        The printer may have emptied the old file already, or never have opened
+        it. An unchanged size means it is still the old file; anything else is a
+        partial file that must not be left where it could be printed.
+        """
+        try:
+            with self.get_ftp_client(timeout=min(timeout or self.ftps_timeout, 10.0)) as ftp:
+                size = self._probe_remote_size(ftp, remote_path)
+                if size is not None and size == old_size:
+                    return
+                if size is not None and (old_size is not None or self.last_upload_replaced is False):
+                    ftp.delete(remote_path)
+                    return
+        except Exception as exc:  # noqa: BLE001 -- cleanup must not mask the real error
+            logger.debug(f"Could not check {remote_path} on the printer: {exc}")
+        logger.warning(f"⚠️ {remote_path} on the printer may be incomplete. Do not print it; upload it again.")
+
+    def _cleanup_remote(self, remote_path: str, timeout: float | None) -> None:
+        """Best-effort delete on a fresh short-lived session (the upload's own
+        control channel may be mid-transfer or dead). Never raises."""
+        try:
+            with self.get_ftp_client(timeout=min(timeout or self.ftps_timeout, 10.0)) as ftp:
+                self._delete_remote_quiet(ftp, remote_path)
+        except Exception as exc:  # noqa: BLE001 -- cleanup must not mask the real error
+            logger.debug(f"Could not remove {remote_path} from the printer: {exc}")
+
+    def _put_back(self, aside: str, remote_path: str, timeout: float | None) -> None:
+        """Give the old file its name back after an upload that did not finish.
+
+        Only a second Ctrl-C escapes, after the message that names the file.
+        """
+        try:
+            with self.get_ftp_client(timeout=min(timeout or self.ftps_timeout, 10.0)) as ftp:
+                ftp.rename(aside, remote_path)
+        except BaseException as exc:  # noqa: BLE001 -- must not mask the real error
+            reason = exc if str(exc) else type(exc).__name__
+            logger.warning(f"⚠️ The file that was being replaced may still be on the printer as {aside} ({reason}).")
+            if not isinstance(exc, Exception):
+                raise
+
+    @staticmethod
+    def _temp_remote_path(remote_path: str) -> str:
+        directory = remote_path.rpartition("/")[0]
+        prefix = f"{directory}/" if "/" in remote_path else ""
+        return f"{prefix}{UPLOAD_TEMP_PREFIX}{secrets.token_hex(6)}{UPLOAD_TEMP_SUFFIX}"
 
     def upload_file(
         self,
@@ -283,127 +514,324 @@ class BambuPrinter:
         on_resume=None,
         sleep=None,
     ) -> bool:
-        """Upload a file via FTPS as a verified state machine: (fresh|probe) -> (resume|restart) -> transfer -> verify."""
-        # Resolve the default at call time, not definition time, so a patched
-        # time.sleep takes effect (a default bound at import costs real seconds).
-        import ftplib
+        """Upload a file via FTPS as a verified state machine.
 
+        The bytes go to a temporary name next to ``remote_path``. Once the
+        size checks out, the temporary file is renamed onto the final name, so
+        a failed or interrupted transfer never damages an existing file. If
+        the printer refuses the temporary name or the rename, the upload falls
+        back to writing the final name directly (remembered for this printer
+        instance); only then can a connection lost mid-transfer cost the old file.
+
+        Sets ``last_size_verified`` (None until checked), ``last_upload_replaced``
+        and ``last_upload_error``.
+        """
         sleep = sleep or time.sleep
         self.last_upload_error = None
         self.last_upload_attempts = 0
+        self.last_size_verified = None
+        self.last_upload_replaced = None
         if _has_command_injection_chars(remote_path):
             self.last_upload_error = f"unsafe remote path {remote_path!r}"
             logger.error(f"Upload failed: unsafe remote path {remote_path!r}")
             return False
+        if not self._temp_upload_unsupported:
+            try:
+                return self._upload_attempts(
+                    local_path,
+                    remote_path,
+                    self._temp_remote_path(remote_path),
+                    timeout,
+                    progress_callback,
+                    on_resume,
+                    sleep,
+                    probe_existing=True,
+                )
+            except _TempUploadUnsupported as why:
+                logger.warning(f"Printer does not accept a temporary upload name ({why}); uploading directly instead.")
+                self._temp_upload_unsupported = True
+                if on_resume:
+                    on_resume(0)
+        return self._upload_attempts(
+            local_path,
+            remote_path,
+            None,
+            timeout,
+            progress_callback,
+            on_resume,
+            sleep,
+            probe_existing=self.last_upload_replaced is None,
+        )
+
+    def _upload_attempts(
+        self,
+        local_path: str,
+        remote_path: str,
+        temp_path: str | None,
+        timeout: float | None,
+        progress_callback,
+        on_resume,
+        sleep,
+        *,
+        probe_existing: bool,
+    ) -> bool:
+        """One pass of the retry loop. ``temp_path`` None = write ``remote_path`` directly."""
+        import ftplib
+
+        work = temp_path or remote_path
         filesize = os.path.getsize(local_path)
         max_retries = 3
         uploaded_bytes = 0
         attempted_transfer = False
+        rest_supported = True
+        transfer_done = False  # every byte is in ``work``
+        rename_sent = False  # RNFR/RNTO was issued on some connection
+        aside: list[str] = []  # where the old file was moved, once it was
+        sent_any = False  # a data block really left this machine
+        maybe_opened = False  # the printer may have started writing ``work``
+        old_size: int | None = None  # what a direct upload is about to overwrite
+        finished = False
+        skip_cleanup = False
 
-        for attempt in range(max_retries + 1):
-            try:
-                with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp:
-                    if attempt == 0:
-                        self._delete_remote_quiet(ftp, remote_path)
-                    with open(local_path, "rb") as f:
-                        if uploaded_bytes > 0:
-                            logger.info(f"🔄 Resuming from {uploaded_bytes // 1024}KB...")
-                            if on_resume:
-                                on_resume(uploaded_bytes)
-                            f.seek(uploaded_bytes)
-                        attempted_transfer = True
-                        ftp.storbinary(
-                            f"STOR {remote_path}",
-                            f,
-                            blocksize=1048576,
-                            rest=uploaded_bytes if uploaded_bytes > 0 else None,
-                            callback=progress_callback,
-                        )
+        def _count(block):
+            nonlocal sent_any
+            sent_any = True
+            if progress_callback is not None:
+                progress_callback(block)
 
-                    # Transfer completed without raising; verify before trusting it.
-                    remote_size = self._probe_remote_size(ftp, remote_path)
-                    if remote_size is None:
-                        # Server doesn't support SIZE (or it failed) after a successful STOR.
-                        # Don't turn flaky SIZE support into a new failure mode.
-                        logger.warning(f"⚠️ Could not verify remote size for {remote_path}; assuming upload succeeded.")
-                        self.last_size_verified = False
+        try:
+            for attempt in range(max_retries + 1):
+                try:
+                    with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp:
+                        if attempt == 0 and probe_existing:
+                            self.last_upload_replaced = self._remote_exists(ftp, remote_path)
+                        if not transfer_done:
+                            with open(local_path, "rb") as f:
+                                if uploaded_bytes > 0:
+                                    logger.info(f"🔄 Resuming from {uploaded_bytes // 1024}KB...")
+                                    f.seek(uploaded_bytes)
+                                if attempt > 0 and on_resume:
+                                    on_resume(uploaded_bytes)
+                                overwriting = temp_path is None and self.last_upload_replaced is not False
+                                if overwriting and not attempted_transfer:
+                                    old_size = self._probe_remote_size(ftp, remote_path)
+                                attempted_transfer = True
+                                opened_before, maybe_opened = maybe_opened, True
+                                try:
+                                    ftp.storbinary(
+                                        f"STOR {work}",
+                                        f,
+                                        blocksize=1048576,
+                                        rest=uploaded_bytes if uploaded_bytes > 0 else None,
+                                        callback=_count,
+                                    )
+                                except ftplib.error_perm as e:
+                                    if not sent_any:
+                                        maybe_opened = opened_before  # this STOR was refused
+                                    if uploaded_bytes > 0 and _is_rest_perm_error(e):
+                                        logger.warning(
+                                            f"⚠️ Printer rejected FTPS resume ({e}); restarting upload from byte 0..."
+                                        )
+                                        rest_supported = False
+                                        self._delete_remote_quiet(ftp, work)
+                                        uploaded_bytes = 0
+                                        if on_resume:
+                                            on_resume(0)
+                                        f.seek(0)
+                                        ftp.storbinary(
+                                            f"STOR {work}",
+                                            f,
+                                            blocksize=1048576,
+                                            rest=None,
+                                            callback=_count,
+                                        )
+                                    else:
+                                        raise
+                            transfer_done = True
+
+                        # Transfer completed without raising; verify before trusting it.
+                        remote_size = self._probe_remote_size(ftp, work)
+                        if remote_size is None and rename_sent:
+                            # An earlier connection may have lost the rename reply
+                            # after the rename happened: the temporary name is gone
+                            # and the final name holds the full file.
+                            landed = self._probe_remote_size(ftp, remote_path)
+                            if landed == filesize:
+                                for old in aside:
+                                    self._delete_aside(ftp, old)
+                                self.last_size_verified = True
+                                self.last_upload_error = None
+                                finished = True
+                                return True
+                        if remote_size is None:
+                            # SIZE and listings both unavailable after a successful STOR.
+                            # Don't turn flaky SIZE support into a new failure mode, but
+                            # say so: callers must not treat the file as proven.
+                            logger.warning(
+                                f"⚠️ Could not verify remote size for {remote_path}; "
+                                "assuming upload succeeded. The file is not proven complete."
+                            )
+                            self.last_size_verified = False
+                        elif remote_size == filesize:
+                            self.last_size_verified = True
+                        else:
+                            # Sizes disagree even though STOR didn't raise; treat as a failed
+                            # attempt and retry rather than declaring success on garbage data.
+                            logger.warning(
+                                f"⚠️ Upload attempt {attempt + 1} failed: size mismatch "
+                                f"(remote {remote_size}, expected {filesize})"
+                            )
+                            transfer_done = False
+                            if remote_size < filesize and rest_supported:
+                                uploaded_bytes = remote_size
+                            else:
+                                # Impossible state (remote larger than local) or REST unsupported; restart from zero.
+                                self._delete_remote_quiet(ftp, work)
+                                uploaded_bytes = 0
+                            if attempt < max_retries:
+                                delay = self._backoff_delay(attempt)
+                                logger.info(f"   Retrying in {delay:.1f}s...")
+                                sleep(delay)
+                                continue
+                            self.last_upload_attempts = attempt + 1
+                            self.last_upload_error = f"size mismatch (remote {remote_size}, expected {filesize})"
+                            self.last_size_verified = False
+                            logger.error(f"Upload failed: size mismatch after {max_retries + 1} attempts")
+                            return False
+
+                        if temp_path is not None:
+                            rename_sent = True
+                            self._finish_rename(ftp, temp_path, remote_path, aside)
+                        self.last_upload_error = None
+                        finished = True
                         return True
-                    if remote_size == filesize:
-                        self.last_size_verified = True
-                        return True
-
-                    # Sizes disagree even though STOR didn't raise; treat as a failed
-                    # attempt and retry rather than declaring success on garbage data.
-                    logger.warning(
-                        f"⚠️ Upload attempt {attempt + 1} failed: size mismatch (remote {remote_size}, expected {filesize})"
-                    )
-                    if remote_size < filesize:
-                        uploaded_bytes = remote_size
-                    else:
-                        # Impossible state (remote larger than local); restart from zero.
-                        self._delete_remote_quiet(ftp, remote_path)
-                        uploaded_bytes = 0
+                except _TempUploadUnsupported:
+                    raise
+                except ftplib.error_perm as e:
+                    # Permanent errors (530 bad access code, 550 permission denied)
+                    # will not succeed on retry; fail fast with a structured error.
+                    self.last_upload_attempts = attempt + 1
+                    self.last_upload_error = str(e)
+                    exc = _ftps_perm_error(e, operation="Upload", cls=UploadError)
+                    if isinstance(exc, AuthError):
+                        skip_cleanup = True
+                    elif (
+                        temp_path is not None
+                        and not transfer_done
+                        and uploaded_bytes == 0
+                        and not sent_any
+                        and str(e).strip()[:3] in _COMMAND_REFUSED_CODES
+                    ):
+                        raise _TempUploadUnsupported(str(e).strip() or "STOR refused") from e
+                    logger.error(str(exc))
+                    raise exc from e
+                except _ftp_ssl_errors() as e:
+                    self.last_upload_attempts = attempt + 1
+                    self.last_upload_error = str(e)
+                    tls_err = classify_tls_error(e, transport="ftps", during_connect=not attempted_transfer)
+                    if tls_err is not None:
+                        skip_cleanup = True
+                        raise tls_err from e
                     if attempt < max_retries:
+                        logger.warning(f"⚠️ Upload attempt {attempt + 1} failed: {e}")
+                        # Probe remote size to decide whether to resume, restart, or shortcut.
+                        try:
+                            probe_timeout = min(timeout or self.ftps_timeout, self.ftps_timeout)
+                            with self.get_ftp_client(timeout=probe_timeout) as ftp_check:
+                                remote_size = self._probe_remote_size(ftp_check, work)
+                                if temp_path is None and not sent_any:
+                                    # Whatever has the final name now is the old file:
+                                    # do not trust it, resume onto it or delete it.
+                                    uploaded_bytes = 0
+                                elif remote_size is not None:
+                                    if remote_size == filesize:
+                                        if attempted_transfer:
+                                            if temp_path is None:
+                                                logger.info(
+                                                    f"✅ Uploaded {remote_path} ({filesize // 1024}KB, verified remotely)"
+                                                )
+                                                self.last_size_verified = True
+                                                self.last_upload_error = None
+                                                finished = True
+                                                return True
+                                            # All bytes are in the temporary file; the
+                                            # next connection renames it.
+                                            transfer_done = True
+                                            continue
+                                        # Same-size remote file but we haven't actually
+                                        # transferred anything yet this run: don't trust
+                                        # a stale file; restart the transfer from zero.
+                                        self._delete_remote_quiet(ftp_check, work)
+                                        uploaded_bytes = 0
+                                    elif remote_size > filesize:
+                                        # Impossible state; restart from zero.
+                                        self._delete_remote_quiet(ftp_check, work)
+                                        uploaded_bytes = 0
+                                        transfer_done = False
+                                    else:
+                                        transfer_done = False
+                                        if rest_supported:
+                                            uploaded_bytes = remote_size
+                                        else:
+                                            self._delete_remote_quiet(ftp_check, work)
+                                            uploaded_bytes = 0
+                        except _ftp_ssl_errors() as probe_exc:
+                            probe_tls = classify_tls_error(probe_exc, transport="ftps", during_connect=True)
+                            if probe_tls is not None:
+                                skip_cleanup = True
+                                raise probe_tls from probe_exc
                         delay = self._backoff_delay(attempt)
                         logger.info(f"   Retrying in {delay:.1f}s...")
                         sleep(delay)
                         continue
-                    else:
-                        self.last_upload_attempts = attempt + 1
-                        self.last_upload_error = f"size mismatch (remote {remote_size}, expected {filesize})"
-                        logger.error(f"Upload failed: size mismatch after {max_retries + 1} attempts")
-                        return False
-            except ftplib.error_perm as e:
-                # Permanent errors (530 bad access code, 550 permission denied)
-                # will not succeed on retry; fail fast with a structured error.
-                self.last_upload_attempts = attempt + 1
-                self.last_upload_error = str(e)
-                exc = _ftps_perm_error(e, operation="Upload", cls=UploadError)
-                logger.error(str(exc))
-                raise exc from e
-            except _ftp_ssl_errors() as e:
-                self.last_upload_attempts = attempt + 1
-                self.last_upload_error = str(e)
-                tls_err = classify_tls_error(e, transport="ftps", during_connect=not attempted_transfer)
-                if tls_err is not None:
-                    raise tls_err from e
-                if attempt < max_retries:
-                    logger.warning(f"⚠️ Upload attempt {attempt + 1} failed: {e}")
-                    # Probe remote size to decide whether to resume, restart, or shortcut.
-                    try:
-                        with self.get_ftp_client(timeout=5) as ftp_check:
-                            remote_size = self._probe_remote_size(ftp_check, remote_path)
-                            if remote_size is not None:
-                                if remote_size == filesize:
-                                    if attempted_transfer:
-                                        logger.info(
-                                            f"✅ Uploaded {remote_path} ({filesize // 1024}KB, verified remotely)"
-                                        )
-                                        self.last_size_verified = True
-                                        return True
-                                    # Same-size remote file but we haven't actually
-                                    # transferred anything yet this run (e.g. the
-                                    # attempt-0 delete failed silently) — don't trust
-                                    # a stale file; restart the transfer from zero.
-                                    self._delete_remote_quiet(ftp_check, remote_path)
-                                    uploaded_bytes = 0
-                                elif remote_size > filesize:
-                                    # Impossible state; restart from zero.
-                                    self._delete_remote_quiet(ftp_check, remote_path)
-                                    uploaded_bytes = 0
-                                else:
-                                    uploaded_bytes = remote_size
-                    except _ftp_ssl_errors() as probe_exc:
-                        probe_tls = classify_tls_error(probe_exc, transport="ftps", during_connect=True)
-                        if probe_tls is not None:
-                            raise probe_tls from probe_exc
-                    delay = self._backoff_delay(attempt)
-                    logger.info(f"   Retrying in {delay:.1f}s...")
-                    sleep(delay)
-                else:
                     logger.error(f"Upload failed: {e}")
-                    return False
-        return False
+            return False
+        finally:
+            try:
+                if not finished and aside:
+                    self._put_back(aside[0], remote_path, timeout)
+            finally:
+                if not finished and attempted_transfer and not skip_cleanup:
+                    if temp_path is not None or sent_any:
+                        self._cleanup_remote(work, timeout)
+                    elif maybe_opened:
+                        self._cleanup_cut_overwrite(work, old_size, timeout)
+
+    def _finish_rename(self, ftp, temp_path: str, remote_path: str, aside: list[str]) -> None:
+        """Move the finished temporary file onto its final name.
+
+        A printer that will not rename onto an existing file gets the old file
+        moved aside first (recorded in ``aside`` before it is asked, so an
+        interruption can put it back) and deleted only after the new one has the
+        name. Raises ``_TempUploadUnsupported`` when renaming does not work.
+        """
+        import ftplib
+
+        def rename(source: str, target: str) -> ftplib.error_perm | None:
+            try:
+                ftp.rename(source, target)
+            except ftplib.error_perm as e:
+                if str(e).strip().startswith("530"):
+                    raise
+                return e
+            return None
+
+        refused = rename(temp_path, remote_path)
+        if refused is not None and self.last_upload_replaced is not False:
+            directory = remote_path.rpartition("/")[0]
+            prefix = f"{directory}/" if "/" in remote_path else ""
+            name = f"{UPLOAD_ASIDE_PREFIX}{secrets.token_hex(3)}-{remote_path.rpartition('/')[2]}"
+            first_try = not aside
+            if first_try:
+                aside.append(prefix + name)
+            if rename(remote_path, aside[0]) is None:
+                refused = rename(temp_path, remote_path)
+            elif first_try:
+                aside.clear()  # refused: the old file still has its name
+        if refused is not None:
+            raise _TempUploadUnsupported(str(refused).strip() or "rename refused")
+        for old in aside:
+            self._delete_aside(ftp, old)
 
     def download_file(
         self, remote_path: str, local_path: str, timeout: float | None = None, progress_callback=None
@@ -427,10 +855,20 @@ class BambuPrinter:
         partial_fd, partial_path = tempfile.mkstemp(
             prefix=f".{os.path.basename(local_path) or 'download'}.", suffix=".part", dir=directory
         )
+        started_transfer = False
         try:
             with self.get_ftp_client(timeout=timeout or self.ftps_timeout) as ftp, os.fdopen(partial_fd, "wb") as f:
                 partial_fd = None  # ownership transferred to the file object
-                ftp.retrbinary(f"RETR {remote_path}", f.write, blocksize=1048576)
+                started_transfer = True
+                if progress_callback is not None:
+
+                    def _write_chunk(chunk: bytes) -> None:
+                        f.write(chunk)
+                        progress_callback(len(chunk))
+
+                    ftp.retrbinary(f"RETR {remote_path}", _write_chunk, blocksize=1048576)
+                else:
+                    ftp.retrbinary(f"RETR {remote_path}", f.write, blocksize=1048576)
                 # Flush before sizing so getsize reflects all written bytes.
                 f.flush()
                 remote_size = self._probe_remote_size(ftp, remote_path)
@@ -451,20 +889,18 @@ class BambuPrinter:
                 self.last_size_verified = True
             return True
         except BambuError:
-            if partial_fd is not None:  # pragma: no cover -- fd not yet transferred
-                with contextlib.suppress(OSError):
-                    os.close(partial_fd)
-            with contextlib.suppress(OSError):
-                os.remove(partial_path)
+            _cleanup_partial_download(partial_fd, partial_path)
             raise
         except _ftp_ssl_os_errors() as e:
+            _cleanup_partial_download(partial_fd, partial_path)
+            tls_err = classify_tls_error(e, transport="ftps", during_connect=not started_transfer)
+            if tls_err is not None:
+                raise tls_err from e
             logger.error(f"Download failed: {e}")
-            if partial_fd is not None:  # pragma: no cover -- fd not yet transferred
-                with contextlib.suppress(OSError):
-                    os.close(partial_fd)
-            with contextlib.suppress(OSError):
-                os.remove(partial_path)
             return False
+        except BaseException:
+            _cleanup_partial_download(partial_fd, partial_path)
+            raise
 
     def delete_file(self, remote_path: str, timeout: float | None = None) -> bool:
         """Delete a file from the printer via FTPS."""

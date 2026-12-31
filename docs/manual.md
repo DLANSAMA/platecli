@@ -81,6 +81,18 @@ plate config remove <name> --confirm  # remove a named printer profile
 plate doctor                     # connectivity + cert-pin check (add -v for the LAN IP and full fingerprint)
 ```
 
+Setup keeps your old config safe. Before it replaces a config that changed or
+cannot be read, it saves a dated copy (`config.json.bak-<date>`, mode 0600) and
+says where. A readable copy leaves out inline access codes; a copy of an unreadable
+file is exact, so it may hold the code. If you point setup at a different printer
+(a new serial), the settings tied to the old one (camera stream URL, ports,
+container, certificate pin) are reset and setup lists them. The same printer at a
+new IP keeps them. Non-interactive setup reads the printer's certificate once
+(3 seconds at most), pins it, and prints it (short form, then in full; also
+`cert_fingerprint` in `--json`). If the printer cannot be reached, setup still
+finishes and warns that no pin was stored. An access code given on the command line
+goes into a mode-0600 file next to `config.json`, not into `config.json`.
+
 ### Multiple printers
 
 To manage more than one printer, pass `--printer <name>` to `plate setup`. Adding a named profile automatically migrates an existing single-printer `config.json` into the multi-printer `printers` mapping (preserving your existing printer as `default`) without touching your access-code files:
@@ -95,6 +107,8 @@ PLATE_PRINTER=office plate status  # or target via environment variable
 plate config show --printer garage # show redacted effective config for "garage"
 plate config remove office --confirm  # remove a profile (requires --confirm)
 ```
+
+`config remove` also deletes the profile's `access_code` / `access_code_<name>` file when it sits next to `config.json` and no other profile uses it. A secret file you placed elsewhere is never deleted. Removing the last profile leaves your shared settings (such as the slicer path) and no `printers` entry.
 
 Target resolution precedence: `--printer <name>` > `PLATE_PRINTER` > `default_printer` in `config.json` > the sole profile when only one exists. If you remove the active `default_printer` while two or more profiles remain, `default_printer` is cleared so subsequent commands require `--printer <name>`, `PLATE_PRINTER`, or `plate config use <name>`.
 
@@ -135,7 +149,10 @@ names, camera type and print-start format come from OrcaSlicer 2.5.2's
 profiles and from the open-source ha-bambulab and Bambuddy clients, not from
 hardware, so treat them as unverified. `plate setup --model` also accepts
 `A1 mini`, `X1 Carbon` and `H2D Pro` as spellings. A model that is not in the
-table is refused for slicing rather than guessed.
+table is refused for slicing and printing rather than guessed. So is a missing
+`model`: with none set, `slice`, `job`, `send`, `print`, `go` and `tui` stop with a
+config error and tell you to run `plate setup --model <MODEL>`. `status`,
+`files`, `upload`, `pause` and the like keep working. `--sim` uses a P1P.
 
 The 2025 printers (P2S, H2S, A2L, H2D, H2D Pro, H2C, X2D) have no profiles in
 OrcaSlicer older than 2.5.0. With an older OrcaSlicer, `plate preflight` and
@@ -301,7 +318,7 @@ If slicing still fails, see
 ```bash
 # Guided: paste a link, answer a few questions, print (asks before starting)
 plate go
-plate go "https://www.printables.com/model/3161-3d-benchy"
+plate go "https://example.com/files/benchy.stl"
 
 # Read-only: check connectivity and printer state (safe, no printer state changes)
 plate status
@@ -314,7 +331,7 @@ For programmatic checks, `plate --json --version` emits JSON version details.
 # Scripted full workflow: download, slice, upload, and START A PHYSICAL PRINT.
 # --confirm is what starts the print; without it job/send still download,
 # slice, and upload, then exit 0 with "status": "uploaded_not_printed".
-plate job "https://www.printables.com/model/3161-3d-benchy" --confirm --json
+plate job "https://example.com/files/benchy.stl" --confirm --json
 ```
 
 ## Guided mode (plate go)
@@ -323,14 +340,14 @@ plate job "https://www.printables.com/model/3161-3d-benchy" --confirm --json
 
 ```bash
 plate go                                                   # prompts for everything
-plate go "https://www.printables.com/model/3161-3d-benchy" # skips the first prompt
+plate go "https://example.com/files/benchy.stl"            # skips the first prompt
 ```
 
 Bare `plate` (no subcommand) on an interactive terminal launches the same wizard. This is a convenience for people who just installed `plate` and typed it to see what happens; it only triggers when **both** stdin and stdout are TTYs and `--json` was not passed. In every non-interactive context — CI, pipes, `subprocess`, `plate | less`, or with `--json` — bare `plate` keeps its previous behavior: print help to stderr and exit `5`.
 
 The wizard walks these steps:
 
-1. **Source** — paste a Printables page, a direct STL/3MF/ZIP link, or a local file path (re-prompts on a bad URL, up to three tries).
+1. **Source** — paste a direct STL/3MF/ZIP link or a local file path (re-prompts on a bad URL, up to three tries). If you paste a link to a model-sharing site, `go` says it does not download from there, offers to open the page in your browser (only if you say yes), then asks for the path of the file you downloaded.
 2. **Printer** — shows the configured printer and asks you to confirm it. If no printer is configured yet, it offers to run `plate setup` for you first.
 3. **Material** — `PLA` / `PETG` / `ABS` / `TPU`. Each preset carries the correct nozzle and bed temperatures. If your printer has an AMS, the currently-loaded filament is detected and offered as the default (marked *(detected in AMS)*); if that read fails for any reason, it falls back to `PLA` without slowing you down.
 4. **Quality** — `draft` / `standard` / `fine` (mapping to OrcaSlicer's 0.28 / 0.20 / 0.12 mm profiles). The 2025 printers have no 0.28 mm preset, so `draft` picks the coarsest of the 0.28 and 0.24 mm presets the model has, which is 0.24 mm there. Their 0.12 mm preset is called "High Quality" (the H2D and H2D Pro call it "Fine"); `plate` finds a preset by its layer height.
@@ -419,8 +436,14 @@ plate status --monitor --json
 
 ```json
 {"event":"update","command":"status","gcode_state":"RUNNING","mc_percent":42,"layer_num":50,"total_layer_num":200,"mc_remaining_time":33,"nozzle_temper":220,"nozzle_target_temper":220,"bed_temper":60,"bed_target_temper":60,"gcode_file":"model.gcode"}
-{"event":"terminal","command":"status","gcode_state":"FINISH","mc_percent":100,"layer_num":200,"total_layer_num":200,"mc_remaining_time":0,"nozzle_temper":38,"nozzle_target_temper":0,"bed_temper":31,"bed_target_temper":0,"gcode_file":"model.gcode"}
+{"event":"terminal","command":"status","gcode_state":"FINISH","mc_percent":100,"layer_num":200,"total_layer_num":200,"mc_remaining_time":0,"nozzle_temper":38,"nozzle_target_temper":0,"bed_temper":31,"bed_target_temper":0,"gcode_file":"model.gcode","job_seen":true}
 ```
+
+The command's exit code is the print's outcome: `0` when it finished, `4` when it
+ended as `FAILED` or `STOP` or went idle without finishing, `5` when you stop watching
+with Ctrl-C, and `2` when the connection was lost for a minute. If
+no print is running it waits 20 seconds for one to start, then ends with
+`"job_seen": false` in the `terminal` event.
 
 Each line is a self-contained JSON object, so an agent can consume the stream
 incrementally and stop once it sees `"event":"terminal"`. Pair with `--sim` to
@@ -431,16 +454,16 @@ exercise the exact event shape without a printer. Schema: [`docs/schemas/status_
 `plate snapshot` captures a JPEG image from the printer camera and saves it locally.
 
 ```bash
-plate snapshot                          # saves printer_snapshot.jpg
+plate snapshot                          # saves printer_snapshot.jpg (or printer_snapshot_<UTC>.jpg if that exists)
 plate snapshot --output my_photo.jpg    # explicit output path
 plate snapshot --unique                 # saves printer_snapshot_20260724T191530Z.jpg
 plate snapshot --unique --output cam.jpg  # saves cam_20260724T191530Z.jpg
 plate snapshot --json                   # machine-readable result
 ```
 
-Every `--json` response includes `captured_at` (ISO-8601 UTC timestamp) and `sha256` (hex digest of the JPEG bytes). Agents should compare these fields across captures to confirm a fresh frame was received before sending the image to a user. Use `--unique` when taking repeated snapshots — it inserts a UTC timestamp into the filename so successive captures never silently overwrite each other.
+Every `--json` response includes `captured_at` (ISO-8601 UTC timestamp) and `sha256` (hex digest of the JPEG bytes). Agents should compare these fields across captures to confirm a fresh frame was received before sending the image to a user. Without `--output`, an existing `printer_snapshot.jpg` is never replaced: the new capture gets a UTC timestamp in its name instead. An explicit `--output` replaces that file. `--unique` always adds the timestamp.
 
-P1, A1 and A2L cameras are captured directly over TLS port 6000 — no extra software. X1, P2S, H2 and X2D cameras stream RTSP and need the Docker streamer, which is **opt-in** (`camera_allow_streamer` or `--allow-camera-streamer`) because it does not honour `cert_fingerprint`. A failed direct grab aborts unless you opt in. The H2 series (H2S, H2D, H2D Pro, H2C) also needs **LAN Only Liveview** turned on in the printer's LAN settings, or the camera does not answer. `camera_port` defaults to loopback-only (`127.0.0.1:1985:1984`); set it to `0.0.0.0:1985:1984` only if you deliberately want the unauthenticated feed on the LAN.
+P1, A1 and A2L cameras are captured directly over TLS port 6000 — no extra software. X1, P2S, H2 and X2D cameras stream RTSP and need the Docker streamer, which is **opt-in** (`camera_allow_streamer` or `--allow-camera-streamer`) because it does not honour `cert_fingerprint`. A failed direct grab aborts unless you opt in. The H2 series (H2S, H2D, H2D Pro, H2C) also needs **LAN Only Liveview** turned on in the printer's LAN settings, or the camera does not answer. `plate` passes the access code to the streamer container as the `PRINTER_ACCESS_CODE` environment variable and never on the command line, so it does not show in the process list. `docker inspect` on that container still shows the value, so treat the Docker daemon as trusted. `camera_port` defaults to loopback-only (`127.0.0.1:1985:1984`); set it to `0.0.0.0:1985:1984` only if you deliberately want the unauthenticated feed on the LAN.
 
 ## Global flags
 
@@ -455,7 +478,7 @@ P1, A1 and A2L cameras are captured directly over TLS port 6000 — no extra sof
 
 ## Slicing & AMS
 
-`slice` accepts common mesh formats in the precedence order STL > STEP/STP > OBJ > 3MF > G-code. It decides which way up the model prints, and shows you, before OrcaSlicer runs; see [Orientation](#orientation-how-the-model-sits-on-the-plate). When mapping filaments to AMS slots, mapping arguments take zero-or-positive slot indexes.
+`slice` accepts common mesh formats in the precedence order STL > STEP/STP > OBJ > 3MF > G-code. It decides which way up the model prints, and shows you, before OrcaSlicer runs; see [Orientation](#orientation-how-the-model-sits-on-the-plate). The result is written as `<name>_sliced.3mf` for an STL, and as `<name>_<type>_sliced.3mf` for any other source (`part_step_sliced.3mf`, `part_3mf_x2_sliced.3mf` with `--copies 2`), so `part.stl` and `part.step` do not overwrite each other. `--filament` matches whole words, so `PET` does not pick a PETG profile. A bare material such as `PLA` or `PETG` means its Basic profile; a name that fits several different profiles (`TPU`) is refused with the choices listed. `--quality` takes a layer height in steps of 0.01 mm (`0.125` is refused, not rounded). If `--copies` does not fit on one plate, the slice says how many plates it made, because a print runs one plate at a time. When mapping filaments to AMS slots, mapping arguments take zero-or-positive slot indexes.
 
 To decide that mapping, read what is actually loaded first: `plate status`
 shows each AMS unit's trays (filament type, colour, and remaining %), labelled the way the printer and Bambu Studio label them (`AMS A`, trays `A1` to `A4`), and
@@ -503,7 +526,9 @@ Without it the A1 (01.05.00.00) silently ignores the setting.
 `ams change` tells the printer to feed another slot (the `ams_change_filament`
 command Bambu Studio sends). Because filament moves it requires `--confirm`,
 like pause/resume. `--temp` pre-heats the nozzle for the new filament; without
-it the printer feeds at the current nozzle temperature. On the tested A1
+it the printer feeds at the nozzle's current target, and a target that is off or
+below what the filament needs is refused, because feeding cold grinds it. If that
+slot is already the active one, nothing is sent. On the tested A1
 (01.05.00.00) the command was accepted while idle-printing could not be
 exercised end-to-end; during a runout pause the firmware ignored it — the
 A1's own pause screen is the reliable path for a mid-print switch after a
@@ -519,13 +544,14 @@ spool** — same filament type, nearest colour — feeds it, and resumes printin
 the slot choice is the firmware's, not an argument. Verified live on the A1
 with a BMCU (a community AMS Lite clone; the printer reports it as an AMS
 Lite): a runout-paused print at 81% resumed on another slot's PLA and finished.
-The `--json` payload reports `"resumed": true` and `"applied"` — true when the
-read-back saw the print running again (feeding takes a while; `false` means
-sent but not yet observed, e.g. when no backup spool matches).
+The `--json` payload reports `"resumed"` and `"applied"`, both true when the
+read-back saw the print running again. If it does not, for example because no
+backup spool matches, the command exits `6`. It is refused (exit `4`) unless the
+printer is paused.
 
 AMS commands get no MQTT acknowledgement, so plate verifies them by reading
-the tray state back (`"applied": true` in the `--json` payload); `false` means
-sent but not yet seen in the printer's report — check `plate ams status`.
+the tray state back (`"applied": true` in the `--json` payload). When the change
+never shows, the command exits `6`: it was sent, but check `plate ams status`.
 
 These commands follow the shape Bambu Studio sends and are verified live on
 the A1 + BMCU (a community AMS Lite clone; the printer reports it as an AMS
@@ -567,7 +593,7 @@ as exported`. The picture needs a colour terminal; with `--json`, `NO_COLOR`,
 `TERM=dumb` or output that is not a terminal it is left out, and the line
 alone is logged. In `plate tui` the prepare screen shows the same pose before
 you confirm. If auto cannot read a file (or a 3MF holds several objects, or the
-file is over 64 MiB), the model is sliced as exported and a warning says why.
+file is over 64 MiB, counted unpacked for a 3MF), the model is sliced as exported and a warning says why.
 
 ```bash
 plate orient bracket.stl              # draw the pose and rank the faces it can lie on
@@ -581,7 +607,9 @@ overhang, height, and whether it stands on its own), marks the face `auto`
 would pick and the pose as exported, and ends with the `plate slice` flags for
 the pose you are looking at. It takes the same flags, so you can try a pose
 before slicing it. `plate preview` draws it into a PNG, with support-needing
-surface tinted orange and a face that tips over labelled in red. Both speak
+surface tinted orange and a face that tips over labelled in red. It never replaces a file that is
+already there: unless you name the file with `--output`, a taken name gets `-1`,
+`-2`, and so on. Both speak
 `--json` ([`orient.json`](schemas/orient.json),
 [`preview.json`](schemas/preview.json)), and `slice`/`job` report the pose
 they used as an `orientation` object: `mode`, `face`, `turned` (e.g.
@@ -595,7 +623,9 @@ In `plate tui`, Prepare draws the pose it sliced before you can confirm, and
 
 What it applies to: STL, OBJ, STEP/STP (converted to STL first) and a 3MF that
 holds one object and no G-code. For that 3MF only the object's placement
-changes; its settings, paint and modifiers are copied byte for byte. **A
+changes; its settings, paint and modifiers are copied byte for byte. Only the
+object's model parts decide how it lies: modifiers, negative volumes and support
+blockers or enforcers are left out of the measurement. **A
 pre-sliced 3MF is never re-oriented**: the pose is baked into its G-code, so it
 is sent as it is, and `--orient auto`, `--face` or `--rotate` on one is refused
 before anything is sliced or uploaded. A 3MF with several objects can be
@@ -617,13 +647,13 @@ or manually.
 |-----|----------|---------|-------------|
 | `printer_ip` | ✅ | — | Printer's LAN IP address |
 | `serial` | ✅ | — | Printer serial number |
-| `access_code_file` | ✅* | — | Path to file containing access code (**recommended**) |
+| `access_code_file` | ✅* | — | Path to file containing access code (**recommended**). A relative path is looked up next to `config.json`, never in the current directory |
 | `access_code` | ✅* | — | Inline access code (**deprecated**; migrate with `plate setup --migrate-access-code`) |
 | `cert_fingerprint` | recommended | — | SHA-256 of the printer TLS cert (no separators or colon form both accepted) |
 | `insecure_tls` | no | `false` | Disable TLS verification (last resort; CLI warns when true) |
 | `username` | no | `bblp` | MQTT username |
 | `mqtt_port` | no | `8883` | MQTTS port |
-| `model` / `printer_model` | no | `P1P` | Printer model key: `P1P`, `P1S`, `X1C`, `X1`, `X1E`, `A1`, `A1M`, `P2S`, `H2S`, `A2L`, `H2D`, `H2DPRO`, `H2C`, `X2D` (see [Supported printers](#supported-printers)). Dual-nozzle models cannot be sliced or printed to |
+| `model` / `printer_model` | for slicing and printing | — | Printer model key: `P1P`, `P1S`, `X1C`, `X1`, `X1E`, `A1`, `A1M`, `P2S`, `H2S`, `A2L`, `H2D`, `H2DPRO`, `H2C`, `X2D` (see [Supported printers](#supported-printers)). Dual-nozzle models cannot be sliced or printed to |
 | `nozzle` / `nozzle_size` | no | `0.4` | Nozzle diameter string |
 | `orca_slicer` | for slice | auto-detect | Path to OrcaSlicer binary |
 | `profiles_dir` | for slice | auto-detect | Path to OrcaSlicer `profiles/BBL` directory |
@@ -647,7 +677,7 @@ or manually.
 
 `--sim` (simulation mode) replaces the real printer with a **canned** local stub — fixed status, files, and camera bytes. It is not a protocol test of MQTT/FTPS. Use it to develop agents and scripts without hardware.
 
-Destructive and physical actions — starting a print, pausing or resuming a print, stopping a job, deleting a file, sending raw G-code, feeding AMS filament (`ams change`, `ams retry-load`), or removing a printer profile (`config remove`) — are gated behind an explicit `--confirm` flag. `print`, `stop`, `pause`, `resume`, `delete`, `gcode`, `ams change`, `ams retry-load`, and `config remove` refuse without it (exit code `5`, `"status": "confirmation_required"`) and leave the printer and config untouched. `job` / `send` without `--confirm` still download, slice, and upload, then exit `0` with `"status": "uploaded_not_printed"` — only the print step is withheld. Note this is a gate against accidents, not an authorization boundary: anything that can run `plate` can also pass `--confirm`.
+Destructive and physical actions — starting a print, pausing or resuming a print, stopping a job, deleting a file, sending raw G-code, feeding AMS filament (`ams change`, `ams retry-load`), or removing a printer profile (`config remove`) — are gated behind an explicit `--confirm` flag. `print`, `stop`, `pause`, `resume`, `delete`, `gcode`, `ams change`, `ams retry-load`, and `config remove` refuse without it (exit code `5`, `"status": "confirmation_required"`) and leave the printer and config untouched. `job` / `send` without `--confirm` still download, slice, and upload, then exit `0` with `"status": "uploaded_not_printed"` — only the print step is withheld. Note this is a gate against accidents, not an authorization boundary: anything that can run `plate` can also pass `--confirm`. Raw G-code, and the G-code inside a sliced file, is also checked against the heater limits (350 °C nozzle, 150 °C bed, 65 °C chamber). A line that could be a heater command (`M104`, `M109`, `M140`, `M141`, `M190`, `M191`, even with split digits, signs or dots) is accepted only in the plain form, such as `M104 S220` or `M109 S250 T0`; any other spelling on such a line is refused, because printers read the odd forms differently. `plate gcode` takes one line per call.
 
 ```bash
 # Inspect printer state without hardware
@@ -665,12 +695,14 @@ plate job model.3mf --dry-run --json          # note "plan_fingerprint" in the o
 plate job model.3mf --json --confirm --expect-plan <plan_fingerprint>
 ```
 
-If the file, the printer or any slicing or print option changed in between, the second command exits `5` before it downloads, slices, uploads or prints. A URL is bound to the URL, not to what it serves later.
+If the file, the printer, its nozzle, the slicer or any slicing or print option changed in between, the second command exits `5` before it downloads, slices, uploads or prints. A URL is bound to the URL, not to what it serves later.
 
 ## Features in depth
 
-- **Jobs & URL support** — Use `job` when an agent or user gives either a website URL or a local file path. It handles everything in one shot.
-- **Printables downloads** — platecli fetches files from Printables *on your behalf*, from your own machine and network — the same file you would get by clicking Download. It identifies itself honestly as `platecli/<version>`, keeps at least one second between requests to the same host, and honors `Retry-After`. Your use is subject to [Printables' terms of service](https://www.printables.com/legal/terms-of-use) and to the individual model's own licence (often a Creative Commons variant with attribution, non-commercial, or no-derivatives conditions). platecli grants you no rights to any downloaded model — check the licence on the model page before printing, remixing, redistributing, or selling. The Printables API used for resolution is undocumented and may change or stop working without notice.
+- **Jobs & URL support** — Use `job` when an agent or user gives either a direct download link or a local file path. It handles everything in one shot.
+- **Model-site links are handed back** — platecli does not download from Printables, MakerWorld, Thingiverse, Thangs, Cults, MyMiniFactory or Creality Cloud (or any subdomain of them), and never sends them a request. `download`, `job` and `send` (also with `--dry-run` or `--list-files`) stop before any network access with exit `5` and `"detail": {"cause": "manual_download_required", "site": ..., "page_url": ...}`. Open the page in your browser, download the file there, and run `plate job <path of the downloaded file>`. A redirect that lands on one of these sites is refused the same way. Check the model's licence on its page before printing, remixing, redistributing or selling.
+- **Honest, polite downloads** — a download from a direct link sends one identifying `User-Agent`, `platecli/<version> (+https://github.com/DLANSAMA/platecli)`, on every request and every redirect, and no browser-style headers. It keeps at least one second between requests to the same host and honors `Retry-After` on a 503. A 401, 403 or 429 is a refusal: platecli does not retry or try another way, and says so (a 429 shows the `Retry-After` value when the server sent one). An address that answers with a web page is refused with "the address is a web page, not a file"; platecli does not read pages for links. A redirect from https to http is refused. Private and loopback addresses stay blocked on every hop unless you pass `--allow-private-ips`.
+- **Download deadline** — a whole download may take at most the 60 second download timeout plus the time the size limit needs at 128 KiB/s. With the default 2048 MB limit that is about 4.7 hours; with `--max-download-mb 100` it is about 13 minutes. A server that is slower fails with exit `2` and `"detail": {"cause": "download_deadline"}`, and the partial file is removed.
 - **Safe extraction** — ZIP archives containing model files are fully supported. Existing files are kept safe by creating a numbered sibling such as `model-1.stl`. URL downloads and ZIP extraction have a 2048 MB safety limit, adjustable via `--max-download-mb`.
 - **Modularity** — Run steps individually using `download`, `slice`, `upload`, or `print`.
 - **Safety first** — `print`, `pause`, `resume`, `stop`, `delete`, `ams change`, `ams retry-load`, raw `gcode`, and `config remove` refuse without `--confirm` (exit code `5`). `job` / `send` without `--confirm` still upload and exit `0` with `"status": "uploaded_not_printed"`; only the print step is withheld.

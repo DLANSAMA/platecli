@@ -1642,4 +1642,30 @@ async def test_clear_overrides_button_label_and_scope(tmp_path):
         assert prepare.overrides.filament == {}
 
 
+async def test_apply_errors_ignores_missing_widget_id_and_surfaces_valid_errors(tmp_path):
+    """SettingsScreen._apply_errors skips unknown widget IDs without raising NoMatches."""
+    from bambu_cli.interactive.core import GoSteps
 
+    _install_ready_settings(tmp_path, profiles=_profiles_with_keys(tmp_path))
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(), job=Recorder())))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        _prepare, settings = await _open_settings(pilot, app)
+
+        settings._apply_errors(
+            [
+                ("nonexistent_widget_id", "bad unknown field"),
+                ("set-walls", "Walls must be positive."),
+            ]
+        )
+        await pilot.pause()
+
+        error_text = _text(settings.query_one("#settings-error", Static))
+        assert "Walls must be positive." in error_text
+        assert settings.query_one("#set-walls", Input).has_class("-invalid") is True
+        assert "set-walls" in settings._invalid_input_values
+        assert "nonexistent_widget_id" not in settings._invalid_input_values
+
+        settings._apply_errors([("nonexistent_widget_id", "orphaned error")])
+        await pilot.pause()
+        assert "orphaned error" in _text(settings.query_one("#settings-error", Static))

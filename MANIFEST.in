@@ -32,6 +32,7 @@ recursive-include tests *.py
 # The one committed model fixture; without it, sdist tests and manual
 # `job`/`print` runs from an sdist have nothing to slice.
 recursive-include tests/fixtures *.stl
+include tests/fixtures/status_monitor_ndjson.jsonl
 
 # Defense in depth: never pull contributor docs if a future recursive rule expands.
 global-exclude CLAUDE.md

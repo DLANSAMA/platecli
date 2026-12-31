@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import io
-import os
 import ssl
 import urllib.error
 import urllib.request
@@ -62,7 +61,7 @@ def test_cmd_snapshot_defaults_to_localhost_streamer_opener(tmp_path):
 
     outpath = tmp_path / "snap.jpg"
     fake_resp = MagicMock()
-    fake_resp.read.return_value = b"\xff\xd8\xffjpeg"
+    fake_resp.read.return_value = b"\xff\xd8\xffjpeg\xff\xd9"
     fake_opener = MagicMock()
     fake_opener.open.return_value.__enter__.return_value = fake_resp
 
@@ -87,7 +86,7 @@ def test_cmd_snapshot_defaults_to_localhost_streamer_opener(tmp_path):
     build_mock.assert_called_once_with()
     fake_opener.open.assert_called_once()
     fake_resp.read.assert_called_once_with(snap_mod._MAX_SNAPSHOT_BYTES + 1)
-    assert outpath.read_bytes() == b"\xff\xd8\xffjpeg"
+    assert outpath.read_bytes() == b"\xff\xd8\xffjpeg\xff\xd9"
 
 
 def test_cmd_snapshot_aborts_when_streamer_exceeds_size_limit(tmp_path):
@@ -265,17 +264,22 @@ def test_upload_file_sets_last_size_verified_on_recovery_path(tmp_path):
     ftp_transfer.storbinary.side_effect = ssl.SSLError("EOF without close-notify")
     ftp_probe = MagicMock()
     ftp_probe.size.return_value = len(payload)
+    ftp_final = MagicMock()
+    ftp_final.size.return_value = len(payload)
 
     cm_transfer = MagicMock()
     cm_transfer.__enter__.return_value = ftp_transfer
     cm_probe = MagicMock()
     cm_probe.__enter__.return_value = ftp_probe
+    cm_final = MagicMock()
+    cm_final.__enter__.return_value = ftp_final
 
-    with patch.object(printer, "get_ftp_client", side_effect=[cm_transfer, cm_probe]):
+    with patch.object(printer, "get_ftp_client", side_effect=[cm_transfer, cm_probe, cm_final]):
         ok = printer.upload_file(str(local_file), "/model/model.3mf", sleep=lambda _s: None)
 
     assert ok is True
     assert printer.last_size_verified is True
+    ftp_final.rename.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -344,26 +348,20 @@ def test_tlspin_valid_pin_unchanged():
 # ---------------------------------------------------------------------------
 
 
-def test_doctor_cleans_up_temp_capabilities_file_on_abort(tmp_path):
+def test_doctor_cleans_up_temp_capabilities_file_on_abort(tmp_path, monkeypatch):
     from bambu_cli.commands import doctor
 
-    created_paths: list[str] = []
-    real_mkstemp = doctor.tempfile.mkstemp
+    import tempfile
 
-    def tracking_mkstemp(*args, **kwargs):
-        fd, path = real_mkstemp(*args, dir=str(tmp_path), **kwargs)
-        created_paths.append(path)
-        return fd, path
-
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     args = Namespace(output=None, json=False, verbose=False, network_timeout=1)
     with (
-        patch.object(doctor.tempfile, "mkstemp", side_effect=tracking_mkstemp),
         patch.object(doctor, "load_config", side_effect=ConfigError("bad config")),
         pytest.raises(ConfigError),
     ):
         doctor.cmd_doctor(args)
 
-    assert created_paths == []
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_doctor_mqtt_fail_shows_ip_when_verbose(tmp_path):
@@ -402,6 +400,7 @@ def test_files_and_delete_use_ctx_printer_and_propagate_config_error():
     fake_printer.delete_file.return_value = True
     fake_printer.storage_layout.return_value = "/model/"
     fake_printer.remote_file_path.return_value = "/model/cube.3mf"
+    fake_printer.status.return_value = {"gcode_state": "IDLE"}
 
     ctx = MagicMock()
     ctx.printer.return_value = fake_printer

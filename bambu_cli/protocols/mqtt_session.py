@@ -26,12 +26,17 @@ from bambu_cli.errors import BambuError, PrinterStatusIncomplete
 from bambu_cli.fault_catalog import format_mqtt_connect_error
 from bambu_cli.logging_utils import logger
 from bambu_cli.protocols.mqtt_cmd import _REQUIRED_STATUS_KEYS, _teardown_mqtt_client, decode_report, status_is_complete
-from bambu_cli.report_compat import developer_mode, normalize_report
+from bambu_cli.protocols.print_ack import PrintAckCollector
+from bambu_cli.report_compat import normalize_report
 from bambu_cli.textsafe import display_safe
 from bambu_cli.tlspin import classify_tls_error
 from bambu_cli.utils import get_sequence_id
 
 ClientFactory = Callable[[Any], Any]
+
+#: Oldest cached state ``get_status`` may answer from. Printers report every few
+#: seconds; past this, the cache describes a printer that has gone quiet.
+MAX_STATUS_AGE_S = 30.0
 
 
 @dataclass
@@ -40,53 +45,16 @@ class PrintCommandResult:
 
     accepted: bool = False
     published: bool = False
+    interrupted: bool = False
     connect_failed: bool = False
     connect_rc: Any = None
     reject_reason: str | None = None
     print_error: Any = None
+    unrecognized_result: str | None = None
     developer_off: bool = False
     developer_on: bool = False
     ack_ok: bool = False
     error: Exception | None = None
-
-
-class _PrintAckCollector:
-    """Per-call collector inspecting ``print`` reports for ``project_file`` acks."""
-
-    def __init__(self) -> None:
-        self.print_error: Any = None
-        self.reject_reason: str | None = None
-        self.command_accepted = threading.Event()
-        self.wake = threading.Event()
-        self.ack_seen = False
-        self.ack_ok = False
-        self.developer_off = False
-        self.developer_on = False
-
-    def handle_print_report(self, raw_print: dict[str, Any], normalized_print: dict[str, Any]) -> None:
-        is_ack = raw_print.get("command") == "project_file"
-        if is_ack:
-            self.ack_seen = True
-        mode = developer_mode(raw_print)
-        if mode is True:
-            self.developer_on = True
-        elif mode is False and not self.ack_ok:
-            self.developer_off = True
-            self.wake.set()
-        pe = raw_print.get("print_error", 0)
-        stale_snapshot = status_is_complete(normalized_print) and not self.ack_seen and not is_ack
-        if pe and pe != 0 and not stale_snapshot:
-            self.print_error = pe
-            self.command_accepted.set()
-            self.wake.set()
-        if is_ack:
-            result = raw_print.get("result")
-            if isinstance(result, str) and result.strip().lower() not in ("", "success"):
-                self.reject_reason = str(raw_print.get("reason") or result)
-            elif not pe:
-                self.ack_ok = True
-            self.command_accepted.set()
-            self.wake.set()
 
 
 class MqttSession:
@@ -103,10 +71,12 @@ class MqttSession:
         self._client_factory = client_factory
         self._sleep = sleep
         self._op_lock = threading.RLock()
-        self._state_lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self._client: Any = None
         self._live = False
         self._print_state: dict[str, Any] = {}
+        # time.monotonic() of the last report merged into ``_print_state``.
+        self._print_state_at = 0.0
         self._awaiting_status = False
         self._awaiting_require_complete = True
         self._status_event = threading.Event()
@@ -117,11 +87,12 @@ class MqttSession:
         self._pending_mid: int | None = None
         self._non_command_mids: set[int] = set()
         self._command_issued = False
+        self._publishing_command = False
         self._publish_ok = False
         self._publish_event = threading.Event()
         self._version_modules: Any = None
         self._version_event = threading.Event()
-        self._print_ack_collector: _PrintAckCollector | None = None
+        self._print_ack_collector: PrintAckCollector | None = None
         self._connect_failed = False
         self._connect_rc: Any = None
         self._closed: bool = False
@@ -251,14 +222,16 @@ class MqttSession:
             return
         info = data.get("info")
         if isinstance(info, dict) and info.get("command") == "get_version" and "module" in info:
-            self._version_modules = info["module"]
-            self._version_event.set()
+            with self._state_lock:
+                self._version_modules = info["module"]
+                self._version_event.set()
         raw_print = data.get("print")
         if not isinstance(raw_print, dict):
             return
         print_data = normalize_report(raw_print)
         with self._state_lock:
             self._print_state.update(print_data)
+            self._print_state_at = time.monotonic()
             if self._fresh_state is not None:
                 self._fresh_state.update(print_data)
                 if status_is_complete(self._fresh_state):
@@ -291,7 +264,7 @@ class MqttSession:
         properties: Any = None,
     ) -> None:
         with self._state_lock:
-            if not self._command_issued:
+            if not (self._command_issued or self._publishing_command):
                 return
             if isinstance(mid, int) and not isinstance(mid, bool):
                 if mid in self._non_command_mids:
@@ -303,40 +276,73 @@ class MqttSession:
             self._publish_event.set()
 
     def _issue_pending(self) -> None:
-        """Publish a queued command once. Called from the paho network thread."""
+        """Publish a queued command once. Called from the paho network thread or ``send_command``."""
         with self._state_lock:
-            if self._closed or not self._live or self._pending_payload is None or self._command_issued:
+            if (
+                self._closed
+                or not self._live
+                or self._pending_payload is None
+                or self._command_issued
+                or self._publishing_command
+                or self._publish_event.is_set()
+                or self._client is None
+            ):
                 return
+            self._publishing_command = True
             client = self._client
             payload = self._pending_payload
-            if client is None:
+            topic = f"device/{self._printer.serial}/request"
+
+        pub_exc: Exception | None = None
+        info: Any = None
+        try:
+            info = client.publish(topic, payload, qos=1)
+        except Exception as exc:
+            pub_exc = exc
+
+        with self._state_lock:
+            self._publishing_command = False
+            if pub_exc is not None:
+                logger.debug(f"MQTT session publish failed: {pub_exc}")
+                self._command_issued = False
+                self._pending_mid = None
+                self._publish_ok = False
+                self._publish_event.set()
+                return
+            pub_rc = getattr(info, "rc", 0)
+            if isinstance(pub_rc, int) and not isinstance(pub_rc, bool) and pub_rc != 0:
+                logger.debug(f"MQTT session publish returned rc={pub_rc}")
+                self._command_issued = False
+                self._pending_mid = None
+                self._publish_ok = False
+                self._publish_event.set()
                 return
             self._command_issued = True
-        info = client.publish(
-            f"device/{self._printer.serial}/request",
-            payload,
-            qos=1,
-        )
-        pub_mid = getattr(info, "mid", None)
-        if isinstance(pub_mid, int) and not isinstance(pub_mid, bool):
-            with self._state_lock:
+            pub_mid = getattr(info, "mid", None)
+            if isinstance(pub_mid, int) and not isinstance(pub_mid, bool):
                 self._pending_mid = pub_mid
 
     def _publish_pushall(self) -> None:
-        if self._client is None:
-            return
-        push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
-        info = self._client.publish(f"device/{self._printer.serial}/request", push)
-        self._record_non_command_mid(info)
+        with self._state_lock:
+            client = self._client
+            if client is None:
+                return
+            push = json.dumps({"pushing": {"sequence_id": get_sequence_id(), "command": "pushall"}})
+            info = client.publish(f"device/{self._printer.serial}/request", push)
+            self._record_non_command_mid(info)
 
     def _snapshot(self) -> dict[str, Any]:
         with self._state_lock:
             return dict(self._print_state)
 
+    def _snapshot_is_current(self) -> bool:
+        with self._state_lock:
+            return time.monotonic() - self._print_state_at <= MAX_STATUS_AGE_S
+
     def _ready_snapshot(self, require_complete: bool) -> dict[str, Any] | None:
         """Return merged state when it already satisfies the caller's contract."""
         snapshot = self._snapshot()
-        if not snapshot:
+        if not snapshot or not self._snapshot_is_current():
             return None
         if require_complete and not status_is_complete(snapshot):
             return None
@@ -346,7 +352,11 @@ class MqttSession:
         with self._state_lock:
             if self._closed or self._close_event.is_set():
                 return None, None
-            if self._print_state and (not require_complete or status_is_complete(self._print_state)):
+            if (
+                self._print_state
+                and self._snapshot_is_current()
+                and (not require_complete or status_is_complete(self._print_state))
+            ):
                 return dict(self._print_state), None
             self._awaiting_status = True
             self._awaiting_require_complete = require_complete
@@ -363,11 +373,16 @@ class MqttSession:
         client = self._make_client()
         if hasattr(client, "user_data_set"):
             client.user_data_set({})
+        closing = False
         with self._state_lock:
             if self._closed or self._close_event.is_set():
-                return False
-            self._connected_event = threading.Event()
-            connected_event = self._connected_event
+                closing = True
+            else:
+                self._connected_event = threading.Event()
+                connected_event = self._connected_event
+        if closing:
+            _teardown_mqtt_client(client)
+            return False
         self._bind_callbacks(client)
         self._client = client
         try:
@@ -458,6 +473,8 @@ class MqttSession:
         if self._close_event.is_set():
             return None
         partial = self._snapshot()
+        if not self._snapshot_is_current():
+            return None
         if status_is_complete(partial):
             return partial
         if partial and require_complete:
@@ -466,7 +483,7 @@ class MqttSession:
                 "Printer returned only partial status updates, never a full snapshot "
                 f"(missing {', '.join(missing)}). It may be busy mid-print; retry the command.",
                 detail={"missing_keys": missing, "received_keys": sorted(partial)},
-                next_command="plate status",
+                next_command=["status", "--json"],
                 failed_step="status",
             )
         return self._ready_snapshot(require_complete)
@@ -501,7 +518,8 @@ class MqttSession:
                 tls_err = classify_tls_error(exc, transport="mqtt", during_connect=True)
                 if tls_err is not None:
                     raise tls_err from exc
-                raise
+                logger.debug(f"MQTT fresh status failed: {exc}")
+                return None  # no answer, like the one-shot path: the state is unknown
             finally:
                 with self._state_lock:
                     self._fresh_state = None
@@ -553,9 +571,25 @@ class MqttSession:
                                 if self._command_issued:
                                     from bambu_cli.protocols.mqtt_cmd import _unconfirmed
 
+                                    self._reset_client()
                                     raise _unconfirmed(timeout)
                                 return False
-                            return False
+                            if not self._command_issued:
+                                self._reset_client()
+                                if attempt < retries:
+                                    logger.warning(f"MQTT command attempt {attempt + 1} failed. Retrying...")
+                                    if self._sleep_or_cancel(2**attempt):
+                                        return False
+                                    continue
+                                return False
+                    except KeyboardInterrupt:
+                        sent = self._command_issued or self._publishing_command
+                        self._reset_client()
+                        if not sent:
+                            raise
+                        from bambu_cli.protocols.mqtt_cmd import _unconfirmed
+
+                        raise _unconfirmed(timeout, interrupted=True) from None
                     except (OSError, ssl.SSLError) as exc:
                         self._reset_client()
                         tls_err = classify_tls_error(exc, transport="mqtt", during_connect=not self._command_issued)
@@ -577,6 +611,7 @@ class MqttSession:
                             return True
                         from bambu_cli.protocols.mqtt_cmd import _unconfirmed
 
+                        self._reset_client()
                         raise _unconfirmed(timeout)
                     if self._close_event.is_set():
                         return False
@@ -614,13 +649,16 @@ class MqttSession:
                                 return None
                             continue
                         return None
-                    if self._client is not None:
-                        info = self._client.publish(f"device/{self._printer.serial}/request", request)
-                        self._record_non_command_mid(info)
+                    with self._state_lock:
+                        if self._client is not None:
+                            info = self._client.publish(f"device/{self._printer.serial}/request", request)
+                            self._record_non_command_mid(info)
                     if version_event.wait(timeout):
                         if self._close_event.is_set():
                             return None
-                        return self._version_modules
+                        with self._state_lock:
+                            modules = self._version_modules
+                        return modules
                     if self._close_event.is_set():
                         return None
                     if attempt < retries and self._sleep_or_cancel(2**attempt):
@@ -636,7 +674,7 @@ class MqttSession:
                         return None
             return None
 
-    def send_print_command(self, payload: str, *, timeout: float) -> PrintCommandResult:
+    def send_print_command(self, payload: str, *, timeout: float, baseline_error: Any = None) -> PrintCommandResult:
         """Publish ``payload`` with QoS 1 at most once on the held session and wait for ack.
 
         Reuses the live client or reconnects once via ``ensure_connected`` if the
@@ -650,8 +688,9 @@ class MqttSession:
         with self._op_scope():
             if self._close_event.is_set():
                 return PrintCommandResult(accepted=False, published=False)
-            collector = _PrintAckCollector()
+            collector = PrintAckCollector(payload, baseline_error=baseline_error)
             published = False
+            publishing = False
             try:
                 if not self.ensure_connected(timeout):
                     failed_broker = getattr(self, "_connect_failed", False)
@@ -673,17 +712,17 @@ class MqttSession:
                         return PrintCommandResult(accepted=False, published=False)
                     self._print_ack_collector = collector
 
-                if not published:
-                    published = True
-                    info = client.publish(
-                        f"device/{self._printer.serial}/request",
-                        payload,
-                        qos=1,
-                    )
-                    self._record_non_command_mid(info)
-                    rc = getattr(info, "rc", 0)
-                    if isinstance(rc, int) and not isinstance(rc, bool) and rc != 0:
-                        raise OSError(f"MQTT publish failed with rc={rc}")
+                publishing = True
+                info = client.publish(
+                    f"device/{self._printer.serial}/request",
+                    payload,
+                    qos=1,
+                )
+                self._record_non_command_mid(info)
+                pub_rc = getattr(info, "rc", 0)
+                if isinstance(pub_rc, int) and not isinstance(pub_rc, bool) and pub_rc != 0:
+                    raise OSError(f"MQTT publish failed with rc={pub_rc}")
+                published = True
 
                 started = time.monotonic()
                 accepted = collector.wake.wait(timeout)
@@ -696,17 +735,13 @@ class MqttSession:
                     remaining = max(0.0, timeout - (time.monotonic() - started))
                     collector.command_accepted.wait(min(DEVELOPER_MODE_ACK_GRACE_S, remaining))
 
-                has_reply = bool(
-                    collector.ack_ok
-                    or collector.print_error
-                    or collector.reject_reason is not None
-                    or collector.developer_off
-                )
-                if (not accepted and not collector.wake.is_set()) or (self._close_event.is_set() and not has_reply):
+                if not collector.answered:
+                    interrupted = self._close_event.is_set()
                     self._reset_client()
                     return PrintCommandResult(
                         accepted=False,
                         published=True,
+                        interrupted=interrupted,
                         developer_on=collector.developer_on,
                         developer_off=collector.developer_off,
                     )
@@ -716,10 +751,17 @@ class MqttSession:
                     published=True,
                     reject_reason=collector.reject_reason,
                     print_error=collector.print_error,
+                    unrecognized_result=collector.unrecognized_result,
                     developer_off=collector.developer_off,
                     developer_on=collector.developer_on,
                     ack_ok=collector.ack_ok,
                 )
+            except KeyboardInterrupt:
+                self._reset_client()
+                if not publishing:
+                    raise
+                # Ctrl-C while waiting: the command is already on its way.
+                return PrintCommandResult(accepted=False, published=True, interrupted=True)
             except Exception as exc:
                 self._reset_client()
                 if not published:

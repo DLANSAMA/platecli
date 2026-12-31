@@ -40,10 +40,16 @@ class JobOk(Contract):
         default=None,
         description="False when the printer omitted FTPS SIZE after upload.",
     )
+    replaced: bool | None = spec(
+        default=None, description="True when the upload replaced a file of the same name on the printer."
+    )
     print_started: bool | None = None
     dry_run: bool | None = None
     copies_ignored: bool | None = None
     plate: int | None = spec(default=None, description="Plate of a pre-sliced 3MF chosen for printing.")
+    plates: list[int] | None = spec(
+        default=None, description="Plates of the sliced file when the copies did not fit on one."
+    )
     plan_fingerprint: str | None = spec(
         default=None,
         description=(
@@ -107,6 +113,7 @@ class JobError(Contract):
     would_upload: bool | None = None
     would_print: bool | None = None
     copies_ignored: bool | None = None
+    plates: list[int] | None = None
     plan_fingerprint: str | None = None
 
 

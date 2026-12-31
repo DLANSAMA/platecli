@@ -1,22 +1,26 @@
-"""File picker modal for multi-file Printables pages and ZIP archives."""
+"""File picker modal for multi-file ZIP archives."""
 
 from __future__ import annotations
 
 from textual.app import ComposeResult
-from textual.containers import Horizontal, VerticalScroll
+from textual.binding import Binding
+from textual.containers import Horizontal
 from textual.screen import ModalScreen
 from textual.widgets import Button, Footer, RadioButton, RadioSet, Static
 
 from bambu_cli.catalog import CatalogEntry, FileCatalog, format_catalog_entry
 from bambu_cli.textsafe import display_safe
+from bambu_cli.tui.form_focus import FormScroll
+from bambu_cli.tui.keymap import BACK_KEY, HELP_ALT_KEY, HELP_KEY
 
 
 class FilePickerModal(ModalScreen[CatalogEntry | None]):
     """Let the user pick one supported model/print file from a :class:`FileCatalog`."""
 
     BINDINGS = [
-        ("escape", "cancel", "Cancel"),
-        ("question_mark", "app.help", "Help"),
+        (BACK_KEY, "cancel", "Cancel"),
+        (HELP_KEY, "app.help", "Help"),
+        Binding(HELP_ALT_KEY, "app.help", "Help", show=False),
     ]
 
     def __init__(self, catalog: FileCatalog) -> None:
@@ -28,13 +32,9 @@ class FilePickerModal(ModalScreen[CatalogEntry | None]):
         self.query_one("#file-picker-set", RadioSet).focus()
 
     def compose(self) -> ComposeResult:
-        title = (
-            f"Choose a file from {display_safe(self._catalog.title)}"
-            if self._catalog.title
-            else f"Choose a file ({len(self._catalog.entries)} found)"
-        )
+        title = f"Choose a file ({len(self._catalog.entries)} found)"
         default_entry = self._catalog.default_entry
-        yield VerticalScroll(
+        yield FormScroll(
             Static(title, id="file-picker-title", markup=False),
             RadioSet(
                 *[

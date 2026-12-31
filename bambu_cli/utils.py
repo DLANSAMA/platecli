@@ -1,6 +1,8 @@
 import json
 import math
+import ntpath
 import os
+import posixpath
 from typing import NoReturn
 
 from bambu_cli.errors import abort
@@ -74,6 +76,13 @@ def _redact_url_credentials(url):
 
 
 _HOME_DIR = os.path.expanduser("~")
+_INITIAL_HOME_DIR = _HOME_DIR
+
+
+def _current_home_dir():
+    if _HOME_DIR != _INITIAL_HOME_DIR:
+        return _HOME_DIR
+    return os.path.expanduser("~")
 
 
 def _json_path(path):
@@ -84,30 +93,36 @@ def _json_path(path):
 
 
 def _display_path(path):
-    if not path or not _HOME_DIR:
+    home_dir = _current_home_dir()
+    if not path or not home_dir:
         return path
     # Require a separator boundary after the home prefix so a sibling directory
     # whose name merely starts with the home dir name (e.g. /home/user2 vs
     # /home/user) is not mangled into "~2/…" — that path would not exist and
     # could not be expanded back by a JSON consumer.
-    is_windows = os.sep == "\\" or (len(_HOME_DIR) >= 2 and _HOME_DIR[1] == ":")
+    is_windows = os.sep == "\\" or (len(home_dir) >= 2 and home_dir[1] == ":")
     if is_windows:
-        home_norm = _HOME_DIR.replace("\\", "/")
-        path_norm = path.replace("\\", "/")
+        home_norm = ntpath.normpath(home_dir)
+        path_norm = ntpath.normpath(path)
         home_cmp = home_norm.lower()
         path_cmp = path_norm.lower()
         if path_cmp == home_cmp:
             return "~"
-        prefix = home_cmp if home_cmp.endswith("/") else home_cmp + "/"
+        prefix = home_cmp if home_cmp.endswith("\\") else home_cmp + "\\"
         if path_cmp.startswith(prefix):
-            offset = len(home_norm) - 1 if home_norm.endswith("/") else len(home_norm)
-            return "~" + path[offset:]
+            offset = len(home_norm) - 1 if home_norm.endswith("\\") else len(home_norm)
+            rel = path_norm[offset:]
+            if "/" in path and "\\" not in path:
+                rel = rel.replace("\\", "/")
+            return "~" + rel
         return path
-    if path == _HOME_DIR:
+    home_norm = posixpath.normpath(home_dir.rstrip("/") or "/")
+    path_norm = posixpath.normpath(path)
+    if path_norm == home_norm:
         return "~"
-    for sep in (os.sep, os.altsep):
-        if sep and path.startswith(_HOME_DIR + sep):
-            return "~" + path[len(_HOME_DIR) :]
+    prefix = home_norm + "/"
+    if path_norm.startswith(prefix):
+        return "~" + path_norm[len(home_norm) :]
     return path
 
 
@@ -384,12 +399,14 @@ def _resolve_ip(host, timeout=5.0):
 
 
 _sequence_counter = 0
+_sequence_lock = threading.Lock()
 
 
 def get_sequence_id():
     global _sequence_counter
-    _sequence_counter += 1
-    return str(_sequence_counter)
+    with _sequence_lock:
+        _sequence_counter += 1
+        return str(_sequence_counter)
 
 
 def _redacted_serial():

@@ -66,7 +66,7 @@ def test_settings_from_config_defaults_for_missing_keys():
     assert settings.mqtt_port == 8883
     assert settings.insecure_tls is False
     assert settings.cert_fingerprint is None
-    assert settings.printer_model == "P1P"
+    assert settings.printer_model == ""  # never guessed
     assert settings.nozzle_size == "0.4"
     assert settings.camera_image == "bambu_p1_streamer"
     assert settings.camera_container_name == "bambu_camera"

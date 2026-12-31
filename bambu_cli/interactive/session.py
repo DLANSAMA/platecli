@@ -37,7 +37,7 @@ from bambu_cli.constants import (
     EXIT_FILE_ERROR,
     EXIT_PRINTER_ERROR,
 )
-from bambu_cli.errors import BambuError, abort
+from bambu_cli.errors import BambuError, CommandUnconfirmed, abort
 from bambu_cli.interactive.core import MATERIAL_CHOICES as _MATERIAL_CHOICES
 from bambu_cli.interactive.core import MATERIAL_GUIDANCE as _MATERIAL_GUIDANCE
 from bambu_cli.interactive.core import QUALITY_CHOICES as _QUALITY_CHOICES
@@ -55,6 +55,8 @@ from bambu_cli.interactive.core import detect_ams_material as _detect_ams_materi
 from bambu_cli.interactive.core import inspect_source_files as _inspect_source_files
 from bambu_cli.interactive.core import make_workdir as _make_workdir
 from bambu_cli.interactive.core import match_material_preset as _match_material_preset
+from bambu_cli.interactive.core import model_site_for_source as _model_site_for_source
+from bambu_cli.interactive.core import open_page_in_browser as _open_page_in_browser
 from bambu_cli.interactive.core import preserve_printable as _preserve_printable  # noqa: F401
 from bambu_cli.interactive.core import preview_rows as _preview_rows
 from bambu_cli.interactive.core import read_loaded_ams_material as _read_loaded_ams_material  # noqa: F401
@@ -65,6 +67,7 @@ from bambu_cli.interactive.core import under_workdir as _under_workdir
 from bambu_cli.interactive.core import validate_source as _validate_source
 from bambu_cli.interactive.prompts import Prompts, is_cancelled
 from bambu_cli.mesh import MAX_FACES, OrientRequest
+from bambu_cli.model_sites import manual_download_prompt
 from bambu_cli.textsafe import display_safe
 
 __all__ = [
@@ -192,6 +195,18 @@ def _check_local_source_slicer(state: WizardState) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _hand_off_to_browser(deps: GoDeps, site: Any, raw: str) -> str:
+    """A model-site link is never downloaded: offer the page, then ask for the downloaded file's path."""
+    from bambu_cli.download import _normalize_url_input
+
+    prompts = deps.get_prompts()
+    prompts.print(display_safe(manual_download_prompt(site)))
+    opened = _check(prompts.confirm(f"Open the {site.name} page in your browser?", default=True))
+    if opened and not _open_page_in_browser(deps.get_steps(), _normalize_url_input(raw.strip())):
+        prompts.print("Could not open a browser. Open the page yourself.")
+    return str(_check(prompts.text("Path of the downloaded file")))
+
+
 def _step_source(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> None:
     prompts = deps.get_prompts()
     positional = getattr(args, "source", None)
@@ -201,9 +216,10 @@ def _step_source(args: argparse.Namespace, deps: GoDeps, state: WizardState) -> 
             raw: Any = positional
             positional = None  # only use the positional once; re-prompt on failure
         else:
-            raw = _check(
-                prompts.text("Paste a model URL (Printables page, direct STL/3MF/ZIP link) or a local file path")
-            )
+            raw = _check(prompts.text("Paste a direct STL/3MF/ZIP link or a local file path"))
+        site = _model_site_for_source(str(raw))
+        if site is not None:
+            raw = _hand_off_to_browser(deps, site, str(raw))
         source, error = _validate_source(str(raw))
         if source is not None:
             state.source = source
@@ -227,8 +243,7 @@ def _step_select_file(args: argparse.Namespace, deps: GoDeps, state: WizardState
         return
 
     prompts = deps.get_prompts()
-    title = f" ({display_safe(catalog.title)})" if catalog.title else ""
-    prompts.print(f"Found {len(catalog.entries)} supported files{title}:")
+    prompts.print(f"Found {len(catalog.entries)} supported files:")
     for entry in catalog.entries:
         prompts.print(f"  {entry.index}. {display_safe(_format_catalog_entry(entry))}")
     default_entry = catalog.default_entry or catalog.entries[0]
@@ -264,9 +279,9 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
             prompts.print("Configured printers:")
             for name in profile_names:
                 entry = printers[name]
-                raw_model = str(entry.get("model", entry.get("printer_model", "P1P")))
+                raw_model = str(entry.get("model", entry.get("printer_model")) or "").strip()
                 model_info = MODEL_MAPPING.get(raw_model.upper(), {})
-                full_name = model_info.get("full_name", raw_model or "printer")
+                full_name = model_info.get("full_name", raw_model or "model not set")
                 ip = entry.get("printer_ip", "0.0.0.0")
                 nozzle = entry.get("nozzle", entry.get("nozzle_size", "0.4"))
                 tag = "  (active)" if name == current_active else ""
@@ -280,7 +295,7 @@ def _step_printer(args: argparse.Namespace, deps: GoDeps, state: WizardState) ->
 
     settings = current_settings()
     model_info = MODEL_MAPPING.get(settings.printer_model, {})
-    full_name = model_info.get("full_name", settings.printer_model or "printer")
+    full_name = model_info.get("full_name", settings.printer_model or "model not set")
     prompts.print(f"Printer: {full_name} at {settings.printer_ip} ({settings.nozzle_size}mm nozzle)")
     answer = _check(prompts.confirm("Print on this printer?", default=True))
     if not answer:
@@ -312,7 +327,7 @@ def _step_material(args: argparse.Namespace, deps: GoDeps, state: WizardState) -
         for tray in inventory.trays:
             details = [display_safe(tray.material_type)]
             if tray.color:
-                details.append(f"#{tray.color}")
+                details.append(f"#{display_safe(tray.color)}")
             if tray.remain is not None:
                 details.append(f"{tray.remain}%")
             tag = "  (active)" if tray.active else ""
@@ -442,6 +457,13 @@ def _run_print(args: argparse.Namespace, deps: GoDeps, state: WizardState, *, co
     job_ns = _build_job_namespace(state, args, confirm=confirm)
     try:
         deps.get_steps().get_job()(job_ns)
+    except CommandUnconfirmed:
+        # The start went out and was not answered: "failed" would invite a second start.
+        deps.get_prompts().print(
+            "The print start was sent but the printer did not confirm it. It may be printing: "
+            f"check the printer before starting again. {_kept_note(state)}".strip()
+        )
+        raise
     except BambuError:
         # The slice succeeded; losing it to a flaky upload would waste the
         # minutes it took, so keep it exactly as a decline does.

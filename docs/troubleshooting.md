@@ -156,11 +156,19 @@ this error.
 
 ## Upload or download succeeded but `size_verified` is false
 
-Some firmware omits the FTPS `SIZE` reply after `STOR`/`RETR`. `plate` still
-treats the transfer as success (a warning on stderr) and sets
-`"size_verified": false` on `--json` `upload` / `job`. When `SIZE` is present
-and disagrees with the local file, the transfer is a failure and is retried.
-This is not a hang.
+Some firmware omits the FTPS `SIZE` reply after `STOR`/`RETR`. For uploads,
+`plate` then reads the size from a directory listing (`MLSD`, then `LIST`).
+Only if neither works does it treat the transfer as done with a warning on
+stderr and set `"size_verified": false` on `--json` `upload` / `job`. When the
+size is present and disagrees with the local file, the transfer is a failure
+and is retried. This is not a hang.
+
+Uploads go to a temporary name (`plate-upload-<hex>.part`) next to the target
+and are renamed onto it once the size matches, so a failed upload leaves an
+existing file untouched. During the rename the old file is moved aside as
+`plate-replaced-<hex>…`, and put back if the rename fails. If the printer refuses the
+temporary name or the rename, `plate` uploads under the final name instead; only then
+can a lost connection cost the old file. `plate files` does not list the temporary names.
 
 ## FTPS connection failed, or uploads hang at 0%
 
@@ -524,8 +532,7 @@ any download, slice or upload, with exit `1` and, under `--json`,
 A `plate job` / `plate send` without `--confirm` that has to slice is refused
 with exit `1` and `"failed_step": "slice"`, also before any download, slice or
 upload, and `--dry-run` predicts it. The exceptions are a `.3mf`, a ZIP holding
-a `.3mf`, and a URL whose path names no model file (a Printables page, an `?id=`
-link): their contents are unknown until the download or extraction, so one that
+a `.3mf`, and a URL whose path names no model file (an `?id=` link): their contents are unknown until the download or extraction, so one that
 needs slicing is refused after it.
 
 `plate preflight` shows the same limit as a non-fatal warning. What still works:

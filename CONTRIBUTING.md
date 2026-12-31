@@ -94,7 +94,7 @@ uvx ruff check bambu_cli
 uvx ruff format --check bambu_cli
 uvx mypy -p bambu_cli          # full package; check_untyped_defs; no residual excludes
 uvx bandit -c pyproject.toml -r bambu_cli -ll
-# pip-audit is also blocking in CI (dependency high/critical)
+# pip-audit is also blocking in CI (any known vulnerability in a dependency)
 
 # Also blocking in the same CI job, and cheap to run locally:
 python scripts/check_layers.py                 # import-layer boundaries
@@ -160,7 +160,7 @@ A green `pytest` does **not** mean lint/types/security gates are green.
   last tested commit, which happens when `main` moved while the PR was open. A tag push
   (a release) always runs the full matrix.
 - The weekly scheduled run still tests `main` with nothing changed, to catch firmware,
-  OrcaSlicer, Printables and CVE drift.
+  OrcaSlicer and CVE drift.
 
 ## Releases (maintainers)
 

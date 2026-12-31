@@ -19,7 +19,6 @@ from bambu_cli.download import (
     _portable_basename,
     _sanitize_download_filename,
 )
-from bambu_cli.printables import is_printables_url
 from bambu_cli.printer_models import capabilities_for_model
 from bambu_cli.slicer import _sliced_output_path
 
@@ -73,12 +72,12 @@ def _predicted_download_slice_extension(url, args):
     """Predict the extension a URL download hands to the slicer, matching the doer.
 
     The real run decides ``would_slice`` from the *downloaded* file's extension
-    (orchestrate.py). Offline we cannot resolve Printables pages, redirects, or
+    (orchestrate.py). Offline we cannot resolve redirects or
     Content-Disposition, so we reuse the downloader's own inference,
     ``_download_source_extension``: it takes an extension from the URL path when
     one is present and otherwise falls back to ``.stl`` — exactly what the real
-    download lands for a model source with no determinable extension (Printables
-    model pages, ``?id=`` links). Predicting that same ``.stl`` fallback is what
+    download lands for a model source with no determinable extension
+    (``?id=`` links). Predicting that same ``.stl`` fallback is what
     makes ``would_slice`` agree with the real run instead of defaulting to False.
 
     ``--name`` is deliberately ignored here: the real download overrides the
@@ -116,6 +115,7 @@ def _slice_args_for_job(filepath, args, output_dir):
         copies=getattr(args, "copies", 1),
         output=output_dir,
         threads=getattr(args, "threads", None),
+        slicer_timeout=_namespace_get(args, "slicer_timeout", None),
         layer_height=getattr(args, "layer_height", None),
         first_layer_height=getattr(args, "first_layer_height", None),
         brim=getattr(args, "brim", None),
@@ -158,11 +158,9 @@ def _predicted_url_remote_name(url, args):
     """Best-effort remote filename prediction for side-effect-free URL dry-runs.
 
     This intentionally only uses the URL path and explicit --name value. It does
-    not resolve Printables pages, HTML pages, redirects, or ZIP members because
+    not resolve redirects or ZIP members because
     doing so would require network I/O or archive extraction.
     """
-    if is_printables_url(url):
-        return None
     predicted_ext = _predicted_url_download_extension(url, args)
     if predicted_ext in ARCHIVE_DOWNLOAD_EXTENSIONS:
         return None

@@ -1,9 +1,7 @@
 """Doctor health-check and optional cert-fingerprint pinning."""
 
 import json
-import os
 import sys
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 from bambu_cli.argutils import namespace_get as _namespace_get
@@ -16,7 +14,7 @@ from bambu_cli.constants import (
     FTP_ROOT_DIR,
 )
 from bambu_cli.context import RuntimeContext
-from bambu_cli.errors import BambuError, PrinterStatusIncomplete, TLSError, abort
+from bambu_cli.errors import BambuError, PrinterStatusIncomplete, abort
 from bambu_cli.logging_utils import logger
 from bambu_cli.paths import display_path as _display_path
 from bambu_cli.paths import exception_for_message as _exception_for_message
@@ -25,7 +23,7 @@ from bambu_cli.paths import path_for_message as _path_for_message
 from bambu_cli.printer_models import PRINTER_MODELS, PrinterModel, model_for_product_name, resolve_model
 from bambu_cli.report_compat import developer_mode
 from bambu_cli.textsafe import display_safe
-from bambu_cli.utils import _ensure_parent_dir, _redacted_serial
+from bambu_cli.utils import _ensure_parent_dir, _json_display_paths, _redacted_serial
 
 
 def _offer_pin_fingerprint(
@@ -130,6 +128,14 @@ def _reported_model(modules) -> PrinterModel | None:
     return None
 
 
+def _chamber_light_reported(status) -> bool | None:
+    """Whether the printer's own report lists a chamber light; None when it reports no lights at all."""
+    lights = status.get("lights_report") if isinstance(status, dict) else None
+    if not isinstance(lights, list) or not lights:
+        return None
+    return any(isinstance(e, dict) and str(e.get("node", "")).strip().lower() == "chamber_light" for e in lights)
+
+
 def cmd_doctor(args, ctx=None):
     """Health-check: auto-discover printer capabilities and verify configuration."""
     from bambu_cli.protocols.mqtt import probe_cert_fingerprint
@@ -221,7 +227,7 @@ def cmd_doctor(args, ctx=None):
                 st = printer.status(timeout=net_timeout, retries=0, require_complete=False)
             mods = printer.get_version(timeout=net_timeout) if st else None
             return st, mods, None
-        except TLSError as exc:
+        except (BambuError, OSError) as exc:
             return None, None, exc
 
     def _check_ftps():
@@ -242,7 +248,7 @@ def cmd_doctor(args, ctx=None):
         with ThreadPoolExecutor(max_workers=2) as pool:
             mqtt_future = pool.submit(_check_mqtt)
             ftps_future = pool.submit(_check_ftps)
-            status, modules, mqtt_tls_error = mqtt_future.result()
+            status, modules, mqtt_error = mqtt_future.result()
             fp, storage_layout, ftps_error = ftps_future.result()
     finally:
         if callable(release_mqtt):
@@ -250,20 +256,20 @@ def cmd_doctor(args, ctx=None):
 
     if not fp and not simulation:
         try:
-            fp = probe_cert_fingerprint(ctx.settings.printer_ip, 990, timeout=5)
+            fp = probe_cert_fingerprint(ctx.settings.printer_ip, 990, timeout=net_timeout)
         except Exception:
             fp = None
 
     def log_pin_hint():
-        if fp and not _expected_fingerprint() and not ctx.settings.insecure_tls:
+        if fp and not (ctx.settings.cert_fingerprint or _expected_fingerprint()) and not ctx.settings.insecure_tls:
             logger.info("      The printer uses a self-signed certificate. Pin it by adding to config.json:")
             logger.info(f'        "cert_fingerprint": "{fp}"')
             logger.info("      then re-run doctor.")
             logger.info("      Trust-on-first-use: a hostile LAN can poison this pin. Confirm it on the printer.")
 
     logger.info(f"   [2/4] Verifying MQTT connectivity to {shown_ip()}:{ctx.settings.mqtt_port}...")
-    if mqtt_tls_error is not None:
-        message = f"MQTT connection failed: {mqtt_tls_error}"
+    if mqtt_error is not None:
+        message = f"MQTT connection failed: {mqtt_error}"
         logger.error(f"   ❌ {message}")
         log_pin_hint()
         extra = {"certificate_fingerprint": fp} if fp else None
@@ -331,17 +337,26 @@ def cmd_doctor(args, ctx=None):
             logger.info(f"   🔐 Printer certificate SHA-256: {fp}")
             active_printer = ctx.printer_name or requested_printer
             if ctx.settings.insecure_tls or not _offer_pin_fingerprint(
-                fp, CONFIG_PATH, json_mode, printer_name=active_printer
+                fp, getattr(ctx, "config_path", None) or CONFIG_PATH, json_mode, printer_name=active_printer
             ):
                 logger.info('      Add "cert_fingerprint": "<above>" to config.json to pin this connection.')
 
     configured = resolve_model(ctx.settings.printer_model)
     firmware = status.get("sw_ver")
     if modules:
-        ota = next((m for m in modules if isinstance(m, dict) and m.get("name") == "ota"), None) or modules[0]
+        first_mod = modules[0] if isinstance(modules[0], dict) else {}
+        ota = next((m for m in modules if isinstance(m, dict) and m.get("name") == "ota"), None) or first_mod
         firmware = ota.get("sw_ver") or firmware
     reported = _reported_model(modules)
-    if reported is not None and (configured is None or reported.key != configured.key):
+    if not simulation and not ctx.settings.printer_model:
+        active_printer = getattr(ctx, "printer_name", None) or requested_printer
+        printer_flag = f" --printer {display_safe(active_printer)}" if active_printer else ""
+        suggested = reported.key if reported is not None else "<MODEL>"
+        logger.warning(
+            "   ⚠️  The printer model is not set, so slicing and starting prints are refused: "
+            f"run plate setup{printer_flag} --model {suggested}"
+        )
+    elif reported is not None and (configured is None or reported.key != configured.key):
         active_printer = getattr(ctx, "printer_name", None) or requested_printer
         printer_flag = f" --printer {display_safe(active_printer)}" if active_printer else ""
         logger.warning(
@@ -360,40 +375,40 @@ def cmd_doctor(args, ctx=None):
             allow_streamer=bool(ctx.settings.camera_allow_streamer),
         )
 
-    capabilities = {
-        "model": status.get("hw_ver") or (configured.full_name if configured else ctx.settings.printer_model),
-        "firmware": firmware or "Unknown",
-        "serial": _redacted_serial(),
-        "capabilities": {
-            "ams": "ams" in status,
-            "chamber_light": True,
-            "camera_snapshot": camera_snapshot,
-            "camera_snapshot_note": camera_snapshot_note,
-        },
-    }
+    capabilities = _json_display_paths(
+        {
+            "model": status.get("hw_ver") or (configured.full_name if configured else ctx.settings.printer_model),
+            "firmware": firmware or "Unknown",
+            "serial": _redacted_serial(),
+            "capabilities": {
+                "ams": "ams" in status,
+                "chamber_light": _chamber_light_reported(status),
+                "camera_snapshot": camera_snapshot,
+                "camera_snapshot_note": camera_snapshot_note,
+            },
+        }
+    )
 
-    if not cap_path:
-        # Created only now so a run that fails earlier leaves nothing behind.
-        fd, cap_path = tempfile.mkstemp(prefix="printer_capabilities_", suffix=".json")
-        os.close(fd)
-    try:
-        with open(cap_path, "w", encoding="utf-8") as f:
-            json.dump(capabilities, f, indent=2)
-    except OSError as e:
-        message = f"Could not write printer capabilities to {_path_for_message(cap_path)}: {_exception_for_message(e)}"
-        logger.error(message)
-        emit_doctor_failure("output", EXIT_FILE_ERROR, message, extra={"output": cap_path})
-        abort("", exit_code=EXIT_FILE_ERROR)
+    if cap_path:
+        try:
+            with open(cap_path, "w", encoding="utf-8") as f:
+                json.dump(capabilities, f, indent=2, allow_nan=False)
+        except OSError as e:
+            message = (
+                f"Could not write printer capabilities to {_path_for_message(cap_path)}: {_exception_for_message(e)}"
+            )
+            logger.error(message)
+            emit_doctor_failure("output", EXIT_FILE_ERROR, message, extra={"output": cap_path})
+            abort("", exit_code=EXIT_FILE_ERROR)
     logger.info(
         f"\n✨ Printer Details: Model={display_safe(capabilities['model'])}, "
         f"Firmware={display_safe(capabilities['firmware'])}, Serial={capabilities['serial']}"
     )
+    saved = f" Printer capabilities saved to {_display_path(cap_path)}" if cap_path else ""
     if slicer_problem is None:
-        logger.info(f"✅ All checks passed! Printer capabilities saved to {_display_path(cap_path)}")
+        logger.info(f"✅ All checks passed!{saved}")
     else:
-        logger.warning(
-            f"⚠️  Printer checks passed, but slicing requires OrcaSlicer. Printer capabilities saved to {_display_path(cap_path)}"
-        )
+        logger.warning(f"⚠️  Printer checks passed, but slicing requires OrcaSlicer.{saved}")
     if json_mode:
         # Mask IP address inside doctor capabilities report unless --verbose is checked (A0530-SEC-16)
         reported_ip = ctx.settings.printer_ip if verbose else "<redacted>"

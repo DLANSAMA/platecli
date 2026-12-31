@@ -65,14 +65,13 @@ def sanitize_profile_filename(name):
 
 
 def has_unresolved_multi_printer(raw_cfg):
-    """Return True when ``raw_cfg`` has multiple valid profiles and no ``default_printer``."""
+    """Return True when ``raw_cfg`` has multiple profiles and no ``default_printer``."""
     if not is_multi_printer_config(raw_cfg):
         return False
     printers = raw_cfg.get("printers")
     if not isinstance(printers, dict):
         return False
-    valid_profiles = [name for name, entry in printers.items() if isinstance(entry, dict)]
-    if len(valid_profiles) <= 1:
+    if len(printers) <= 1:
         return False
     default_name = raw_cfg.get("default_printer")
     default_name = default_name.strip() or None if isinstance(default_name, str) else None
@@ -647,9 +646,12 @@ def apply_config(cfg, printer_name=None):
     """
     from bambu_cli.context import RuntimeContext, Settings, get_current, set_current
 
-    if not cfg:
+    if not cfg and not (isinstance(printer_name, str) and printer_name.strip()):
         return
     effective_cfg, active_printer = resolve_printer_config(cfg, printer_name=printer_name)
+    raw_fp = effective_cfg.get("cert_fingerprint")
+    if raw_fp is not None and not isinstance(raw_fp, str):
+        raise ConfigError(f"config 'cert_fingerprint' must be a string, not {type(raw_fp).__name__}")
     settings = Settings.from_config(effective_cfg, printer_name=active_printer)
     if settings.insecure_tls:
         logger.warning(
@@ -716,12 +718,44 @@ def _enforce_secret_file_permissions(path, display):
         logger.warning(f"Could not tighten permissions on {display}: {exc}")
 
 
+def resolve_access_code_path(raw, config_path=None):
+    """The absolute path of an ``access_code_file`` value.
+
+    A relative path is looked up next to config.json, never in the current
+    directory, so a command gives the same answer from every directory and the
+    secret file stays beside the config that names it.
+    """
+    from bambu_cli.paths import expand_path as _expand_path
+
+    expanded = _expand_path(raw)
+    if os.path.isabs(expanded):
+        return expanded
+    base = os.path.dirname(os.path.abspath(_expand_path(config_path or CONFIG_PATH)))
+    return os.path.join(base, expanded)
+
+
+def access_code_cwd_hint(raw, config_path=None):
+    """A hint when a relative ``access_code_file`` exists only in the current directory, else ``None``."""
+    from bambu_cli.paths import expand_path as _expand_path
+
+    expanded = _expand_path(raw)
+    if os.path.isabs(expanded):
+        return None
+    resolved = resolve_access_code_path(raw, config_path)
+    if os.path.exists(resolved) or not os.path.exists(expanded):
+        return None
+    return (
+        f"access_code_file {raw!r} is relative, so it is looked up next to config.json "
+        f"({os.path.dirname(resolved)}), but a file with that name exists in the current directory. "
+        "Move it next to config.json or set access_code_file to its full path."
+    )
+
+
 def load_access_code():
     from bambu_cli.constants import EXIT_CONFIG_ERROR
     from bambu_cli.context import current_config
     from bambu_cli.paths import display_path as _display_path
     from bambu_cli.paths import exception_for_message as _exception_for_message
-    from bambu_cli.paths import expand_path as _expand_path
 
     cfg = current_config()
     # Precedence: when BOTH keys are present, the FILE wins. The migration story
@@ -753,7 +787,11 @@ def load_access_code():
         if not code_file.strip():
             logger.error("access_code_file must be a non-empty path string.")
             abort("", exit_code=EXIT_CONFIG_ERROR)
-        path = _expand_path(code_file)
+        path = resolve_access_code_path(code_file)
+        hint = access_code_cwd_hint(code_file)
+        if hint:
+            logger.error(hint)
+            abort("", exit_code=EXIT_CONFIG_ERROR)
         _enforce_secret_file_permissions(path, _display_path(path))
         try:
             # utf-8-sig: a hand-created secret file may carry a BOM that .strip()

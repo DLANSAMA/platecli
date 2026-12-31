@@ -57,3 +57,33 @@ def test_job_keeps_its_structured_failure_for_a_corrupt_zip(tmp_path, capsys):
     assert payload["failed_step"] == "extract"
     assert payload["command"] == "job"
     assert "corrupt" in payload["error"]
+
+
+def test_format_byte_limit_formats_exact_mib_and_bytes():
+    from bambu_cli.ziputil import format_byte_limit
+
+    assert format_byte_limit(2 * 1024 * 1024) == "2 MiB"
+    assert format_byte_limit(1024) == "1024 bytes"
+
+
+def test_zip_budget_remaining_tracks_usage_and_clamps_at_zero():
+    from bambu_cli.ziputil import ZipBudget, ZipSizeLimitError
+
+    budget = ZipBudget(100)
+    assert budget.remaining == 100
+    budget.consume(40, member="a.stl")
+    assert budget.remaining == 60
+    with pytest.raises(ZipSizeLimitError):
+        budget.consume(80, member="b.stl")
+    assert budget.remaining == 0
+
+
+def test_bounded_zip_stream_read_zero_returns_empty_without_consuming_budget():
+    from bambu_cli.ziputil import BoundedZipStream, ZipBudget
+
+    budget = ZipBudget(100)
+    stream = BoundedZipStream(io.BytesIO(b"hello"), 100, member="part.stl", budget=budget)
+    assert stream.read(0) == b""
+    assert budget.used == 0
+    assert stream.read(5) == b"hello"
+    assert budget.used == 5

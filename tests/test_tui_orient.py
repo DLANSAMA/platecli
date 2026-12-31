@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -202,7 +203,7 @@ _KEEP = OrientRequest(mode="keep")
 
 def test_flags_variants():
     # Relative to the default (auto): it needs no flag, keeping the file's pose does.
-    assert om.DEFAULT_REQUEST == OrientRequest(mode="auto")
+    assert OrientRequest(mode="auto") == om.DEFAULT_REQUEST
     assert om.flags(om.DEFAULT_REQUEST) == ""
     assert om.flags(_KEEP) == "--orient keep"
     assert om.flags(OrientRequest(face=2)) == "--face 2"
@@ -901,6 +902,69 @@ async def test_unloadable_model_shows_error_and_enter_keeps_pose(tmp_path):
         assert screen.orientation == OrientRequest(face=2)
 
 
+async def test_unloadable_model_disables_pose_buttons_and_focuses_cancel(tmp_path):
+    _install_ready_settings(tmp_path)
+    bad = tmp_path / "bad.stl"
+    bad.write_text("solid x\nendsolid x\n", encoding="utf-8")
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder())))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = str(bad)
+        screen.orientation = OrientRequest(face=1)
+        screen._orientation_source = str(bad)
+        await _orient(pilot, screen)
+        orient = app.screen
+        assert isinstance(orient, OrientScreen)
+        assert orient.editor is None
+
+        cancel_btn = orient.query_one("#orient-cancel", Button)
+        assert cancel_btn.disabled is False
+        assert orient.focused is cancel_btn
+        for button in orient.query("#orient-controls Button"):
+            if button.id != "orient-cancel":
+                assert button.disabled is True, button.id
+        assert orient.query_one("#orient-use", Button).disabled is True
+
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert isinstance(app.screen, PrepareScreen)
+        assert screen.orientation == OrientRequest(face=1)
+
+
+async def test_orient_screen_narrow_stacks_and_keeps_view_visible(tmp_path):
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path))))
+    async with app.run_test(size=(70, 24)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        await _orient(pilot, screen)
+        orient = app.screen
+        assert isinstance(orient, OrientScreen)
+
+        body = orient.query_one("#orient-body")
+        view = orient.query_one("#orient-view")
+        side = orient.query_one("#orient-side")
+        assert body.has_class("narrow") is True
+        assert view.outer_size.width > 0
+        assert view.outer_size.height > 0
+        assert side.region.y >= view.region.bottom
+        assert "\u2580" in _text(view)
+
+        await pilot.resize_terminal(100, 30)
+        await _settle(pilot)
+        assert body.has_class("narrow") is False
+        assert side.region.x >= view.region.right
+
+        await pilot.resize_terminal(70, 24)
+        await _settle(pilot)
+        assert body.has_class("narrow") is True
+        assert view.outer_size.width > 0
+        assert view.outer_size.height > 0
+
+
 async def test_orientation_row_in_preview(tmp_path):
     _install_ready_settings(tmp_path)
     stl = _stl(tmp_path)
@@ -1173,6 +1237,60 @@ async def test_model_view_backdrop_follows_a_light_theme():
         assert min(backdrop) > 200  # a pale backdrop, not a black box on a light screen
 
 
+async def test_model_view_redraws_on_theme_switch():
+    from textual.app import App
+
+    from bambu_cli.mesh.render import BACKGROUND
+    from bambu_cli.tui.theme import THEMES
+    from bambu_cli.tui.widgets.model_view import ModelView
+
+    class Host(App):
+        DEFAULT_CSS = "ModelView { width: 40; height: 10; }"
+
+        def compose(self):
+            yield ModelView(id="single")
+            yield ModelView(id="multi")
+
+    app = Host()
+    for theme in THEMES:
+        app.register_theme(theme)
+    app.theme = "platecli"
+    mesh = box(20, 20, 10)
+    rot = rotation_about("z", 0)
+    async with app.run_test(size=(80, 30)) as pilot:
+        await pilot.pause()
+        single = app.query_one("#single", ModelView)
+        multi = app.query_one("#multi", ModelView)
+        single.show_model(mesh, rot)
+        multi.show_views(mesh, rot)
+        await pilot.pause()
+
+        assert single._rendered_backdrop == BACKGROUND
+        assert multi._rendered_backdrop == BACKGROUND
+        assert single.content.spans[0].style.bgcolor.get_truecolor() == BACKGROUND
+        assert multi.content.spans[0].style.bgcolor.get_truecolor() == BACKGROUND
+
+        app.theme = "platecli-light"
+        await pilot.pause()
+        await pilot.pause()
+
+        light_bg = single.backdrop()
+        assert min(light_bg) > 200
+        assert single._rendered_backdrop == light_bg
+        assert multi._rendered_backdrop == multi.backdrop()
+        assert single.content.spans[0].style.bgcolor.get_truecolor() == light_bg
+        assert multi.content.spans[0].style.bgcolor.get_truecolor() == multi.backdrop()
+
+        app.theme = "platecli"
+        await pilot.pause()
+        await pilot.pause()
+
+        assert single._rendered_backdrop == BACKGROUND
+        assert multi._rendered_backdrop == BACKGROUND
+        assert single.content.spans[0].style.bgcolor.get_truecolor() == BACKGROUND
+        assert multi.content.spans[0].style.bgcolor.get_truecolor() == BACKGROUND
+
+
 def test_pose_editor_queue_helpers_defer_planning_and_apply_plan(tmp_path, monkeypatch):
     from bambu_cli.mesh import plan_orientation as real_plan
 
@@ -1182,7 +1300,9 @@ def test_pose_editor_queue_helpers_defer_planning_and_apply_plan(tmp_path, monke
     assert ed.planned_request == om.DEFAULT_REQUEST
 
     # Queue helpers must not invoke plan_orientation.
-    monkeypatch.setattr(om, "plan_orientation", lambda *_a, **_kw: pytest.fail("queue helper must not call plan_orientation"))
+    monkeypatch.setattr(
+        om, "plan_orientation", lambda *_a, **_kw: pytest.fail("queue helper must not call plan_orientation")
+    )
 
     ed.queue_turn("z", 15.0)
     assert ed.request == OrientRequest(mode="auto", rotations=(("z", 15.0),))
@@ -1481,7 +1601,21 @@ async def test_orient_single_char_keys_only_fire_when_model_view_is_focused(tmp_
         assert view.styles.border_top[0] == "round"
         assert view.border_subtitle == ""
         unfocused_cells = view.cell_size()
-        for key in ("f", "F", "x", "X", "y", "Y", "z", "Z", "left_square_bracket", "right_square_bracket", "a", "0", "v"):
+        for key in (
+            "f",
+            "F",
+            "x",
+            "X",
+            "y",
+            "Y",
+            "z",
+            "Z",
+            "left_square_bracket",
+            "right_square_bracket",
+            "a",
+            "0",
+            "v",
+        ):
             await pilot.press(key)
         await _settle(pilot)
         assert orient.editor.request == initial_request
@@ -1931,3 +2065,273 @@ def test_step_prepare_conversion_failure_aborts_without_slicing(tmp_path):
     assert "STEP" in (res.error or "")
     assert conv_calls == 1
     assert not slice_called
+
+
+async def test_orient_while_loading_ignores_pose_keys_and_enter_preserves_pose(tmp_path, monkeypatch):
+    """While load_pose_model is in flight, f is ignored and Enter cancels without wiping _start."""
+    import asyncio
+    import threading
+
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    load_started = threading.Event()
+    allow_load = threading.Event()
+    deps = _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path)))
+    pipeline = deps.get_pipeline()
+    real_load = pipeline.load_pose_model
+
+    def blocking_load(path: str):
+        load_started.set()
+        allow_load.wait(timeout=5.0)
+        return real_load(path)
+
+    monkeypatch.setattr(pipeline, "load_pose_model", blocking_load)
+
+    app = PlateApp(_args(), deps)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare(pilot)
+            screen.query_one("#source-input", Input).value = stl
+            screen.orientation = OrientRequest(face=2)
+            screen._orientation_source = stl
+
+            screen.action_orient()
+            for _ in range(200):
+                if load_started.is_set() and isinstance(app.screen, OrientScreen):
+                    break
+                await pilot.pause()
+                await asyncio.sleep(0.01)
+            assert load_started.is_set()
+            orient = app.screen
+            assert isinstance(orient, OrientScreen)
+            assert orient.editor is None
+
+            # Pose keys while loading do nothing (editor is None).
+            await pilot.press("f")
+            await pilot.pause()
+            assert isinstance(app.screen, OrientScreen)
+
+            # Pressing Enter while #orient-view is focused during loading cancels without wiping OrientRequest(face=2).
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, PrepareScreen)
+            assert screen.orientation == OrientRequest(face=2)
+            assert screen._orientation_source == stl
+
+            allow_load.set()
+            await _settle(pilot)
+    finally:
+        allow_load.set()
+
+
+async def test_orient_enter_while_loading_preserves_prepared_result_and_failure_resets_none(tmp_path, monkeypatch):
+    """Enter while loading preserves orientation and prepared result; Enter after load failure dismisses None."""
+    import asyncio
+    import threading
+
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    load_started = threading.Event()
+    allow_load = threading.Event()
+    deps = _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path)))
+    pipeline = deps.get_pipeline()
+    real_load = pipeline.load_pose_model
+
+    def blocking_load(path: str):
+        load_started.set()
+        allow_load.wait(timeout=5.0)
+        return real_load(path)
+
+    monkeypatch.setattr(pipeline, "load_pose_model", blocking_load)
+
+    app = PlateApp(_args(), deps)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare(pilot)
+            screen.query_one("#source-input", Input).value = stl
+            screen.orientation = OrientRequest(face=2)
+            screen._orientation_source = stl
+            screen.start_prepare()
+            await _settle(pilot)
+            prepared_result = screen.result
+            assert prepared_result is not None
+
+            screen.action_orient()
+            for _ in range(200):
+                if load_started.is_set() and isinstance(app.screen, OrientScreen):
+                    break
+                await pilot.pause()
+                await asyncio.sleep(0.01)
+            assert load_started.is_set()
+            assert isinstance(app.screen, OrientScreen)
+
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, PrepareScreen)
+            assert screen.orientation == OrientRequest(face=2)
+            assert screen.result is prepared_result
+
+            allow_load.set()
+            await _settle(pilot)
+
+            # After an actual load failure, Enter on #orient-view still dismisses None (resets pose).
+            bad = tmp_path / "broken_enter.stl"
+            bad.write_text("solid x\nendsolid x\n", encoding="utf-8")
+            dismissed: list[object] = []
+            bad_orient = OrientScreen(deps, str(bad), OrientRequest(face=2))
+            app.push_screen(bad_orient, dismissed.append)
+            await _settle(pilot)
+            assert bad_orient.editor is None
+            assert bad_orient._load_failed is True
+            bad_orient.query_one("#orient-view").focus()
+            await pilot.pause()
+            await pilot.press("enter")
+            await _settle(pilot)
+            assert dismissed == [None]
+    finally:
+        allow_load.set()
+
+
+async def test_orient_cancel_during_load_and_action_use_after_load_failure(tmp_path, monkeypatch):
+    """Escape during load drops late _loaded; action_use after load failure dismisses None."""
+    import asyncio
+    import threading
+
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    load_started = threading.Event()
+    allow_load = threading.Event()
+    deps = _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path)))
+    pipeline = deps.get_pipeline()
+    real_load = pipeline.load_pose_model
+
+    def blocking_load(path: str):
+        load_started.set()
+        allow_load.wait(timeout=5.0)
+        return real_load(path)
+
+    monkeypatch.setattr(pipeline, "load_pose_model", blocking_load)
+
+    app = PlateApp(_args(), deps)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare(pilot)
+            screen.query_one("#source-input", Input).value = stl
+            screen.orientation = OrientRequest(face=2)
+            screen._orientation_source = stl
+
+            screen.action_orient()
+            for _ in range(200):
+                if load_started.is_set() and isinstance(app.screen, OrientScreen):
+                    break
+                await pilot.pause()
+                await asyncio.sleep(0.01)
+            assert load_started.is_set()
+            orient = app.screen
+            assert isinstance(orient, OrientScreen)
+
+            # Cancel while loading: OrientScreen leaves, and late _loaded sees _left=True and exits cleanly.
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, PrepareScreen)
+            assert screen.orientation == OrientRequest(face=2)
+            allow_load.set()
+            await _settle(pilot)
+
+            # Direct action_use after load failure must dismiss with None, never stale _start.
+            bad = tmp_path / "broken.stl"
+            bad.write_text("solid x\nendsolid x\n", encoding="utf-8")
+            dismissed: list[object] = []
+            bad_orient = OrientScreen(deps, str(bad), OrientRequest(face=3))
+            app.push_screen(bad_orient, dismissed.append)
+            await _settle(pilot)
+            assert bad_orient.editor is None
+            bad_orient.action_use()
+            await _settle(pilot)
+            assert dismissed == [None]
+    finally:
+        allow_load.set()
+
+
+async def test_orient_unmount_guards_and_stale_worker_cancellations(tmp_path, monkeypatch):
+    """_draw() unmount guard, stale plan/draw cancellation, _show guard, and call_from_thread RuntimeError."""
+    import bambu_cli.tui.screens.orient as orient_screen_mod
+
+    _install_ready_settings(tmp_path)
+    stl = _stl(tmp_path)
+    deps = _deps(GoSteps(download=Recorder(), slice=_slicer(tmp_path)))
+    app = PlateApp(_args(), deps)
+
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = stl
+        await _orient(pilot, screen)
+        orient = app.screen
+        assert isinstance(orient, OrientScreen)
+        assert orient.editor is not None
+
+        # Stale _draw_worker before plan_orientation (ticket mismatch).
+        plan_calls = 0
+        orig_plan = orient_screen_mod.plan_orientation
+
+        def spy_plan(*args, **kwargs):
+            nonlocal plan_calls
+            plan_calls += 1
+            return orig_plan(*args, **kwargs)
+
+        monkeypatch.setattr(orient_screen_mod, "plan_orientation", spy_plan)
+        orient._draw_worker(orient._draws - 1, orient.editor.request, None, "iso", 10, 10, (0, 0, 0))
+        assert plan_calls == 0
+
+        # Stale _draw_worker after draw_model (ticket bumped mid-draw).
+        cft_calls = 0
+        orig_cft = app.call_from_thread
+
+        def spy_cft(*args, **kwargs):
+            nonlocal cft_calls
+            cft_calls += 1
+            return orig_cft(*args, **kwargs)
+
+        def bumping_draw(*args, **kwargs):
+            orient._draws += 1
+            return orient_screen_mod.Text("x")
+
+        monkeypatch.setattr(orient_screen_mod, "draw_model", bumping_draw)
+        monkeypatch.setattr(app, "call_from_thread", spy_cft)
+        orient._draw_worker(orient._draws, orient.editor.request, orient.editor.plan, "iso", 10, 10, (0, 0, 0))
+        assert cft_calls == 0
+
+        # Stale _show with mismatched ticket exits cleanly without querying widgets.
+        orient._show(
+            orient._draws - 1,
+            orient.editor.request,
+            orient.editor.plan,
+            orient.editor.loaded.mesh,
+            "iso",
+            (10, 10),
+            (0, 0, 0),
+            orient_screen_mod.Text("stale"),
+        )
+
+        # Unmount RuntimeError containment in _load_worker and _draw_worker.
+        monkeypatch.setattr(orient_screen_mod, "draw_model", lambda *_a, **_k: orient_screen_mod.Text("ok"))
+        monkeypatch.setattr(app, "call_from_thread", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("gone")))
+        orient._load_worker()
+        orient._draw_worker(orient._draws, orient.editor.request, orient.editor.plan, "iso", 10, 10, (0, 0, 0))
+
+        # Leave OrientScreen -> _left=True -> _draw(), on_resize(), and late _loaded() must be no-ops.
+        monkeypatch.undo()
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert orient._left is True
+        draws_before = orient._draws
+        orient._draw()
+        orient._loaded(None, None)
+        from textual import events
+
+        orient.on_resize(events.Resize(app.size, app.size))
+        assert orient._draws == draws_before

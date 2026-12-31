@@ -22,6 +22,7 @@ and choose a scenario without patching internals:
     benign_gl        write a valid .3mf but emit GL/thumbnail noise on stderr and
                      exit non-zero (the "headless GL failed but slice is fine"
                      path ``_finalize_slice`` treats as benign)
+    two_plates       write a valid .3mf with two sliced plates; exit 0
     empty_output     write a zero-byte output file; exit 0
     corrupt_output   write non-zip garbage to the output path; exit 0
     missing_output   write nothing; exit 0 (parser sees no output file)
@@ -67,9 +68,8 @@ import zipfile
 
 # ---- Minimal valid sliced-3MF payload ---------------------------------------
 # ``bambu_cli.slicer.output._is_valid_sliced_3mf`` requires a non-corrupt OPC zip
-# containing ``[Content_Types].xml`` plus either ``3D/3dmodel.model`` or a
-# ``Metadata/plate_*.gcode`` plate. We ship both so the fixture resembles a real
-# Bambu/Orca export.
+# containing ``[Content_Types].xml`` plus a non-empty ``Metadata/plate_<n>.gcode``
+# plate. We ship the model too so the fixture resembles a real Bambu/Orca export.
 
 _CONTENT_TYPES = (
     '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -88,12 +88,22 @@ _MODEL_XML = (
 _PLATE_GCODE = "; sliced by orca_stub (fake OrcaSlicer)\nG28\nG1 Z0.2 F600\n"
 
 
-def _write_valid_3mf(path: str) -> None:
+def _write_valid_3mf(path: str, plates: int = 1) -> None:
     """Write a small but structurally valid sliced .3mf zip package."""
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("[Content_Types].xml", _CONTENT_TYPES)
         zf.writestr("3D/3dmodel.model", _MODEL_XML)
-        zf.writestr("Metadata/plate_1.gcode", _PLATE_GCODE)
+        for number in range(1, plates + 1):
+            zf.writestr(f"Metadata/plate_{number}.gcode", _PLATE_GCODE)
+
+
+def _write_3mf_without_gcode(path: str, *, empty_plate: bool = False) -> None:
+    """A package that holds a model but no sliced G-code (or an empty plate member)."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", _CONTENT_TYPES)
+        zf.writestr("3D/3dmodel.model", _MODEL_XML)
+        if empty_plate:
+            zf.writestr("Metadata/plate_1.gcode", "")
 
 
 def _resolve_output_path(argv: list[str]) -> str | None:
@@ -280,6 +290,19 @@ def main(argv: list[str]) -> int:
         if outpath:
             with open(outpath, "wb") as fh:
                 fh.write(b"this is not a zip file, just garbage bytes" * 8)
+        print("done", file=stdout)
+        rc = 0
+
+    elif scenario == "two_plates":
+        # Copies that did not fit on one plate: the package holds two sliced plates.
+        if outpath:
+            _write_valid_3mf(outpath, plates=2)
+        print("slicing plates 1-2", file=stdout)
+        rc = 0
+
+    elif scenario in ("model_only_output", "empty_plate_output"):
+        if outpath:
+            _write_3mf_without_gcode(outpath, empty_plate=scenario == "empty_plate_output")
         print("done", file=stdout)
         rc = 0
 

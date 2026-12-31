@@ -66,6 +66,10 @@
         "additionalProperties": true
       },
       "type": "array"
+    },
+    "job_seen": {
+      "description": "On a `terminal` event: whether a print was seen running. False means the state is left over from an earlier job.",
+      "type": "boolean"
     }
   },
   "additionalProperties": true

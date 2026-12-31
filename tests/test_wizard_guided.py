@@ -7,6 +7,7 @@ import sys
 from argparse import Namespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from bambu_cli.errors import BambuError  # noqa: E402
 from bambu_cli.setup_cmd import common as common_mod  # noqa: E402
 from bambu_cli.setup_cmd import wizard as wizard_mod  # noqa: E402
@@ -847,3 +848,81 @@ def test_write_setup_config_prints_plate_doctor_command(tmp_path):
         common_mod._write_setup_config(config, printer_name="workshop")
     info_msgs = [c.args[0] for c in mock_logger.info.call_args_list if c.args]
     assert "Run 'plate doctor --printer workshop' to verify setup." in info_msgs
+
+
+@pytest.mark.parametrize(
+    "service_name",
+    [
+        "BBLP-P1S-._bblp._tcp.local.",
+        "BBLP-P1S._bblp._tcp.local.",
+    ],
+)
+def test_guided_setup_mdns_missing_serial_prompts_instead_of_saving_placeholder(service_name, tmp_path, monkeypatch):
+    cfg = tmp_path / "config.json"
+    # Missing-serial mDNS names yield ("YOUR_SERIAL", "P1S"); setup must prompt
+    # via _prompt_validated (rejecting placeholder/blank) and never save "YOUR_SERIAL".
+    answers = iter(
+        [
+            "",  # Use this printer? [Y/n]
+            "YOUR_SERIAL",  # rejected by _validate_printer_serial
+            "01P00A999888",  # valid serial entered by user
+            "",  # confirm detected model P1S
+            "",  # confirm nozzle 0.4
+        ]
+    )
+    prompts_seen: list[str] = []
+
+    def fake_prompt(msg, args=None, default=None):
+        prompts_seen.append(msg)
+        return next(answers, default or "")
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    args = Namespace(
+        json=False,
+        migrate_access_code=False,
+        scan_timeout=0.01,
+        printer_ip=None,
+        serial=None,
+        access_code=None,
+        access_code_file=None,
+        access_code_env=None,
+        model=None,
+        nozzle=None,
+        orca_slicer=None,
+        profiles_dir=None,
+        cert_fingerprint=None,
+        insecure_tls=False,
+        config=str(cfg),
+    )
+    services = [(service_name, "10.0.0.50")]
+
+    import builtins
+
+    real_import = builtins.__import__
+
+    def guarded(name, *a, **k):
+        if name == "zeroconf":
+            mock_zc_module = MagicMock()
+            mock_zc_module.Zeroconf = create_mock_zeroconf(services)
+            mock_zc_module.ServiceBrowser = mock_service_browser(services)
+            return mock_zc_module
+        return real_import(name, *a, **k)
+
+    with (
+        patch.object(common_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_config_path", return_value=str(cfg)),
+        patch.object(wizard_mod, "_prompt_text", side_effect=fake_prompt),
+        patch.object(wizard_mod, "_prompt_secret", return_value="87654321"),
+        patch.object(wizard_mod, "_prompt_access_code_file_path", return_value=None),
+        patch("bambu_cli.protocols.mqtt.probe_cert_fingerprint", return_value="aa:bb:cc"),
+        patch("builtins.__import__", side_effect=guarded),
+    ):
+        wizard_mod._cmd_setup_interactive(args)
+
+    assert any("Enter Printer Serial Number" in msg for msg in prompts_seen)
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    assert data["printer_ip"] == "10.0.0.50"
+    assert data["serial"] == "01P00A999888"
+    assert data["serial"] != "YOUR_SERIAL"
+    assert data["model"] == "P1S"

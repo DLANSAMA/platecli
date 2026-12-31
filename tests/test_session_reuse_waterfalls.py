@@ -99,6 +99,9 @@ class _SpyFtp:
     def size(self, path):
         return self._sizes.get(path)
 
+    def rename(self, src, dst):
+        self._sizes[dst] = self._sizes.pop(src)
+
     def close(self):
         pass
 
@@ -126,7 +129,9 @@ def test_doctor_opens_two_concurrent_tls_connections_and_reuses_mqtt_and_ftps_fp
         with spy.track("mqtt", wait_barrier=True):
             return _PrintBrokerClient(
                 status_replies=[{"print": dict(_FULL, hw_ver="P1P", sw_ver="01.05.00.00")}],
-                version_reply={"info": {"command": "get_version", "module": [{"name": "ota", "sw_ver": "01.06.00.00"}]}},
+                version_reply={
+                    "info": {"command": "get_version", "module": [{"name": "ota", "sw_ver": "01.06.00.00"}]}
+                },
             )
 
     def ftps_factory(_printer, timeout=60):
@@ -237,7 +242,7 @@ def test_run_job_confirm_reuses_single_mqtt_session_across_upload_and_print(monk
     def mqtt_factory(_printer, _client_id="", *, reconnect=False):
         with spy.track("mqtt"):
             return _PrintBrokerClient(
-                status_replies=[{"print": dict(_FULL)}],
+                status_replies=[{"print": dict(_FULL)}] * 3,
                 print_replies=[{"print": {"command": "project_file", "result": "success"}}],
             )
 

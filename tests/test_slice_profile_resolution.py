@@ -193,3 +193,199 @@ def test_cmd_slice_hands_orca_the_printer_bed_type(tmp_path, monkeypatch):
     with settings_ctx(orca_slicer=launcher, profiles_dir=root, printer_model="P1P", nozzle_size="0.4"):
         slice_cmd.cmd_slice(args)
     assert seen.get("bed_type") == "Textured PEI Plate"
+
+
+def test_inherits_slash_resolves_mapped_space_name_and_direct_subpath(tmp_path):
+    fil_dir = tmp_path / "filament"
+    _write(fil_dir / "Bambu Support For PA PET @base.json", {"filament_type": ["PA"], "parent": "mapped"})
+    mapped_child = _write(
+        fil_dir / "support_child.json",
+        {"inherits": "Bambu Support For PA/PET @base", "child": True},
+    )
+    loaded_mapped = P._load_flattened_profile(mapped_child)
+    assert loaded_mapped == {"filament_type": ["PA"], "parent": "mapped", "child": True}
+
+    _write(fil_dir / "nested" / "subparent.json", {"parent": "direct"})
+    direct_child = _write(fil_dir / "direct_child.json", {"inherits": "nested/subparent", "child": True})
+    loaded_direct = P._load_flattened_profile(direct_child)
+    assert loaded_direct == {"parent": "direct", "child": True}
+
+
+def test_inherits_resolves_parent_from_filament_model_subdir_to_base_dir(tmp_path):
+    fil_dir = tmp_path / "filament"
+    _write(fil_dir / "Bambu Support For PA PET @base.json", {"filament_type": ["PA"], "bed_temp": "80"})
+    child = _write(
+        fil_dir / "P1P" / "Bambu Support For PA PET @BBL P1P.json",
+        {"inherits": "Bambu Support For PA/PET @base", "name": "P1P"},
+    )
+    loaded = P._load_flattened_profile(child)
+    assert loaded == {"filament_type": ["PA"], "bed_temp": "80", "name": "P1P"}
+
+
+@pytest.mark.parametrize(
+    "bad_ref",
+    ["../secret", "/abs/path", "\\win\\path", "   ", "bad\x00name", "bad\nname", "C:drive"],
+)
+def test_inherits_rejects_invalid_references_and_control_chars(tmp_path, bad_ref):
+    _write(tmp_path / "secret.json", {"secret": True})
+    child = _write(tmp_path / "filament" / "P1P" / "child.json", {"inherits": bad_ref})
+    with pytest.raises(ValueError, match="invalid profile inherits reference"):
+        P._load_flattened_profile(child)
+
+
+def test_cmd_slice_02_nozzle_rejects_04_process_and_picks_02_profiles(tmp_path, monkeypatch):
+    from bambu_cli.slicer import cmd as slice_cmd
+    from tests.bambu_test_base import settings_ctx
+    from tests.fakes.orca_stub import make_orca_launcher, write_stl
+
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("ORCA_STUB_SCENARIO", "success")
+    launcher = make_orca_launcher(str(tmp_path))
+    root = tmp_path / "profiles"
+    _write(root / "machine" / "Bambu Lab P1P.json", {"default_bed_type": "Textured PEI Plate"})
+    _write(root / "machine" / "Bambu Lab P1P 0.2 nozzle.json", {"name": "Bambu Lab P1P 0.2 nozzle"})
+    _write(
+        root / "process" / "0.20mm Standard @BBL P1P.json",
+        {"layer_height": "0.2", "compatible_printers": ["Bambu Lab P1P 0.4 nozzle"]},
+    )
+    _write(
+        root / "process" / "0.10mm Standard @BBL P1P 0.2 nozzle.json",
+        {"layer_height": "0.1", "compatible_printers": ["Bambu Lab P1P 0.2 nozzle"]},
+    )
+    _write(root / "filament" / "Bambu PLA Basic @base.json", {"compatible_printers": []})
+    _write(
+        root / "filament" / "P1P" / "Bambu PLA Basic @BBL P1P.json",
+        {"compatible_printers": ["Bambu Lab P1P 0.4 nozzle"]},
+    )
+    _write(
+        root / "filament" / "P1P" / "Bambu PLA Basic @BBL P1P 0.2 nozzle.json",
+        {"compatible_printers": ["Bambu Lab P1P 0.2 nozzle"]},
+    )
+
+    model = write_stl(str(tmp_path / "model.stl"))
+    seen = {}
+    real = slice_cmd._create_temp_profiles
+
+    def spy(process, filament, args, **kwargs):
+        seen["process"] = os.path.basename(process)
+        seen["filament"] = os.path.basename(filament)
+        return real(process, filament, args, **kwargs)
+
+    monkeypatch.setattr(slice_cmd, "_create_temp_profiles", spy)
+    args = argparse.Namespace(
+        file=model, output=str(tmp_path), quality="standard", copies=1, infill=15, pattern="grid",
+        supports=False, nozzle_temp=None, bed_temp=None, filament="PLA Basic", json=False, threads=None,
+        list_settings=False,
+    )  # fmt: skip
+    with settings_ctx(orca_slicer=launcher, profiles_dir=str(root), printer_model="P1P", nozzle_size="0.2"):
+        slice_cmd.cmd_slice(args)
+    assert seen["process"] == "0.10mm Standard @BBL P1P 0.2 nozzle.json"
+    assert seen["filament"] == "Bambu PLA Basic @BBL P1P 0.2 nozzle.json"
+
+
+def test_discover_process_profile_prefers_compatible_nozzle_over_conflicting_owner(tmp_path):
+    proc = tmp_path / "process"
+    _write(proc / "0.12mm Fine @BBL P1P.json", {"compatible_printers": ["Bambu Lab P1P 0.4 nozzle"]})
+    _write(proc / "0.12mm Draft @BBL P1P 0.2 nozzle.json", {"compatible_printers": ["Bambu Lab P1P 0.2 nozzle"]})
+    qmap = P.quality_map_for("P1P")
+
+    found = P._discover_process_profile(
+        "high",
+        qmap,
+        model_code="P1P",
+        compatible_printer="Bambu Lab P1P 0.2 nozzle",
+        profiles_dir=str(tmp_path),
+    )
+    assert found is not None
+    assert os.path.basename(found) == "0.12mm Draft @BBL P1P 0.2 nozzle.json"
+    assert P._available_layer_heights(str(tmp_path), "P1P", "Bambu Lab P1P 0.2 nozzle") == ["0.12"]
+
+    # Without compatible_printer, "nozzle" files remain excluded and owner wins.
+    found_no_compat = P._discover_process_profile("high", qmap, model_code="P1P", profiles_dir=str(tmp_path))
+    assert found_no_compat is not None
+    assert os.path.basename(found_no_compat) == "0.12mm Fine @BBL P1P.json"
+
+
+def test_profile_compatible_state_handles_none_and_nondict_json(tmp_path):
+    arr = tmp_path / "list_compat.json"
+    arr.write_text(json.dumps(["compatible_printers"]), encoding="utf-8")
+
+    assert P._profile_compatible_state(str(arr), None) == "unspecified"
+    assert P._profile_compatible_state(str(arr), "Bambu Lab P1P 0.4 nozzle") == "unspecified"
+
+
+def test_discover_process_profile_non_04_nozzle_fallbacks_and_edge_cases(tmp_path):
+    # Missing process dir returns empty heights.
+    assert P._available_layer_heights(str(tmp_path), "P1P", None) == []
+
+    proc = tmp_path / "process"
+    proc.mkdir()
+    (proc / "README.txt").write_text("not a json file", encoding="utf-8")
+    _write(proc / "fdm_process_common.json", {"layer_height": "0.2"})
+    _write(
+        proc / "0.18mm Fine @BBL P1P 0.6 nozzle.json",
+        {"compatible_printers": ["Bambu Lab P1P 0.6 nozzle"]},
+    )
+    _write(
+        proc / "0.30mm Draft @BBL P1P 0.6 nozzle.json",
+        {"compatible_printers": ["Bambu Lab P1P 0.6 nozzle"]},
+    )
+    _write(
+        proc / "0.42mm Standard @BBL P1P 0.6 nozzle.json",
+        {"compatible_printers": ["Bambu Lab P1P 0.6 nozzle"]},
+    )
+    qmap = P.quality_map_for("P1P")
+
+    # Non-float quality with fallback=False returns None cleanly.
+    assert (
+        P._discover_process_profile("standard", qmap, model_code="P1P", profiles_dir=str(tmp_path), fallback=False)
+        is None
+    )
+
+    # Non-0.4mm nozzle fallbacks for draft and high when 0.20mm/0.28mm/0.12mm are absent.
+    draft = P._discover_process_profile(
+        "draft",
+        qmap,
+        model_code="P1P",
+        compatible_printer="Bambu Lab P1P 0.6 nozzle",
+        profiles_dir=str(tmp_path),
+    )
+    assert draft is not None and os.path.basename(draft) == "0.30mm Draft @BBL P1P 0.6 nozzle.json"
+
+    high = P._discover_process_profile(
+        "high",
+        qmap,
+        model_code="P1P",
+        compatible_printer="Bambu Lab P1P 0.6 nozzle",
+        profiles_dir=str(tmp_path),
+    )
+    assert high is not None and os.path.basename(high) == "0.18mm Fine @BBL P1P 0.6 nozzle.json"
+
+    # _available_layer_heights skips non-json, non-height json, and mismatched nozzle profiles.
+    assert P._available_layer_heights(str(tmp_path), "P1P", None) == []
+    assert P._available_layer_heights(str(tmp_path), "P1P", "Bambu Lab P1P 0.6 nozzle") == ["0.18", "0.30", "0.42"]
+
+
+def test_load_flattened_profile_rejects_nondict_json_and_cross_drive_commonpath(tmp_path, monkeypatch):
+    bad = tmp_path / "process" / "bad_list.json"
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text(json.dumps([1, 2, 3]), encoding="utf-8")
+    with pytest.raises(ValueError, match="expected object"):
+        P._load_flattened_profile(str(bad))
+
+    _write(tmp_path / "process" / "parent.json", {"layer_height": "0.2"})
+    child = _write(tmp_path / "process" / "child.json", {"inherits": "parent"})
+
+    def _cross_drive(paths):
+        raise ValueError("Paths don't have the same drive")
+
+    monkeypatch.setattr(P.os.path, "commonpath", _cross_drive)
+    with pytest.raises(ValueError, match="escapes profiles directory"):
+        P._load_flattened_profile(child)
+
+
+def test_speed_numeric_override_sets_wall_and_infill_speeds(profiles):
+    proc, _fil = _read_back(P._create_temp_profiles(profiles.process, profiles.filament, _no_temp_flags(speed=150)))
+    assert proc["outer_wall_speed"] == "150"
+    assert proc["inner_wall_speed"] == "150"
+    assert proc["sparse_infill_speed"] == "150"

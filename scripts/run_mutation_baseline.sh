@@ -17,7 +17,7 @@ cd "$ROOT"
 # only inherits exported vars. Without this the child fell back to its own
 # hardcoded default, so a local run printed "floor: 40%" in this header and then
 # enforced a different number a few lines later.
-export MUTATION_SCORE_FLOOR="${MUTATION_SCORE_FLOOR:-48}"
+export MUTATION_SCORE_FLOOR="${MUTATION_SCORE_FLOOR:-90}"
 
 if [[ -x .venv/bin/mutmut ]]; then
   MUTMUT=(.venv/bin/mutmut)

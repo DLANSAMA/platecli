@@ -30,9 +30,11 @@ from tests.tui_text import widget_text  # noqa: E402
 
 _IDLE = StatusSnapshot(ok=True, raw={"gcode_state": "IDLE", "mc_percent": 0}, ams={"units": []})
 
+
 class FakeStatusProvider:
     def fetch(self, args):
         return _IDLE
+
 
 class Recorder:
     def __init__(self, return_value=None, raises=None):
@@ -46,6 +48,7 @@ class Recorder:
             raise self.raises
         return self.return_value
 
+
 @pytest.fixture(autouse=True)
 def _isolated_cwd(tmp_path, monkeypatch):
     """Never let a declined print drop its preserved file in the repo.
@@ -55,11 +58,13 @@ def _isolated_cwd(tmp_path, monkeypatch):
     """
     monkeypatch.chdir(tmp_path)
 
+
 @pytest.fixture(autouse=True)
 def _reset_context():
     saved = _context.get_current()
     yield
     _context.set_current(saved)
+
 
 def _install_ready_settings(tmp_path, **overrides):
     from dataclasses import replace
@@ -82,15 +87,18 @@ def _install_ready_settings(tmp_path, **overrides):
     _context.set_current(RuntimeContext(settings=settings))
     return settings
 
+
 def _args(**kwargs):
     base = {"cmd": "tui", "sim": False, "json": False, "verbose": False}
     base.update(kwargs)
     return argparse.Namespace(**base)
 
+
 def _make_stl(tmp_path, name="cube.stl"):
     p = tmp_path / name
     p.write_text("solid cube\nendsolid cube\n", encoding="utf-8")
     return str(p)
+
 
 def _sliced_3mf(tmp_path, name="cube.gcode.3mf"):
     p = tmp_path / name
@@ -104,6 +112,7 @@ def _sliced_3mf(tmp_path, name="cube.gcode.3mf"):
         )
     return str(p)
 
+
 def _deps(steps=None, ams_detector=None):
     return TuiDeps(
         status_provider=FakeStatusProvider(),
@@ -111,11 +120,13 @@ def _deps(steps=None, ams_detector=None):
         ams_detector=ams_detector if ams_detector is not None else (lambda args: None),
     )
 
+
 async def _settle(pilot):
     """Let queued messages AND thread workers finish before asserting."""
     await pilot.pause()
     await pilot.app.workers.wait_for_complete()
     await pilot.pause()
+
 
 async def _open_prepare(pilot):
     await pilot.press("ctrl+n")
@@ -124,16 +135,20 @@ async def _open_prepare(pilot):
     assert isinstance(screen, PrepareScreen)
     return screen
 
+
 async def _submit_source(pilot, screen, source):
     screen.query_one("#source-input", Input).value = source
     screen.query_one("#source-input", Input).focus()
     await pilot.press("enter")
     await _settle(pilot)
 
+
 def _text(widget) -> str:
     return widget_text(widget)
 
+
 # ---------------------------------------------------------------------------
+
 
 async def test_n_opens_prepare_screen(tmp_path):
     _install_ready_settings(tmp_path)
@@ -145,6 +160,7 @@ async def test_n_opens_prepare_screen(tmp_path):
         await pilot.press("ctrl+n")
         await _settle(pilot)
         assert sum(isinstance(s, PrepareScreen) for s in app.screen_stack) == 1
+
 
 async def test_invalid_source_shows_inline_error(tmp_path):
     _install_ready_settings(tmp_path)
@@ -163,6 +179,7 @@ async def test_invalid_source_shows_inline_error(tmp_path):
         screen.query_one("#source-input", Input).value = "x"
         await pilot.pause()
         assert _text(screen.query_one("#source-error", Static)) == ""
+
 
 async def test_valid_local_stl_reaches_preview(tmp_path):
     _install_ready_settings(tmp_path)
@@ -190,6 +207,7 @@ async def test_valid_local_stl_reaches_preview(tmp_path):
     # Leaving the screen took the temp workdir with it.
     assert not os.path.exists(workdir)
 
+
 async def test_presliced_3mf_shows_material_not_applied_caveat(tmp_path):
     _install_ready_settings(tmp_path)
     presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
@@ -211,6 +229,7 @@ async def test_presliced_3mf_shows_material_not_applied_caveat(tmp_path):
     # row here (model, printer, estimate), so its absence is the whole guard.
     assert "PETG" not in preview
     assert slicer.calls == []
+
 
 async def test_editing_source_after_presliced_3mf_unlocks_settings_and_orient(tmp_path):
     _install_ready_settings(tmp_path)
@@ -239,6 +258,7 @@ async def test_editing_source_after_presliced_3mf_unlocks_settings_and_orient(tm
         assert _text(screen.query_one("#orient-summary", Static)) == ""
         assert _text(screen.query_one("#preview", Static)) == ""
         assert screen.settings_lock_reason() is None
+
 
 async def test_failed_prepare_after_presliced_3mf_unlocks_settings_and_orient(tmp_path):
     _install_ready_settings(tmp_path)
@@ -273,6 +293,7 @@ async def test_failed_prepare_after_presliced_3mf_unlocks_settings_and_orient(tm
         assert _text(screen.query_one("#orient-summary", Static)) == ""
         assert screen.settings_lock_reason() is None
 
+
 async def test_ams_detected_material_is_preselected(tmp_path):
     _install_ready_settings(tmp_path)
     app = PlateApp(_args(), _deps(ams_detector=lambda args: "PETG"))
@@ -287,6 +308,7 @@ async def test_ams_detected_material_is_preselected(tmp_path):
         assert petg.value is True
         assert pla.value is False
 
+
 async def test_no_ams_detection_keeps_pla_default(tmp_path):
     _install_ready_settings(tmp_path)
     # A detector that fails entirely (the real one returns None on any error).
@@ -299,6 +321,7 @@ async def test_no_ams_detection_keeps_pla_default(tmp_path):
         assert screen.selected_supports() is False
         for name in ("pla", "petg", "abs", "tpu"):
             assert "(detected in AMS)" not in str(screen.query_one(f"#material-{name}", RadioButton).label)
+
 
 async def test_pipeline_failure_renders_inline_and_app_survives(tmp_path):
     _install_ready_settings(tmp_path)
@@ -314,6 +337,7 @@ async def test_pipeline_failure_renders_inline_and_app_survives(tmp_path):
         assert "slicer exploded" in status
         assert screen.result is None
         assert app.is_running is True
+
 
 async def test_supports_checkbox_and_quality_reach_the_slicer(tmp_path):
     _install_ready_settings(tmp_path)
@@ -335,6 +359,7 @@ async def test_supports_checkbox_and_quality_reach_the_slicer(tmp_path):
     assert len(slicer.calls) == 1
     assert slicer.calls[0].supports is True
     assert slicer.calls[0].quality == "draft"
+
 
 async def test_missing_slicer_opens_prepare_with_notice_and_allows_presliced(tmp_path):
     settings = _install_ready_settings(tmp_path)
@@ -368,7 +393,8 @@ async def test_missing_slicer_opens_prepare_with_notice_and_allows_presliced(tmp
         assert slicer.calls == []
 
 
-async def test_missing_orca_binary_shows_install_hint_inline_for_stl(tmp_path):
+async def test_missing_orca_binary_shows_install_hint_inline_for_stl(tmp_path, monkeypatch):
+    monkeypatch.setattr("bambu_cli.config.detect_orca_slicer", lambda: None)
     _install_ready_settings(tmp_path, orca_slicer="/no/such/orca")
     stl = _make_stl(tmp_path)
     slicer = Recorder()
@@ -381,6 +407,23 @@ async def test_missing_orca_binary_shows_install_hint_inline_for_stl(tmp_path):
         status = _text(screen.query_one("#prepare-status", Static))
         assert "OrcaSlicer" in status
         assert "plate setup" in status
+        assert slicer.calls == []
+
+
+async def test_missing_orca_binary_omits_install_hint_when_detected_elsewhere(tmp_path, monkeypatch):
+    monkeypatch.setattr("bambu_cli.config.detect_orca_slicer", lambda: "/opt/OrcaSlicer.AppImage")
+    _install_ready_settings(tmp_path, orca_slicer="/no/such/orca")
+    stl = _make_stl(tmp_path)
+    slicer = Recorder()
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=slicer)))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen.query_one("#slicer-notice", Static).has_class("shown")
+        await _submit_source(pilot, screen, stl)
+        status = _text(screen.query_one("#prepare-status", Static))
+        assert "OrcaSlicer not found at /no/such/orca" in status
+        assert "plate setup" not in status
         assert slicer.calls == []
 
 
@@ -399,6 +442,7 @@ async def test_unconfigured_printer_blocks_prepare(tmp_path):
         await _settle(pilot)
         assert not isinstance(app.screen, PreflightErrorScreen)
 
+
 async def test_escape_returns_to_dashboard_from_prepare(tmp_path):
     _install_ready_settings(tmp_path)
     app = PlateApp(_args(), _deps())
@@ -408,6 +452,7 @@ async def test_escape_returns_to_dashboard_from_prepare(tmp_path):
         await pilot.press("escape")
         await _settle(pilot)
         assert not isinstance(app.screen, PrepareScreen)
+
 
 async def test_unexpected_pipeline_error_is_reported_not_raised(tmp_path):
     """A non-BambuError from a collaborator still renders inline (thread worker)."""
@@ -423,6 +468,7 @@ async def test_unexpected_pipeline_error_is_reported_not_raised(tmp_path):
         assert "disk on fire" in _text(screen.query_one("#prepare-status", Static))
         assert screen.result is None
         assert app.is_running is True
+
 
 async def test_second_prepare_cleans_up_the_first_workdir(tmp_path):
     """Re-preparing must not leak the previous run's temp workdir."""
@@ -442,6 +488,7 @@ async def test_second_prepare_cleans_up_the_first_workdir(tmp_path):
         assert first_workdir != second_workdir
         assert not os.path.exists(first_workdir)
 
+
 async def _open_prepare_nowait(pilot):
     """Open the prepare screen WITHOUT waiting for its workers to finish.
 
@@ -455,6 +502,7 @@ async def _open_prepare_nowait(pilot):
     assert isinstance(screen, PrepareScreen)
     return screen
 
+
 async def _wait_for(condition, pilot, timeout=5.0):
     """Pump the UI until ``condition()`` is true (never sleeps blindly)."""
     import asyncio
@@ -464,6 +512,7 @@ async def _wait_for(condition, pilot, timeout=5.0):
         assert asyncio.get_event_loop().time() < deadline, "condition never became true"
         await pilot.pause()
         await asyncio.sleep(0.02)
+
 
 async def test_escaping_mid_prepare_does_not_leak_the_workdir(tmp_path):
     """Leaving the screen while the pipeline is still running still cleans up.
@@ -506,6 +555,7 @@ async def test_escaping_mid_prepare_does_not_leak_the_workdir(tmp_path):
         gate.set()
 
     assert not os.path.exists(seen["workdir"]), f"leaked temp workdir {seen['workdir']}"
+
 
 async def test_manual_material_choice_survives_late_ams_detection(tmp_path):
     """A slow AMS read must never overwrite a choice the user already made.
@@ -615,6 +665,7 @@ async def test_escaping_during_slicer_preflight_ignores_late_result(tmp_path, mo
     finally:
         gate.set()
 
+
 def test_message_less_prepare_failure_is_not_diagnosed_as_unreachable(tmp_path):
     """A blank OSError from the slicer is a prepare failure, not a dead printer."""
     from bambu_cli.tui.services import PipelineService
@@ -629,6 +680,7 @@ def test_message_less_prepare_failure_is_not_diagnosed_as_unreachable(tmp_path):
     assert result.error == "Preparing the model failed (OSError)."
     assert not os.path.exists(result.state.workdir)
 
+
 # ---------------------------------------------------------------------------
 # Layout: the form on the left, what the run produced on the right
 #
@@ -641,12 +693,14 @@ def test_message_less_prepare_failure_is_not_diagnosed_as_unreachable(tmp_path):
 _WIDE = (100, 30)
 _NARROW = (80, 24)
 
+
 def _column_of(screen, selector):
     """Which prepare column owns a widget ('prepare-inputs'/'prepare-output')."""
     for ancestor in screen.query_one(selector).ancestors:
         if ancestor.id in ("prepare-inputs", "prepare-output"):
             return ancestor.id
     return None
+
 
 async def test_wide_terminal_puts_the_form_beside_the_results(tmp_path):
     _install_ready_settings(tmp_path)
@@ -679,6 +733,7 @@ async def test_wide_terminal_puts_the_form_beside_the_results(tmp_path):
         assert output.region.y == inputs.region.y
         assert not screen.query_one("#prepare-columns").has_class("narrow")
 
+
 async def test_wide_terminal_shows_the_estimate_without_scrolling(tmp_path):
     """The point of the restructure: preview + Start print visible with the form."""
     _install_ready_settings(tmp_path)
@@ -698,6 +753,7 @@ async def test_wide_terminal_shows_the_estimate_without_scrolling(tmp_path):
             assert viewport.contains_region(screen.query_one(selector).region), selector
         # …and nothing had to scroll to get there.
         assert screen.query_one("#prepare-body").scroll_offset.y == 0
+
 
 async def test_narrow_terminal_stacks_the_columns(tmp_path):
     """Two 40-column halves cannot hold a material label, so 80x24 stacks."""
@@ -720,6 +776,7 @@ async def test_narrow_terminal_stacks_the_columns(tmp_path):
         # compact: one row per material and no border, so the form and its
         # result share an 80x24 screen.
         assert material.outer_size.height == len(("PLA", "PETG", "ABS", "TPU"))
+
 
 async def test_detected_material_label_survives_the_form_scrollbar(tmp_path):
     """A short terminal must not truncate WHICH material was detected.
@@ -747,6 +804,7 @@ async def test_detected_material_label_survives_the_form_scrollbar(tmp_path):
         needed = Text.from_markup(str(button.label)).cell_len + 4
         assert screen.query_one("#material-set").content_size.width >= needed
 
+
 async def test_narrow_terminal_scrolls_the_finished_run_into_view(tmp_path):
     """Stacked, the results start below the fold; the finished run must come up."""
     _install_ready_settings(tmp_path)
@@ -769,10 +827,12 @@ async def test_narrow_terminal_scrolls_the_finished_run_into_view(tmp_path):
         assert app.screen.region.contains_region(button.region)
         assert preview.outer_size.width <= 80
 
+
 # ---------------------------------------------------------------------------
 # The results column: a titled box that says what will land in it, and a
 # label/value grid whose wrapped values stay out of the label column.
 # ---------------------------------------------------------------------------
+
 
 def _render_at(renderable, width):
     """Plain text of a Rich renderable at an exact console width.
@@ -787,6 +847,7 @@ def _render_at(renderable, width):
     with console.capture() as capture:
         console.print(renderable)
     return capture.get()
+
 
 def test_summary_grid_wraps_a_value_under_the_value_column():
     """The defect: f"{label:<11}{value}" continued a wrap in the label column.
@@ -808,6 +869,7 @@ def test_summary_grid_wraps_a_value_under_the_value_column():
         assert line.index("nozzle") == value_column, line
         assert line[:value_column].strip() == "", line
 
+
 def test_summary_grid_renders_a_bracketed_filename_verbatim():
     """A "[" in a filename is not Rich markup: str cells would eat it."""
     from bambu_cli.tui.widgets.summary import summary_grid
@@ -819,11 +881,13 @@ def test_summary_grid_renders_a_bracketed_filename_verbatim():
     closing = _render_at(summary_grid([("Model", "a[/b]c.gcode")]), 60)
     assert "a[/b]c.gcode" in closing
 
+
 def test_summary_grid_tolerates_no_rows():
     from bambu_cli.tui.widgets.summary import summary_grid
 
     assert _render_at(summary_grid(None), 40).strip() == ""
     assert _render_at(summary_grid([]), 40).strip() == ""
+
 
 async def test_results_column_is_a_titled_box_with_a_placeholder(tmp_path):
     """Before any run the column must not read as a half-rendered widget."""
@@ -845,6 +909,7 @@ async def test_results_column_is_a_titled_box_with_a_placeholder(tmp_path):
         assert "Estimate" not in placeholder
         assert _text(screen.query_one("#preview", Static)) == ""
 
+
 async def test_placeholder_is_replaced_by_the_real_status(tmp_path):
     _install_ready_settings(tmp_path)
     stl = _make_stl(tmp_path)
@@ -859,6 +924,7 @@ async def test_placeholder_is_replaced_by_the_real_status(tmp_path):
         status = _text(screen.query_one("#prepare-status", Static))
         assert "Nothing prepared yet" not in status
         assert "Start print" in status
+
 
 async def test_preview_never_starts_a_line_in_the_label_column(tmp_path):
     """The screen, not just the helper: a wrap must not invent a field name."""
@@ -882,6 +948,7 @@ async def test_preview_never_starts_a_line_in_the_label_column(tmp_path):
             if line and not line.startswith(" "):
                 assert line.split()[0] in labels, line
 
+
 async def test_preview_shows_a_bracketed_filename_verbatim(tmp_path):
     """End to end: the preview Static must not markup-parse a filename."""
     _install_ready_settings(tmp_path)
@@ -897,6 +964,7 @@ async def test_preview_shows_a_bracketed_filename_verbatim(tmp_path):
 
         assert "benchy [remix] v2.stl" in _text(screen.query_one("#preview", Static))
 
+
 async def test_form_groups_are_one_width_that_fills_the_column(tmp_path):
     """One form, not four boxes of unrelated size with a ragged right edge."""
     _install_ready_settings(tmp_path)
@@ -911,6 +979,7 @@ async def test_form_groups_are_one_width_that_fills_the_column(tmp_path):
             for selector in ("#material-set", "#quality-set", "#supports-check", "#prepare-actions")
         }
         assert set(widths.values()) == {column}, widths
+
 
 async def test_narrow_terminal_scrolls_a_failure_into_view(tmp_path):
     """Stacked, a failure lands below the fold too — and looks like nothing ran.
@@ -1070,10 +1139,10 @@ def test_state_matches_prepare_inputs_pure():
     )
 
     # Scheme-less URLs normalize the same way validate_source normalizes them.
-    url_state = WizardState(source="https://www.printables.com/model/123", sliced=True)
+    url_state = WizardState(source="https://www.example.com/models/123.stl", sliced=True)
     assert state_matches_prepare_inputs(
         url_state,
-        source="  www.printables.com/model/123  ",
+        source="  www.example.com/models/123.stl  ",
         material="PLA",
         quality="standard",
         supports=False,
@@ -1897,3 +1966,1162 @@ async def test_dual_nozzle_prepare_opens_in_upload_only_mode(tmp_path, model):
         assert screen.query_one("#settings-button", Button).disabled is True
 
 
+@pytest.mark.parametrize("size", [(103, 24), (103, 22)])
+async def test_pose_view_at_103_cols_fits_scrollbar_and_stays_visible(tmp_path, size):
+    """At 103x24 and 103x22 with a vertical scrollbar, #pose-view matches its cell width without wrapping."""
+    from bambu_cli.mesh.formats import write_stl
+    from bambu_cli.slicer import SliceResult
+    from bambu_cli.tui.widgets.model_view import ModelView
+    from tests.mesh_shapes import box
+
+    _install_ready_settings(tmp_path)
+    stl_path = tmp_path / "pose_box.stl"
+    write_stl(str(stl_path), box(60, 40, 6))
+    sliced = _sliced_3mf(tmp_path)
+    turned = {
+        "mode": "auto",
+        "changed": True,
+        "face": 1,
+        "rotations": [],
+        "turned": "-90° about X",
+        "rotation": [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]],
+        "height_mm": 6.0,
+        "stable": True,
+    }
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=SliceResult(sliced, orientation=turned)))
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=size) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, str(stl_path))
+        await _settle(pilot)
+
+        assert not screen.query_one("#prepare-columns").has_class("narrow")
+        pose_view = screen.query_one("#pose-view", ModelView)
+        pose_line = screen.query_one("#pose-line", Static)
+        output = screen.query_one("#prepare-output")
+        assert pose_view.has_class("shown") and pose_view.display is True
+
+        cols, rows = pose_view.cell_size()
+        assert cols > 0 and rows > 0
+        assert pose_view._rendered_size == (cols, rows)
+
+        lines = pose_view.content.plain.split("\n")
+        assert len(lines) == rows
+        assert all(cols - 1 <= len(line) <= cols for line in lines[:-1])
+        assert len({len(line) for line in lines[:-1]}) == 1
+        assert len(lines[-1]) <= cols
+        assert pose_view.get_content_height(pose_view.size, pose_view.content_size, cols) == rows
+
+        # Keep #pose-view and #pose-line visible in two-column mode without scrolling above the fold.
+        assert pose_view.region.y >= output.content_region.y
+        assert pose_view.region.bottom <= output.content_region.bottom
+        assert pose_line.region.y >= output.content_region.y
+        assert pose_line.region.bottom <= output.content_region.bottom
+        assert app.screen.region.contains_region(pose_view.region)
+        assert app.screen.region.contains_region(pose_line.region)
+
+
+def test_pipeline_prepare_cleans_up_uncached_step_dir_on_success_and_failure(tmp_path, monkeypatch):
+    from bambu_cli.mesh.formats import write_stl
+    from bambu_cli.tui.services import PipelineService
+    from tests.mesh_shapes import box
+
+    _install_ready_settings(tmp_path)
+    step = tmp_path / "part.step"
+    step.write_text("ISO-10303-21;\n", encoding="utf-8")
+    sliced = _sliced_3mf(tmp_path)
+    created_dirs = []
+
+    def convert_step(_path: str):
+        d = tmp_path / f"uncached_step_{len(created_dirs)}"
+        d.mkdir()
+        created_dirs.append(d)
+        out = d / "part.stl"
+        write_stl(str(out), box(10, 10, 10))
+        return str(out), True
+
+    # Force _ensure_step_stl to take the uncached_dir path (key is None).
+    monkeypatch.setattr("bambu_cli.tui.services._file_stat_key", lambda _path: None)
+
+    ok_svc = PipelineService(
+        steps=GoSteps(download=Recorder(), slice=Recorder(return_value=sliced)),
+        convert_step=convert_step,
+    )
+    ok_res = ok_svc.prepare(
+        _args(),
+        source=str(step),
+        material="PLA",
+        quality="standard",
+        supports=False,
+        workdir=str(tmp_path / "work_ok"),
+    )
+    assert ok_res.ok is True
+    assert len(created_dirs) == 1
+    assert not created_dirs[0].exists()
+
+    fail_svc = PipelineService(
+        steps=GoSteps(download=Recorder(), slice=Recorder(raises=BambuError("slice failed", exit_code=4))),
+        convert_step=convert_step,
+    )
+    fail_res = fail_svc.prepare(
+        _args(),
+        source=str(step),
+        material="PLA",
+        quality="standard",
+        supports=False,
+        workdir=str(tmp_path / "work_fail"),
+    )
+    assert fail_res.ok is False
+    assert len(created_dirs) == 2
+    assert not created_dirs[1].exists()
+
+
+async def test_reprepare_failure_keeps_cached_fetched_and_clears_stale_preview(tmp_path):
+    from bambu_cli.mesh.formats import write_stl
+    from bambu_cli.slicer import SliceResult
+    from bambu_cli.tui.widgets.model_view import ModelView
+    from tests.mesh_shapes import box
+
+    _install_ready_settings(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    downloads: list[str] = []
+    slice_calls = {"n": 0}
+    turned = {
+        "mode": "auto",
+        "changed": True,
+        "face": 1,
+        "rotations": [],
+        "turned": "-90° about X",
+        "rotation": [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]],
+        "height_mm": 6.0,
+        "stable": True,
+    }
+
+    def fake_download(ns=None, **kwargs):
+        downloads.append(ns.url)
+        dest = os.path.join(ns.output, "remote.stl")
+        write_stl(dest, box(20, 20, 10))
+        return dest
+
+    def fake_slice(ns=None, **kwargs):
+        slice_calls["n"] += 1
+        if slice_calls["n"] == 2:
+            raise BambuError("Slicer failed on retry", exit_code=4)
+        return SliceResult(sliced, orientation=turned)
+
+    steps = GoSteps(download=fake_download, slice=fake_slice)
+    url = "https://example.com/remote.stl"
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, url)
+        assert screen.result is not None
+        assert len(downloads) == 1
+        assert "Estimate" in _text(screen.query_one("#preview", Static))
+        assert screen.query_one("#pose-view", ModelView).has_class("shown")
+
+        # Re-prepare directly from existing result: 2nd slice fails, keeping cached model.
+        screen.start_prepare()
+        await _settle(pilot)
+        assert screen.result is None
+        assert len(downloads) == 1
+        assert "Slicer failed on retry" in _text(screen.query_one("#prepare-status", Static))
+        assert _text(screen.query_one("#preview", Static)) == ""
+        assert _text(screen.query_one("#pose-line", Static)) == ""
+        assert not screen.query_one("#pose-view", ModelView).has_class("shown")
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert screen._fetched is not None
+        assert os.path.isfile(screen._fetched[2])
+
+        # Retrying after failure reuses the cached model without downloading again.
+        screen.start_prepare()
+        await _settle(pilot)
+        assert screen.result is not None and screen.result.ok is True
+        assert len(downloads) == 1
+        assert slice_calls["n"] == 3
+
+
+async def test_reprepare_cancel_clears_stale_preview_and_pose(tmp_path):
+    import threading
+
+    from bambu_cli.mesh.formats import write_stl
+    from bambu_cli.operation import OperationCancelled
+    from bambu_cli.slicer import SliceResult
+    from bambu_cli.tui.widgets.model_view import ModelView
+    from tests.mesh_shapes import box
+
+    _install_ready_settings(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    slice_started = threading.Event()
+    slice_gate = threading.Event()
+    slice_calls = {"n": 0}
+    turned = {
+        "mode": "auto",
+        "changed": True,
+        "face": 1,
+        "rotations": [],
+        "turned": "-90° about X",
+        "rotation": [[1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]],
+        "height_mm": 6.0,
+        "stable": True,
+    }
+
+    def fake_download(ns=None, **kwargs):
+        dest = os.path.join(ns.output, "remote.stl")
+        write_stl(dest, box(20, 20, 10))
+        return dest
+
+    def fake_slice(ns=None, *, control=None, **kwargs):
+        slice_calls["n"] += 1
+        if slice_calls["n"] == 1:
+            return SliceResult(sliced, orientation=turned)
+        slice_started.set()
+        slice_gate.wait(5)
+        if control is not None and control.is_cancelled:
+            raise OperationCancelled("Cancelled.")
+        return SliceResult(sliced, orientation=turned)
+
+    app = PlateApp(_args(), _deps(GoSteps(download=fake_download, slice=fake_slice)))
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare(pilot)
+            await _submit_source(pilot, screen, "https://example.com/remote.stl")
+            assert screen.result is not None
+            assert "Estimate" in _text(screen.query_one("#preview", Static))
+            assert screen.query_one("#pose-view", ModelView).has_class("shown")
+
+            screen.start_prepare()
+            await _wait_for(slice_started.is_set, pilot)
+            await pilot.pause()
+            # Cleared immediately on _begin_prepare, before cancel.
+            assert _text(screen.query_one("#preview", Static)) == ""
+            assert not screen.query_one("#pose-view", ModelView).has_class("shown")
+
+            await pilot.click("#cancel-button")
+            await pilot.pause()
+            assert _text(screen.query_one("#prepare-status", Static)) == "Cancelled."
+            assert _text(screen.query_one("#preview", Static)) == ""
+            assert _text(screen.query_one("#pose-line", Static)) == ""
+            assert not screen.query_one("#pose-view", ModelView).has_class("shown")
+            assert screen.query_one("#print-button", Button).disabled is True
+    finally:
+        slice_gate.set()
+
+
+async def test_reprepare_worker_cancelled_result_preserves_cached_fetched(tmp_path):
+    from bambu_cli.mesh.formats import write_stl
+    from bambu_cli.operation import OperationCancelled
+    from tests.mesh_shapes import box
+
+    _install_ready_settings(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    downloads: list[str] = []
+    slice_calls = {"n": 0}
+
+    def fake_download(ns=None, **kwargs):
+        downloads.append(ns.url)
+        dest = os.path.join(ns.output, "remote.stl")
+        write_stl(dest, box(20, 20, 10))
+        return dest
+
+    def fake_slice(ns=None, **kwargs):
+        slice_calls["n"] += 1
+        if slice_calls["n"] == 2:
+            raise OperationCancelled("Cancelled.")
+        return sliced
+
+    app = PlateApp(_args(), _deps(GoSteps(download=fake_download, slice=fake_slice)))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, "https://example.com/remote.stl")
+        assert screen.result is not None and len(downloads) == 1
+
+        screen.start_prepare()
+        await _settle(pilot)
+        assert screen.result is None
+        assert _text(screen.query_one("#prepare-status", Static)) == "Cancelled."
+        assert _text(screen.query_one("#preview", Static)) == ""
+        assert screen._fetched is not None
+        assert os.path.isfile(screen._fetched[2])
+
+        screen.start_prepare()
+        await _settle(pilot)
+        assert screen.result is not None and len(downloads) == 1
+
+
+async def test_ctrl_r_transient_ams_failure_preserves_result_tags_and_feed_set(tmp_path):
+    from bambu_cli.interactive.core import AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+
+    responses: list[object] = [
+        [
+            AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", remain=80, active=True),
+            AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", remain=60, active=False),
+        ],
+        None,  # transient MQTT/timeout failure (from_inventory=False, trays=())
+        [],  # real printer answered with empty inventory (from_inventory=True, trays=())
+    ]
+    reads = {"n": 0}
+
+    def detector(_args):
+        idx = min(reads["n"], len(responses) - 1)
+        reads["n"] += 1
+        return responses[idx]
+
+    app = PlateApp(_args(), _deps(steps, ams_detector=detector))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        assert "(detected in AMS)" in str(screen.query_one("#material-pla", RadioButton).label)
+        assert screen.selected_ams_slot() == 0
+
+        # Transient failure during ctrl+r must preserve result, tag, and feed selector.
+        await pilot.press("ctrl+r")
+        await _settle(pilot)
+        assert reads["n"] == 2
+        assert screen.result is not None
+        assert screen.query_one("#print-button", Button).disabled is False
+        assert "(detected in AMS)" in str(screen.query_one("#material-pla", RadioButton).label)
+        assert screen._has_feed_inventory is True
+        assert screen.selected_ams_slot() == 0
+        assert len(screen.query("#feed-slot-0")) == 1
+
+        # Authoritative empty inventory clears feed selector, tag, and invalidates result.
+        await pilot.press("ctrl+r")
+        await _settle(pilot)
+        assert reads["n"] == 3
+        assert screen.result is None
+        assert screen.query_one("#print-button", Button).disabled is True
+        assert "(detected in AMS)" not in str(screen.query_one("#material-pla", RadioButton).label)
+        assert screen._has_feed_inventory is False
+        assert len(screen.query("#feed-slot-0")) == 0
+
+
+async def test_apply_detection_mid_await_material_change_has_no_nomatches(tmp_path, monkeypatch):
+    import asyncio
+
+    from textual.widgets import RadioSet
+
+    from bambu_cli.interactive.core import AmsInventory, AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    trays = _sample_ams_trays()
+    app = PlateApp(_args(), _deps(ams_detector=lambda _a: trays))
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen._has_feed_inventory is True
+
+        feed_set = screen.query_one("#feed-set", RadioSet)
+        orig_mount = feed_set.mount
+        observed_flags: list[bool] = []
+
+        async def paused_mount(*widgets, **kwargs):
+            observed_flags.append(screen._has_feed_inventory)
+            # Trigger a material RadioSet.Changed while #feed-set has no mounted trays.
+            screen.on_radio_set_changed(
+                RadioSet.Changed(
+                    screen.query_one("#material-set", RadioSet),
+                    screen.query_one("#material-petg", RadioButton),
+                )
+            )
+            await asyncio.sleep(0)
+            return await orig_mount(*widgets, **kwargs)
+
+        monkeypatch.setattr(feed_set, "mount", paused_mount)
+        new_trays = (
+            AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", remain=90, active=True),
+            AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", remain=50, active=False),
+        )
+        await screen._apply_detection(
+            AmsInventory(trays=new_trays, detected_material="PLA", detected_slot=0, from_inventory=True)
+        )
+        await pilot.pause()
+
+        assert observed_flags == [False]
+        assert screen._has_feed_inventory is True
+        assert len(screen.query("#feed-slot-1")) == 1
+
+
+async def test_catalog_inspect_disables_source_input_and_recovers_from_worker_error(tmp_path):
+    import threading
+
+    _install_ready_settings(tmp_path)
+    started = threading.Event()
+    gate = threading.Event()
+
+    deps = _deps(GoSteps(download=Recorder(), slice=Recorder()))
+    pipeline = deps.get_pipeline()
+
+    def failing_inspect(_source: str):
+        started.set()
+        gate.wait(5)
+        raise RuntimeError("catalog exploded")
+
+    pipeline.inspect_files = failing_inspect
+    app = PlateApp(_args(), deps)
+    try:
+        async with app.run_test(size=(120, 36)) as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare(pilot)
+            screen.query_one("#source-input", Input).value = "https://example.com/demo.zip"
+            screen.start_prepare()
+
+            await _wait_for(started.is_set, pilot)
+            await pilot.pause()
+            assert screen._inspecting is True
+            assert screen.query_one("#source-input", Input).disabled is True
+            assert screen.query_one("#prepare-button", Button).disabled is True
+            assert "Checking files in source" in _text(screen.query_one("#prepare-status", Static))
+
+            gate.set()
+            await _settle(pilot)
+            assert screen._inspecting is False
+            assert screen.query_one("#source-input", Input).disabled is False
+            assert screen.query_one("#prepare-button", Button).disabled is False
+            assert "catalog exploded" in _text(screen.query_one("#prepare-status", Static))
+    finally:
+        gate.set()
+
+
+async def test_file_picker_cancel_preserves_existing_prepared_result_status(tmp_path):
+    from bambu_cli.tui.screens.prepare import _RESULTS_PLACEHOLDER
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        # When nothing is prepared yet, cancel restores the placeholder.
+        screen._file_picker_closed(stl, "prepare", None)
+        assert _text(screen.query_one("#prepare-status", Static)) == _RESULTS_PLACEHOLDER
+
+        # With a valid result, cancelling the file picker must not wipe the ready status.
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        ready_status = _text(screen.query_one("#prepare-status", Static))
+        assert 'Press "Start print…"' in ready_status
+
+        screen._file_picker_closed(stl, "prepare", None)
+        assert screen.result is not None
+        assert _text(screen.query_one("#prepare-status", Static)) == ready_status
+
+
+async def test_begin_orient_fetch_failure_cleans_up_workdir(tmp_path):
+    _install_ready_settings(tmp_path)
+    created_workdirs: list[str] = []
+    cleaned_workdirs: list[str] = []
+
+    deps = _deps(GoSteps(download=Recorder(raises=BambuError("network down", exit_code=4)), slice=Recorder()))
+    pipeline = deps.get_pipeline()
+    orig_cleanup = pipeline.cleanup_workdir
+
+    def track_cleanup(workdir: str) -> None:
+        cleaned_workdirs.append(workdir)
+        orig_cleanup(workdir)
+
+    pipeline.cleanup_workdir = track_cleanup
+
+    app = PlateApp(_args(), deps)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = "https://example.com/broken.stl"
+
+        orig_begin_orient = screen._begin_orient
+
+        def wrapped_begin_orient(source: str) -> None:
+            orig_begin_orient(source)
+            if screen._workdir:
+                created_workdirs.append(screen._workdir)
+
+        screen._begin_orient = wrapped_begin_orient
+        screen.action_orient()
+        await _settle(pilot)
+
+        assert len(created_workdirs) == 1
+        assert screen._workdir is None
+        assert created_workdirs[0] in cleaned_workdirs
+        assert not os.path.exists(created_workdirs[0])
+        assert "network down" in _text(screen.query_one("#prepare-status", Static))
+
+
+async def test_orient_on_local_presliced_file_shows_caveat_without_opening_orient(tmp_path):
+    _install_ready_settings(tmp_path)
+    ready = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder())))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = ready
+        screen.action_orient()
+        await pilot.pause()
+
+        assert app.screen is screen
+        assert "orientation is fixed" in _text(screen.query_one("#orient-summary", Static)).lower()
+
+
+async def test_on_worker_progress_and_pose_worker_edge_branches(tmp_path, monkeypatch):
+    from bambu_cli.tui.widgets.busy import BusyStatus
+    from bambu_cli.tui.widgets.model_view import ModelView
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    deps = _deps(GoSteps(download=Recorder(), slice=Recorder(return_value=sliced)))
+    app = PlateApp(_args(), deps)
+    async with app.run_test(size=(90, 28)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        assert screen.query_one("#prepare-columns").has_class("narrow")
+
+        # Stale/inactive _apply_progress is ignored cleanly.
+        screen._apply_progress(screen._run_token, "Downloading", 25, "cube.stl")
+        busy = screen.query_one("#prepare-busy", BusyStatus)
+        assert busy.query_one(".busy-bar").display is False
+
+        # Active _apply_progress in narrow mode shows bar and queues scroll without error.
+        screen._preparing = True
+        screen._apply_progress(screen._run_token, "Slicing", 40, "cube.stl")
+        await pilot.pause()
+        assert busy.query_one(".busy-bar").display is True
+        screen._preparing = False
+
+        # _on_worker_progress swallows RuntimeError from call_from_thread when app is closing.
+        monkeypatch.setattr(app, "call_from_thread", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("closed")))
+        screen._on_worker_progress(screen._run_token, "Slicing", 50, None)
+
+        # _pose_worker returns early without crashing when load_preview_mesh returns None.
+        pipeline = deps.get_pipeline()
+        monkeypatch.setattr(pipeline, "load_preview_mesh", lambda _path: (None, "bad mesh"))
+        screen._pose_worker(screen._pose_draws, stl, [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 10, 5, (0, 0, 0))
+
+        # _pose_drawn drops stale tickets and redraws when widget size changed.
+        pose_view = screen.query_one("#pose-view", ModelView)
+        redraw_calls = {"n": 0}
+        monkeypatch.setattr(pose_view, "show_views", lambda *a, **kw: None)
+        monkeypatch.setattr(pose_view, "redraw", lambda: redraw_calls.__setitem__("n", redraw_calls["n"] + 1))
+        screen._pose_drawn(screen._pose_draws + 99, object(), ((1, 0, 0), (0, 1, 0), (0, 0, 1)), (1, 1), (0, 0, 0), "")
+        assert redraw_calls["n"] == 0
+        screen._pose_drawn(screen._pose_draws, object(), ((1, 0, 0), (0, 1, 0), (0, 0, 1)), (-1, -1), (0, 0, 0), "")
+        assert redraw_calls["n"] == 1
+
+
+async def test_open_confirm_mismatch_branches_on_source_and_ams_slot(tmp_path):
+    from bambu_cli.tui.screens.confirm import ConfirmModal
+
+    _install_ready_settings(tmp_path)
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    other = _make_stl(tmp_path, name="other.stl")
+    trays = _sample_ams_trays()
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=presliced))
+    app = PlateApp(_args(), _deps(steps, ams_detector=lambda _a: trays))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, presliced)
+        assert screen.result is not None
+        assert screen.query_one("#settings-button", Button).disabled is True
+
+        # Source mismatch on pre-sliced result discards workdir and unlocks slice controls.
+        screen.result.state.source = other
+        screen.open_confirm()
+        await _settle(pilot)
+        assert not isinstance(app.screen, ConfirmModal)
+        assert screen.result is None
+        assert screen.query_one("#settings-button", Button).disabled is False
+        assert screen.query_one("#orient-button", Button).disabled is False
+        assert "inputs changed" in _text(screen.query_one("#prepare-status", Static)).lower()
+
+        # Selected AMS slot mismatch blocks confirm and invalidates result.
+        stl = _make_stl(tmp_path)
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        assert screen._has_feed_inventory is True
+        screen.result.state.selected_ams_slot = 3
+        screen.open_confirm()
+        await _settle(pilot)
+        assert not isinstance(app.screen, ConfirmModal)
+        assert screen.result is None
+        assert "inputs changed" in _text(screen.query_one("#prepare-status", Static)).lower()
+
+
+def test_presliced_model_gcode_extensions_and_tray_label_without_remain(tmp_path):
+    from bambu_cli.interactive.core import AmsTrayOption
+    from bambu_cli.tui.screens.prepare import _is_presliced_model, _tray_radio_label
+
+    for ext in (".gcode", ".gco", ".g"):
+        assert _is_presliced_model(str(tmp_path / f"part{ext}")) is True
+    assert _is_presliced_model(str(tmp_path / "part.stl")) is False
+
+    label = _tray_radio_label(
+        AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", color="FF0000", remain=None, active=False)
+    )
+    assert label == "A1 · PLA · #FF0000"
+
+
+async def test_preflight_error_screen_quit_exits_app(tmp_path):
+    _install_ready_settings(tmp_path, printer_ip="0.0.0.0")
+    app = PlateApp(_args(), _deps())
+    async with app.run_test() as pilot:
+        await _settle(pilot)
+        await pilot.press("ctrl+n")
+        await _settle(pilot)
+        assert isinstance(app.screen, PreflightErrorScreen)
+        await app.screen.action_quit()
+        await pilot.pause()
+        assert app.is_running is False
+
+
+async def test_idle_cancel_busy_refresh_and_unmount_cancels_active_worker(tmp_path):
+    import threading
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    started = threading.Event()
+    gate = threading.Event()
+    seen: dict[str, str] = {}
+
+    def blocking_slice(ns=None, **_kwargs):
+        seen["workdir"] = ns.output
+        started.set()
+        gate.wait(5)
+        return sliced
+
+    steps = GoSteps(download=Recorder(), slice=blocking_slice)
+    app = PlateApp(_args(), _deps(steps))
+    try:
+        async with app.run_test() as pilot:
+            await _settle(pilot)
+            screen = await _open_prepare(pilot)
+
+            # Idle cancel is a clean no-op.
+            screen.action_cancel_run()
+            assert screen._preparing is False
+
+            screen.query_one("#source-input", Input).value = stl
+            screen.start_prepare()
+            await _wait_for(started.is_set, pilot)
+            await pilot.pause()
+            assert screen._preparing is True
+            assert screen._active_control is not None
+            control = screen._active_control
+
+            # refresh_status is ignored while a prepare worker is active.
+            screen.refresh_status()
+
+            # Unmounting directly while active cancels the control and discards workdir.
+            await app.pop_screen()
+            await pilot.pause()
+            assert control.cancel_event.is_set() is True
+            assert screen._active_control is None
+            assert not os.path.exists(seen["workdir"])
+
+            gate.set()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+    finally:
+        gate.set()
+
+
+async def test_ams_detection_edge_branches_and_stale_legacy_read(tmp_path, monkeypatch):
+    from textual.widgets import Checkbox, RadioSet
+
+    from bambu_cli.interactive.core import AmsInventory, AmsTrayOption
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    steps = GoSteps(download=Recorder(), slice=Recorder(return_value=sliced))
+    app = PlateApp(_args(), _deps(steps))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        # selected_tray / _sync_feed_to_prepared_result / _select_synced_button / on_checkbox_changed guards.
+        assert screen.selected_tray() is None
+        screen._sync_feed_to_prepared_result(None)
+        screen.on_checkbox_changed(Checkbox.Changed(Checkbox("other", id="other-check"), True))
+
+        # Active tray with no detected_material selects preset from selected_default_tray.
+        await screen._apply_detection(
+            AmsInventory(
+                trays=(AmsTrayOption(slot=0, label="A1", material_type="PETG", preset="PETG", remain=75, active=True),),
+                detected_material=None,
+                detected_slot=None,
+                from_inventory=True,
+            )
+        )
+        await pilot.pause()
+        assert screen.selected_material() == "PETG"
+
+        # Invalid pressed_index on #feed-set returns None from selected_tray().
+        feed_set = screen.query_one("#feed-set", RadioSet)
+        monkeypatch.setattr(type(feed_set), "pressed_index", property(lambda _self: -1))
+        assert screen.selected_tray() is None
+        monkeypatch.undo()
+
+        # Changing slot 0 from PETG to ABS while slot 1 has PETG reconciles to slot 1.
+        await screen._apply_detection(
+            AmsInventory(
+                trays=(
+                    AmsTrayOption(slot=0, label="A1", material_type="ABS", preset="ABS", remain=80, active=False),
+                    AmsTrayOption(slot=1, label="A2", material_type="PETG", preset="PETG", remain=60, active=False),
+                ),
+                detected_material=None,
+                detected_slot=None,
+                from_inventory=True,
+            )
+        )
+        await pilot.pause()
+        assert screen.selected_ams_slot() == 1
+
+        # Selecting External spool stays pinned on subsequent tray refresh.
+        screen.query_one("#feed-external", RadioButton).value = True
+        await pilot.pause()
+        assert screen.selected_tray() is None
+        await screen._apply_detection(
+            AmsInventory(
+                trays=(AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", remain=90, active=True),),
+                detected_material="PLA",
+                detected_slot=0,
+                from_inventory=True,
+            )
+        )
+        await pilot.pause()
+        assert screen.selected_tray() is None
+
+        # Prepare on slot 0, then verify inconclusive vs stale legacy detection (from_inventory=False).
+        screen.query_one("#feed-slot-0", RadioButton).value = True
+        await pilot.pause()
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        assert screen._result_ams_is_stale(AmsInventory()) is False
+        await screen._apply_detection(
+            AmsInventory(trays=(), detected_material="PETG", detected_slot=0, from_inventory=False)
+        )
+        await pilot.pause()
+        assert screen.result is None
+        assert "AMS changed" in _text(screen.query_one("#prepare-status", Static))
+
+        # _detect_worker swallows RuntimeError when app is closing.
+        monkeypatch.setattr(app, "call_from_thread", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("closed")))
+        screen._detect_worker()
+        monkeypatch.undo()
+
+        # Leaving screen mid-await in _apply_detection (remove_children, mount, and tray-clear paths) returns early.
+        orig_remove = feed_set.remove_children
+        orig_mount = feed_set.mount
+
+        async def leave_on_remove():
+            res = await orig_remove()
+            screen._left_screen = True
+            return res
+
+        monkeypatch.setattr(feed_set, "remove_children", leave_on_remove)
+        await screen._apply_detection(
+            AmsInventory(
+                trays=(AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", remain=50, active=True),),
+                detected_material="PLA",
+                detected_slot=0,
+                from_inventory=True,
+            )
+        )
+        screen._left_screen = False
+        monkeypatch.undo()
+
+        async def leave_on_mount(*widgets, **kwargs):
+            res = await orig_mount(*widgets, **kwargs)
+            screen._left_screen = True
+            return res
+
+        monkeypatch.setattr(feed_set, "mount", leave_on_mount)
+        await screen._apply_detection(
+            AmsInventory(
+                trays=(AmsTrayOption(slot=0, label="A1", material_type="PLA", preset="PLA", remain=50, active=True),),
+                detected_material="PLA",
+                detected_slot=0,
+                from_inventory=True,
+            )
+        )
+        screen._left_screen = False
+        monkeypatch.undo()
+
+        # Clear trays path when from_inventory=True and trays=() while _left_screen flips mid-await.
+        screen._has_feed_inventory = True
+        monkeypatch.setattr(feed_set, "remove_children", leave_on_remove)
+        await screen._apply_detection(
+            AmsInventory(trays=(), detected_material=None, detected_slot=0, from_inventory=True)
+        )
+        screen._select_synced_button(screen.query_one("#material-pla", RadioButton), is_feed=False)
+        screen._left_screen = False
+
+
+async def test_presliced_material_change_syncs_feed_row_and_external_fallback(tmp_path):
+    _install_ready_settings(tmp_path)
+    presliced = _sliced_3mf(tmp_path, name="ready.gcode.3mf")
+    trays = _sample_ams_trays()
+    app = PlateApp(_args(), _deps(GoSteps(download=Recorder(), slice=Recorder()), ams_detector=lambda _a: trays))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, presliced)
+        assert screen.result is not None
+        assert screen.result.state.selected_ams_slot == 0
+
+        # Switching material on a pre-sliced result syncs feed to matching tray and updates preview in place.
+        screen.query_one("#material-petg", RadioButton).value = True
+        await pilot.pause()
+        assert screen.result is not None
+        assert screen.result.state.selected_ams_slot == 1
+        assert "A2" in _text(screen.query_one("#preview", Static))
+
+        # Switching to a material with no matching tray falls back to external spool in the prepared state.
+        screen.query_one("#material-abs", RadioButton).value = True
+        await pilot.pause()
+        assert screen.result is not None
+        assert screen.result.state.selected_ams_slot is None
+        assert screen.result.state.selected_external_spool is True
+        assert "External" in _text(screen.query_one("#preview", Static))
+
+
+async def test_catalog_inspect_and_file_picker_orient_and_cancel_branches(tmp_path, monkeypatch):
+    from bambu_cli.catalog import CatalogEntry, FileCatalog
+    from bambu_cli.tui.screens.file_picker import FilePickerModal
+    from bambu_cli.tui.screens.orient import OrientScreen
+    from bambu_cli.tui.services import FetchResult
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    sliced = _sliced_3mf(tmp_path)
+    url = "https://example.com/multi.zip"
+    catalog = FileCatalog(
+        source=url,
+        source_kind="zip",
+        entries=(
+            CatalogEntry(index=1, name="part1.stl", format="stl", size_bytes=120, is_default=True),
+            CatalogEntry(index=2, name="part2.stl", format="stl", size_bytes=240, is_default=False),
+        ),
+    )
+
+    fetch_calls: list[dict] = []
+    deps = _deps(GoSteps(download=Recorder(), slice=Recorder(return_value=sliced)))
+    pipeline = deps.get_pipeline()
+    monkeypatch.setattr(pipeline, "inspect_files", lambda _src: catalog)
+
+    def fake_fetch(_args, *, source, workdir, selected_file=None, **_kw):
+        fetch_calls.append({"source": source, "workdir": workdir, "selected_file": selected_file})
+        return FetchResult(ok=True, model_path=stl)
+
+    monkeypatch.setattr(pipeline, "fetch", fake_fetch)
+
+    app = PlateApp(_args(), deps)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        # Prepare a result first, then cancel a catalog inspect and verify pre_status and focus are restored.
+        await _submit_source(pilot, screen, stl)
+        assert screen.result is not None
+        ready_status = _text(screen.query_one("#prepare-status", Static))
+        screen._start_catalog_inspect(url, "prepare")
+        await _settle(pilot)
+        assert isinstance(app.screen, FilePickerModal)
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert app.screen is screen
+        assert app.focused is not None
+        assert app.focused.id in {"prepare-button", "source-input"}
+        assert _text(screen.query_one("#prepare-status", Static)) == ready_status
+
+        # Keyboard flow from #source-input: Enter disables #source-input, then Escape on FilePickerModal restores focus.
+        source_input = screen.query_one("#source-input", Input)
+        source_input.value = url
+        source_input.focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await _settle(pilot)
+        assert isinstance(app.screen, FilePickerModal)
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert app.screen is screen
+        assert app.focused is not None
+        assert app.focused.id == "prepare-button"
+
+        # action_orient while _preparing is True warns and exits early.
+        screen._preparing = True
+        screen.action_orient()
+        screen._preparing = False
+
+        # action_orient on a multi-file URL inspects catalog, opens FilePickerModal, then fetches selected_file.
+        screen.query_one("#source-input", Input).value = url
+        screen.action_orient()
+        await _settle(pilot)
+        assert isinstance(app.screen, FilePickerModal)
+        app.screen.query_one("#file-picker-select", Button).press()
+        await _settle(pilot)
+        assert isinstance(app.screen, OrientScreen)
+        assert fetch_calls and fetch_calls[-1]["selected_file"] == "part1.stl"
+        await pilot.press("escape")
+        await _settle(pilot)
+
+        # _needs_file_pick skips re-inspecting when source matches _selected_file_source.
+        assert screen._needs_file_pick(url) is False
+
+        # _prepare_worker forwards selected_file when set via the real worker path.
+        from bambu_cli.interactive.core import WizardState
+        from bambu_cli.tui.services import PrepareResult
+
+        prep_calls: list[dict] = []
+        monkeypatch.setattr(
+            pipeline,
+            "prepare",
+            lambda _args, **kw: (
+                prep_calls.append(kw)
+                or PrepareResult(
+                    ok=False,
+                    state=WizardState(
+                        source=url,
+                        workdir=kw["workdir"],
+                        material=kw["material"],
+                        quality=kw["quality"],
+                        supports=kw["supports"],
+                    ),
+                    error="done",
+                )
+            ),
+        )
+        screen.start_prepare()
+        await _settle(pilot)
+        assert prep_calls and prep_calls[-1]["selected_file"] == "part1.stl"
+
+        # Single/empty catalog with next_action="orient" routes straight to _begin_orient.
+        monkeypatch.setattr(screen, "_begin_orient", lambda _src: fetch_calls.append({"direct_orient": True}))
+        screen._catalog_inspected(url, "orient", None)
+        assert fetch_calls[-1] == {"direct_orient": True}
+
+        # _inspect_worker RuntimeError and _left_screen guards on callbacks.
+        monkeypatch.setattr(app, "call_from_thread", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("closed")))
+        screen._inspect_worker(url, "orient")
+        monkeypatch.undo()
+        screen._left_screen = True
+        screen._catalog_inspected(url, "orient", catalog)
+        screen._file_picker_closed(url, "orient", catalog.entries[0])
+        screen._left_screen = False
+
+
+async def test_begin_orient_and_fetch_worker_edge_branches(tmp_path, monkeypatch):
+    from bambu_cli.tui.services import FetchResult
+
+    _install_ready_settings(tmp_path)
+    presliced = _sliced_3mf(tmp_path, name="remote.gcode.3mf")
+    url = "https://example.com/remote.gcode.3mf"
+    deps = _deps(GoSteps(download=Recorder(), slice=Recorder()))
+    pipeline = deps.get_pipeline()
+
+    cleaned: list[str] = []
+    orig_cleanup = pipeline.cleanup_workdir
+
+    def track_cleanup(workdir: str) -> None:
+        cleaned.append(workdir)
+        orig_cleanup(workdir)
+
+    monkeypatch.setattr(pipeline, "cleanup_workdir", track_cleanup)
+    monkeypatch.setattr(pipeline, "fetch", lambda *_a, **_kw: FetchResult(ok=True, model_path=presliced))
+
+    app = PlateApp(_args(), deps)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        # _fetched_for returns None when cached workdir no longer matches screen._workdir.
+        stale_dir = str(tmp_path / "stale_wd")
+        os.makedirs(stale_dir, exist_ok=True)
+        screen._fetched = (url, None, presliced, stale_dir)
+        screen._workdir = str(tmp_path / "other_wd")
+        assert screen._fetched_for(url) is None
+
+        # _fetched_for matching a remote presliced model warns without opening OrientScreen.
+        screen._workdir = stale_dir
+        screen._begin_orient(url)
+        await pilot.pause()
+        assert app.screen is screen
+        assert "orientation is fixed" in _text(screen.query_one("#orient-summary", Static)).lower()
+
+        # Fetching a remote zip whose extracted model is pre-sliced also stops with the orient caveat.
+        screen._fetched = None
+        screen._workdir = None
+        screen.query_one("#source-input", Input).value = url
+        screen.action_orient()
+        await _settle(pilot)
+        assert app.screen is screen
+        assert "orientation is fixed" in _text(screen.query_one("#orient-summary", Static)).lower()
+
+        # _fetched_result stale-token branch discards active workdir; mismatch-workdir branch cleans orphan workdir.
+        wd1 = str(tmp_path / "wd1")
+        wd2 = str(tmp_path / "wd2")
+        os.makedirs(wd1)
+        os.makedirs(wd2)
+        screen._workdir = wd1
+        screen._fetched_result(screen._run_token + 99, wd1, url, None, FetchResult(ok=True, model_path=presliced))
+        assert screen._workdir is None
+        assert wd1 in cleaned
+
+        stale_other = str(tmp_path / "stale_other")
+        os.makedirs(stale_other)
+        screen._workdir = wd2
+        screen._fetched_result(
+            screen._run_token + 99, stale_other, url, None, FetchResult(ok=True, model_path=presliced)
+        )
+        assert stale_other in cleaned
+
+        screen._workdir = wd2
+        orphan = str(tmp_path / "orphan")
+        os.makedirs(orphan)
+        screen._fetched_result(screen._run_token, orphan, url, None, FetchResult(ok=False, error="bad"))
+        assert orphan in cleaned
+        assert screen._workdir == wd2
+
+        # _fetch_worker cleans up workdir if call_from_thread raises RuntimeError.
+        wd3 = str(tmp_path / "wd3")
+        os.makedirs(wd3)
+        monkeypatch.setattr(app, "call_from_thread", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("closed")))
+        screen._fetch_worker(screen._run_token, wd3, url)
+        assert wd3 in cleaned
+
+
+async def test_pose_worker_left_screen_and_missing_fetched_on_failed_reprepare(tmp_path, monkeypatch):
+    from bambu_cli.interactive.core import WizardState
+    from bambu_cli.tui.services import PrepareResult
+
+    _install_ready_settings(tmp_path)
+    stl = _make_stl(tmp_path)
+    deps = _deps(GoSteps(download=Recorder(), slice=Recorder()))
+    pipeline = deps.get_pipeline()
+
+    app = PlateApp(_args(), deps)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+
+        # _apply_result failure clears _fetched when the cached file vanished from disk.
+        ghost = str(tmp_path / "ghost.stl")
+        screen._fetched = (stl, None, ghost, None)
+        wd = str(tmp_path / "wd_fail")
+        os.makedirs(wd)
+        state = WizardState(source=stl, workdir=wd, material="PLA", quality="standard", supports=False)
+        screen._apply_result(screen._run_token, wd, PrepareResult(ok=False, state=state, error="slice failed"))
+        assert screen._fetched is None
+
+        # _pose_worker swallows RuntimeError when call_from_thread fails.
+        monkeypatch.setattr(pipeline, "load_preview_mesh", lambda _p: (object(), None))
+        monkeypatch.setattr("bambu_cli.tui.screens.prepare.draw_views", lambda *_a, **_kw: "ascii")
+        monkeypatch.setattr(app, "call_from_thread", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("closed")))
+        screen._pose_worker(screen._pose_draws, stl, [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 10, 5, (0, 0, 0))
+        monkeypatch.undo()
+
+        # _start_pose_draw and _scroll_result_into_view return early when _left_screen is True.
+        screen._left_screen = True
+        screen._start_pose_draw(screen._pose_draws, stl, [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+        screen._scroll_result_into_view("#prepare-status")
+        screen._left_screen = False
+
+
+async def test_model_site_link_offers_the_browser_and_opens_it_only_on_yes(tmp_path, monkeypatch):
+    import socket
+
+    from bambu_cli.tui.screens.open_page import OpenPageModal
+
+    def _no_network(*_a, **_k):
+        raise AssertionError("network access attempted")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _no_network)
+    _install_ready_settings(tmp_path)
+    opened: list[str] = []
+    deps = _deps(GoSteps(open_url=lambda url: opened.append(url) or True))
+    pipeline = deps.get_pipeline()
+    pipeline.fetch = lambda *a, **k: pytest.fail("a model-site link must not be fetched")
+    pipeline.inspect_files = lambda *a, **k: pytest.fail("a model-site link must not be inspected")
+    pipeline.prepare = lambda *a, **k: pytest.fail("a model-site link must not be prepared")
+    app = PlateApp(_args(), deps)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        source_input = screen.query_one("#source-input", Input)
+
+        # "Not now": nothing is opened, the box is cleared and asks for the file.
+        source_input.value = "https://www.printables.com/model/1-x"
+        screen.start_prepare()
+        await _settle(pilot)
+        assert isinstance(app.screen, OpenPageModal)
+        assert opened == []
+        app.screen.query_one("#open-page-cancel", Button).press()
+        await _settle(pilot)
+        assert app.screen is screen
+        assert opened == []
+        assert source_input.value == ""
+        assert "Download the file in your browser" in _text(screen.query_one("#prepare-status", Static))
+
+        # "Open in browser": opened once, with the page address.
+        source_input.value = "https://makerworld.com/en/models/1"
+        screen.start_prepare()
+        await _settle(pilot)
+        assert isinstance(app.screen, OpenPageModal)
+        app.screen.query_one("#open-page-open", Button).press()
+        await _settle(pilot)
+        assert opened == ["https://makerworld.com/en/models/1"]
+        assert app.screen is screen
+        assert source_input.value == ""
+
+
+async def test_model_site_link_stays_on_screen_when_no_browser_opens(tmp_path):
+    _install_ready_settings(tmp_path)
+    app = PlateApp(_args(), _deps(GoSteps(open_url=lambda _url: False)))
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        source_input = screen.query_one("#source-input", Input)
+        source_input.value = "https://makerworld.com/en/models/1"
+        screen.start_prepare()
+        await _settle(pilot)
+        app.screen.query_one("#open-page-open", Button).press()
+        await _settle(pilot)
+        assert source_input.value == "https://makerworld.com/en/models/1"
+        assert "in a browser yourself" in _text(screen.query_one("#prepare-status", Static))
+
+
+async def test_model_site_link_on_orient_never_fetches_and_never_opens_without_a_yes(tmp_path):
+    from bambu_cli.tui.screens.open_page import OpenPageModal
+
+    _install_ready_settings(tmp_path)
+    opened: list[str] = []
+    deps = _deps(GoSteps(open_url=opened.append))
+    pipeline = deps.get_pipeline()
+    pipeline.fetch = lambda *a, **k: pytest.fail("a model-site link must not be fetched")
+    pipeline.inspect_files = lambda *a, **k: pytest.fail("a model-site link must not be inspected")
+    app = PlateApp(_args(), deps)
+    async with app.run_test(size=(120, 36)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        screen.query_one("#source-input", Input).value = "https://www.thingiverse.com/thing:1"
+        screen.action_orient()
+        await _settle(pilot)
+        assert isinstance(app.screen, OpenPageModal)
+        await pilot.press("escape")
+        await _settle(pilot)
+        assert app.screen is screen
+        assert opened == []

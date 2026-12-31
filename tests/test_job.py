@@ -46,18 +46,20 @@ def _capture_bambu_warnings():
         yield records
 
 
-from bambu_cli import bambu  # noqa: E402
-from bambu_cli import job  # noqa: E402
-from bambu_cli import utils  # noqa: E402
+from bambu_cli import (  # noqa: E402
+    job,
+    utils,
+)
 from bambu_cli.cli import build_parser  # noqa: E402
-from bambu_cli.paths import display_path as _display_path  # noqa: E402
-from bambu_cli.paths import json_path as _json_path  # noqa: E402
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR  # noqa: E402
 from bambu_cli.context import RuntimeContext  # noqa: E402
+from tests.bambu_test_base import model_context
+from bambu_cli.errors import BambuError  # noqa: E402
 from bambu_cli.job import JobSteps, _run_job  # noqa: E402
-from bambu_cli.errors import BambuError
-from tests.json_contract_base import sliced_3mf_bytes
-from tests.fake_3mf import minimal_3mf
+from bambu_cli.paths import display_path as _display_path  # noqa: E402
+from bambu_cli.paths import json_path as _json_path  # noqa: E402
+from tests.fake_3mf import minimal_3mf  # noqa: E402
+from tests.json_contract_base import sliced_3mf_bytes  # noqa: E402
 
 
 def _json_path_field(path):
@@ -90,7 +92,7 @@ def _parse(argv):
 
 
 def _ctx():
-    return RuntimeContext()
+    return model_context()
 
 
 def _read_json(capsys):
@@ -239,9 +241,8 @@ def test_print_failure_non_json_logs_recovery_hint_and_status(tmp_path):
         upload=fake_upload("model.3mf"),
         print_=failing_step("print", 4, "Printer busy", failed_step="mqtt"),
     )
-    with _capture_bambu_warnings() as records:
-        with pytest.raises((SystemExit, BambuError)) as excinfo:
-            _run_job(_ctx(), args, steps)
+    with _capture_bambu_warnings() as records, pytest.raises((SystemExit, BambuError)) as excinfo:
+        _run_job(_ctx(), args, steps)
     assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == 4
     messages = [record.getMessage() for record in records]
     assert any(
@@ -255,9 +256,8 @@ def test_upload_failure_non_json_skips_recovery_warning(tmp_path):
     ready.write_bytes(sliced_3mf_bytes())
     args = _parse(["job", str(ready), "--confirm"])
     steps = default_steps(upload=failing_step("upload", 2, "FTPS connection refused", failed_step="ftps"))
-    with _capture_bambu_warnings() as records:
-        with pytest.raises((SystemExit, BambuError)) as excinfo:
-            _run_job(_ctx(), args, steps)
+    with _capture_bambu_warnings() as records, pytest.raises((SystemExit, BambuError)) as excinfo:
+        _run_job(_ctx(), args, steps)
     assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == 2
     warnings = [record for record in records if record.levelno == logging.WARNING]
     errors = [record.getMessage() for record in records if record.levelno == logging.ERROR]
@@ -492,27 +492,6 @@ def test_dry_run_direct_url(filename, would_slice, would_extract, capsys):
         assert payload["remote_name"] is not None
 
 
-def test_dry_run_printables_model_url_predicts_slice(capsys):
-    """Regression: a Printables model page dry-run must report would_slice=True.
-
-    The predictor cannot resolve the page offline, but the real run downloads a
-    model file (STL/STEP preferred) and slices it. The shared predicate now
-    falls back to ".stl" — the same fallback the downloader lands — so the
-    dry-run prediction matches the real run instead of defaulting to False.
-    """
-    url = "https://printables.com/model/12345-agent-smoke"
-    args = _parse(["job", url, "--dry-run", "--json"])
-    _run_job(_ctx(), args, default_steps())
-    payload = _read_json(capsys)
-    assert payload["status"] == "dry_run_url_skipped"
-    assert payload["would_download"] is True
-    assert payload["would_slice"] is True
-    assert payload["would_extract"] is False
-    assert payload["would_upload"] is True
-    # Remote name stays unpredictable offline for a Printables page; would_slice
-    # being True must not fabricate one.
-    assert payload["remote_name"] is None
-
 
 def test_predictor_and_doer_share_slice_predicate():
     """The dry-run URL prediction routes through the same predicate as the real run.
@@ -526,7 +505,6 @@ def test_predictor_and_doer_share_slice_predicate():
     from bambu_cli.job import _ext_would_slice, _predicted_download_slice_extension
 
     cases = {
-        "https://printables.com/model/12345-foo": True,
         "https://example.com/model.stl": True,
         "https://example.com/model.step": True,
         "https://example.com/model.obj": True,
@@ -629,7 +607,7 @@ def test_dry_run_local_zip_member_slice_matches_predicate(tmp_path, member, woul
     """
     zpath = tmp_path / "bundle.zip"
     with zipfile.ZipFile(zpath, "w") as zf:
-        zf.writestr(member, minimal_3mf() if member.endswith(".3mf") else b"content")
+        zf.writestr(member, sliced_3mf_bytes() if member.endswith(".3mf") else b"content")
     args = _parse(["job", str(zpath), "--dry-run", "--json"])
     _run_job(_ctx(), args, default_steps())
     payload = _read_json(capsys)
@@ -961,6 +939,21 @@ def test_invalid_slice_option_fails(tmp_path, capsys):
     assert "--copies" in payload["error"]
 
 
+def test_invalid_quality_fails_in_dry_run(capsys):
+    from pathlib import Path
+
+    cube = Path(__file__).resolve().parent / "fixtures" / "cube.stl"
+    args = _parse(["job", str(cube), "--quality", "bogus", "--dry-run", "--json"])
+    with pytest.raises((SystemExit, BambuError)) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+    assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == EXIT_COMMAND_ERROR
+    payload = _read_json(capsys)
+    assert payload["status"] == "error"
+    assert payload["failed_step"] == "validate"
+    assert payload["exit_code"] == EXIT_COMMAND_ERROR
+    assert "Invalid --quality 'bogus'" in payload["error"]
+
+
 def test_ams_mapping_without_use_ams_fails(tmp_path, capsys):
     ready = tmp_path / "model.3mf"
     ready.write_bytes(sliced_3mf_bytes())
@@ -1256,8 +1249,6 @@ def test_zip_oserror_routes_through_structured_failure(tmp_path, capsys, monkeyp
     with zipfile.ZipFile(zpath, "w") as zf:
         zf.writestr("model.stl", b"solid x")
 
-    real_zipfile = zipfile.ZipFile
-
     def _boom(path, *a, **kw):
         raise PermissionError("permission denied reading archive")
 
@@ -1287,7 +1278,7 @@ def test_zip_printer_ready_member_copies_ignored_flagged(tmp_path, capsys):
     copies_ignored, matching the non-ZIP printer-ready branch."""
     zpath = tmp_path / "bundle.zip"
     with zipfile.ZipFile(zpath, "w") as zf:
-        zf.writestr("plate.gcode.3mf", minimal_3mf())
+        zf.writestr("plate.gcode.3mf", sliced_3mf_bytes())
     args = _parse(["job", str(zpath), "--copies", "3", "--dry-run", "--json"])
     with _capture_bambu_warnings() as records:
         _run_job(_ctx(), args, default_steps())
@@ -1369,7 +1360,7 @@ def test_unacknowledged_print_start_leaves_printed_unknown(tmp_path, capsys):
     args = _parse(["job", str(ready), "--confirm", "--json"])
 
     def unacknowledged_print(_args):
-        mqtt_print._abort_unconfirmed("model.3mf", "within 30s", EXIT_TIMEOUT)
+        mqtt_print._abort_unconfirmed("model.3mf", "within 30s")
 
     steps = default_steps(upload=fake_upload("model.3mf"), print_=unacknowledged_print)
     with pytest.raises((SystemExit, BambuError)):
@@ -1483,3 +1474,933 @@ def test_zip_extracting_presliced_3mf_inspects_extracted_file_and_refuses_hot_gc
     assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == EXIT_FILE_ERROR
     assert hot_printer.uploads == []
 
+
+# ---------------------------------------------------------------------------
+# Wave 5 safety mutation coverage: job/predict.py & job/payload.py
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("ns", "expected"),
+    [
+        pytest.param({"confirm": True, "upload_only": False}, True, id="confirm-only"),
+        pytest.param({"confirm": True}, True, id="confirm-without-upload-only-attr"),
+        pytest.param({"confirm": True, "upload_only": True}, False, id="confirm-and-upload-only"),
+        pytest.param({"confirm": False, "upload_only": False}, False, id="neither"),
+        pytest.param({"confirm": False, "upload_only": True}, False, id="upload-only"),
+        pytest.param({}, False, id="empty-namespace"),
+    ],
+)
+def test_job_would_print_all_branches(ns, expected):
+    from argparse import Namespace
+
+    assert job.job_would_print(Namespace(**ns)) is expected
+    assert job.job_would_print(None) is False
+
+
+@pytest.mark.parametrize(
+    ("model_key", "ext", "confirm", "upload_only", "expected_would_print", "expected_refusal_step"),
+    [
+        ("P1S", ".stl", True, False, True, None),
+        ("P1S", ".3mf", True, False, True, None),
+        ("P1S", ".gcode", True, False, True, None),
+        ("P1S", ".stl", True, True, False, None),
+        ("P1S", ".3mf", False, False, False, None),
+        ("H2D", ".stl", True, False, None, "config"),
+        ("H2D", ".3mf", True, False, None, "config"),
+        ("H2D", ".gcode", True, False, None, "config"),
+        ("H2D", ".stl", False, False, None, "slice"),
+        ("H2D", ".stl", True, True, None, "slice"),
+        ("H2D", ".3mf", False, False, False, None),
+        ("H2D", ".3mf", True, True, False, None),
+        ("H2D", ".gcode", False, False, False, None),
+        ("H2D", ".gcode", True, True, False, None),
+    ],
+)
+def test_job_would_print_dry_run_single_vs_dual_nozzle(
+    tmp_path,
+    capsys,
+    model_key,
+    ext,
+    confirm,
+    upload_only,
+    expected_would_print,
+    expected_refusal_step,
+):
+    from bambu_cli.constants import EXIT_CONFIG_ERROR
+
+    source = tmp_path / f"item{ext}"
+    if ext == ".3mf":
+        source.write_bytes(sliced_3mf_bytes())
+    elif ext == ".gcode":
+        source.write_text("G28\nM104 S210\n", encoding="utf-8")
+    else:
+        source.write_bytes(b"solid cube\nendsolid cube\n")
+
+    argv = ["job", str(source), "--dry-run", "--json"]
+    if confirm:
+        argv.append("--confirm")
+    if upload_only:
+        argv.append("--upload-only")
+
+    ctx = _ctx()
+    ctx.settings.printer_model = model_key
+    if expected_refusal_step is not None:
+        with pytest.raises((SystemExit, BambuError)) as excinfo:
+            _run_job(ctx, _parse(argv), default_steps())
+        assert getattr(excinfo.value, "exit_code", getattr(excinfo.value, "code", None)) == EXIT_CONFIG_ERROR
+        payload = _read_json(capsys)
+        assert payload["status"] == "error"
+        assert payload["failed_step"] == expected_refusal_step
+    else:
+        _run_job(ctx, _parse(argv), default_steps())
+        payload = _read_json(capsys)
+        assert payload["status"] == "dry_run_local_skipped"
+        assert payload["would_print"] is expected_would_print
+        assert payload["would_slice"] is (ext == ".stl")
+
+
+def test_path_would_slice_all_formats(tmp_path):
+    from bambu_cli.job.predict import _path_would_slice
+
+    for ext in (".stl", ".step", ".stp", ".obj"):
+        assert _path_would_slice(str(tmp_path / f"part{ext}"), ext) is True
+
+    for ext in (".gcode", ".txt", ".zip", ""):
+        assert _path_would_slice(str(tmp_path / f"part{ext}"), ext) is False
+
+    sliced = tmp_path / "sliced.3mf"
+    sliced.write_bytes(sliced_3mf_bytes())
+    assert _path_would_slice(str(sliced), ".3mf") is False
+
+    gcode_3mf = tmp_path / "plate.gcode.3mf"
+    gcode_3mf.write_bytes(sliced_3mf_bytes())
+    assert _path_would_slice(str(gcode_3mf), ".3mf") is False
+
+    unsliced = tmp_path / "unsliced.3mf"
+    with zipfile.ZipFile(unsliced, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr(
+            "3D/3dmodel.model",
+            '<model xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/><build/></model>',
+        )
+    assert _path_would_slice(str(unsliced), ".3mf") is True
+
+    corrupt = tmp_path / "corrupt.3mf"
+    corrupt.write_bytes(b"not a zip")
+    assert _path_would_slice(str(corrupt), ".3mf") is False
+    assert _path_would_slice(str(tmp_path / "missing.3mf"), ".3mf") is False
+
+
+def test_slice_args_for_job_forwards_every_field_and_defaults():
+    from argparse import Namespace
+
+    from bambu_cli.job.predict import _slice_args_for_job
+
+    defaults = _slice_args_for_job("/in/cube.stl", Namespace(), "/out/dir")
+    assert defaults.file == "/in/cube.stl"
+    assert defaults.output == "/out/dir"
+    assert defaults.quality == "standard"
+    assert defaults.filament == "PLA Basic"
+    assert defaults.infill == 15
+    assert defaults.pattern == "3dhoneycomb"
+    assert defaults.nozzle_temp is None
+    assert defaults.bed_temp is None
+    assert defaults.supports is False
+    assert defaults.support_type is None
+    assert defaults.support_interface_density is None
+    assert defaults.support_interface_pattern is None
+    assert defaults.walls is None
+    assert defaults.wall_type is None
+    assert defaults.top_layers is None
+    assert defaults.bottom_layers is None
+    assert defaults.accel_wall is None
+    assert defaults.accel_wall_outer is None
+    assert defaults.accel_infill is None
+    assert defaults.accel_travel is None
+    assert defaults.accel_first_layer is None
+    assert defaults.copies == 1
+    assert defaults.threads is None
+    assert defaults.slicer_timeout is None
+    assert defaults.layer_height is None
+    assert defaults.first_layer_height is None
+    assert defaults.brim is None
+    assert defaults.speed is None
+    assert defaults.seam_position is None
+    assert defaults.ironing is None
+    assert defaults.support_threshold is None
+    assert defaults.fan_speed is None
+    assert defaults.flow_ratio is None
+    assert defaults.set_process is None
+    assert defaults.set_filament is None
+    assert defaults.settings_json is None
+    assert defaults.orient is None
+    assert defaults.face is None
+    assert defaults.rotate is None
+    assert defaults.orient_preview is True
+    assert defaults._resolved_paths is True
+
+    full_src = Namespace(
+        quality="fine",
+        filament="PETG HF",
+        infill=35,
+        pattern="gyroid",
+        nozzle_temp=245,
+        bed_temp=75,
+        supports=True,
+        support_type="tree",
+        support_interface_density=50.0,
+        support_interface_pattern="rectilinear",
+        walls=4,
+        wall_type="classic",
+        top_layers=5,
+        bottom_layers=4,
+        accel_wall=3000,
+        accel_wall_outer=2200,
+        accel_infill=4500,
+        accel_travel=6000,
+        accel_first_layer=1200,
+        copies=3,
+        threads=4,
+        slicer_timeout=123.5,
+        layer_height=0.16,
+        first_layer_height=0.24,
+        brim=4.0,
+        speed=140.0,
+        seam_position="back",
+        ironing="top",
+        support_threshold=35.0,
+        fan_speed=80.0,
+        flow_ratio=0.98,
+        set_process=["wall_loops=4"],
+        set_filament=["flow_ratio=0.96"],
+        settings_json='{"process":{"brim_width":"3"}}',
+        orient="keep",
+        face=2,
+        rotate=[("x", 90.0)],
+        json=True,
+        plate=2,
+    )
+    forwarded = _slice_args_for_job("/in/part.stl", full_src, "/custom/out")
+    assert forwarded.file == "/in/part.stl"
+    assert forwarded.output == "/custom/out"
+    assert forwarded.quality == "fine"
+    assert forwarded.filament == "PETG HF"
+    assert forwarded.infill == 35
+    assert forwarded.pattern == "gyroid"
+    assert forwarded.nozzle_temp == 245
+    assert forwarded.bed_temp == 75
+    assert forwarded.supports is True
+    assert forwarded.support_type == "tree"
+    assert forwarded.support_interface_density == 50.0
+    assert forwarded.support_interface_pattern == "rectilinear"
+    assert forwarded.walls == 4
+    assert forwarded.wall_type == "classic"
+    assert forwarded.top_layers == 5
+    assert forwarded.bottom_layers == 4
+    assert forwarded.accel_wall == 3000
+    assert forwarded.accel_wall_outer == 2200
+    assert forwarded.accel_infill == 4500
+    assert forwarded.accel_travel == 6000
+    assert forwarded.accel_first_layer == 1200
+    assert forwarded.copies == 3
+    assert forwarded.threads == 4
+    assert forwarded.slicer_timeout == 123.5
+    assert forwarded.layer_height == 0.16
+    assert forwarded.first_layer_height == 0.24
+    assert forwarded.brim == 4.0
+    assert forwarded.speed == 140.0
+    assert forwarded.seam_position == "back"
+    assert forwarded.ironing == "top"
+    assert forwarded.support_threshold == 35.0
+    assert forwarded.fan_speed == 80.0
+    assert forwarded.flow_ratio == 0.98
+    assert forwarded.set_process == ["wall_loops=4"]
+    assert forwarded.set_filament == ["flow_ratio=0.96"]
+    assert forwarded.settings_json == '{"process":{"brim_width":"3"}}'
+    assert forwarded.orient == "keep"
+    assert forwarded.face == 2
+    assert forwarded.rotate == [("x", 90.0)]
+    assert forwarded.orient_preview is False
+    assert forwarded._resolved_paths is True
+    # Explicit orient_preview overrides the json default.
+    assert _slice_args_for_job("m.stl", Namespace(json=True, orient_preview=True), "/o").orient_preview is True
+    assert _slice_args_for_job("m.stl", Namespace(json=False, orient_preview=False), "/o").orient_preview is False
+
+
+@pytest.mark.parametrize(
+    ("url", "name", "expected_ext"),
+    [
+        ("https://example.com/dir/part.stl?dl=1#section", None, ".stl"),
+        ("https://example.com/dir/MODEL.STEP?token=abc", None, ".step"),
+        ("https://example.com/dir/plate.gcode.3mf?v=1", None, ".3mf"),
+        ("https://example.com/dir/job.gcode#top", None, ".gcode"),
+        ("https://example.com/dir/bundle.zip?dl=1", None, ".zip"),
+        ("https://example.com/download?id=42", None, None),
+        ("https://example.com/download?id=42", "custom.obj", ".obj"),
+        ("https://example.com/download?id=42", "bundle.zip", ".zip"),
+        ("https://example.com/download.txt?id=42", "renamed.stl", ".stl"),
+        ("https://example.com/download?id=42", "noext", ""),
+    ],
+)
+def test_predicted_url_download_extension_cases(url, name, expected_ext):
+    from argparse import Namespace
+
+    ns = Namespace(name=name) if name is not None else Namespace()
+    assert job._predicted_url_download_extension(url, ns) == expected_ext
+
+
+@pytest.mark.parametrize(
+    ("url", "name", "copies", "expected_remote"),
+    [
+        ("https://example.com/bundle.zip?dl=1", None, 1, None),
+        ("https://example.com/download?id=99", None, 1, None),
+        ("https://example.com/download?id=99", "notes.txt", 1, None),
+        ("https://example.com/my%20cube.stl?raw=1#preview", None, 1, "my cube_sliced.3mf"),
+        ("https://example.com/my%20cube.stl?raw=1#preview", None, 3, "my cube_x3_sliced.3mf"),
+        ("https://example.com/part.step?dl=1", "renamed.stl", 2, "renamed_step_x2_sliced.3mf"),
+        ("https://example.com/part.step?dl=1", None, 2, "part_step_x2_sliced.3mf"),
+        ("https://example.com/presliced.3mf?dl=1#v2", None, 4, "presliced.3mf"),
+        ("https://example.com/job.gcode?dl=1", None, 3, "job.gcode"),
+        ("https://example.com/download?id=99", "custom.stl", 2, "custom_x2_sliced.3mf"),
+    ],
+)
+def test_predicted_url_remote_name_cases(url, name, copies, expected_remote):
+    from argparse import Namespace
+
+    ns = Namespace(name=name, copies=copies)
+    assert job._predicted_url_remote_name(url, ns) == expected_remote
+
+
+def test_predicted_sliced_remote_name_windows_and_copies():
+    assert job._predicted_sliced_remote_name("model.stl") == "model_sliced.3mf"
+    assert job._predicted_sliced_remote_name(r"C:\models\my part.stl") == "my part_sliced.3mf"
+    assert job._predicted_sliced_remote_name(r"C:\models\my part.stl", copies=1) == "my part_sliced.3mf"
+    assert job._predicted_sliced_remote_name(r"C:\models\my part.stl", copies=5) == "my part_x5_sliced.3mf"
+    assert job._predicted_sliced_remote_name("/tmp/project.3mf", copies=2) == "project_3mf_x2_sliced.3mf"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_remote"),
+    [
+        ("https://example.com/my%20cube.stl?raw=1#preview", "my cube_sliced.3mf"),
+        ("https://example.com/presliced.3mf?dl=1#v2", "presliced.3mf"),
+        ("https://example.com/bundle.zip?dl=1", None),
+    ],
+)
+def test_predicted_url_remote_name_without_optional_namespace_attrs(url, expected_remote):
+    from argparse import Namespace
+
+    assert job._predicted_url_remote_name(url, Namespace()) == expected_remote
+
+
+def test_generate_print_payload_legacy_vs_2025_models_and_explicit_url():
+    from bambu_cli.printer_models import get_model
+
+    p1s = get_model("P1S")
+    p2s = get_model("P2S")
+    assert p1s is not None and p2s is not None
+
+    legacy = json.loads(
+        job.generate_print_payload(
+            "part one.3mf",
+            use_ams=True,
+            ams_mapping=[2, 4],
+            timelapse=True,
+            bed_leveling=False,
+            flow_cali=False,
+            plate=3,
+            model=p1s,
+        )
+    )["print"]
+    assert legacy["url"] == "file:///sdcard/model/part%20one.3mf"
+    assert legacy["param"] == "Metadata/plate_3.gcode"
+    assert legacy["vibration_cali"] is True
+    assert legacy["bed_leveling"] is False
+    assert legacy["flow_cali"] is False
+    assert legacy["timelapse"] is True
+    assert legacy["ams_mapping"] == [2, 4]
+    assert "auto_bed_leveling" not in legacy
+    assert "extrude_cali_flag" not in legacy
+
+    modern = json.loads(
+        job.generate_print_payload(
+            "part one.3mf",
+            bed_leveling=False,
+            flow_cali=True,
+            plate=2,
+            model=p2s,
+        )
+    )["print"]
+    assert modern["url"] == "ftp:///model/part%20one.3mf"
+    assert modern["param"] == "Metadata/plate_2.gcode"
+    assert modern["vibration_cali"] is False
+    assert modern["auto_bed_leveling"] == 0
+    assert modern["extrude_cali_flag"] == 1
+    assert modern["bed_leveling"] is False
+    assert modern["flow_cali"] is True
+
+    modern_both_on = json.loads(job.generate_print_payload("a.3mf", bed_leveling=True, flow_cali=False, model=p2s))[
+        "print"
+    ]
+    assert modern_both_on["auto_bed_leveling"] == 1
+    assert modern_both_on["extrude_cali_flag"] == 0
+
+    override = json.loads(
+        job.generate_print_payload(
+            "my file.3mf",
+            model=p1s,
+            url="ftp:///my file.3mf",
+        )
+    )["print"]
+    assert override["url"] == "ftp:///my file.3mf"
+    assert override["subtask_name"] == "my file.3mf"
+    assert override["vibration_cali"] is True
+
+
+@pytest.mark.parametrize(
+    ("raw_mapping", "expected_list", "err_substring"),
+    [
+        ("A1,A4,B1,C3,D4", [0, 3, 4, 10, 15], None),
+        ("[0, 5, 15]", [0, 5, 15], None),
+        ("[A1, B2]", [0, 5], None),
+        ("128", None, "AMS HT trays (128-135)"),
+        ("0,135", None, "AMS HT trays (128-135)"),
+        ("HT-A", None, "AMS HT trays (128-135)"),
+        ("A1,ht-h", None, "AMS HT trays (128-135)"),
+        ("-2", None, "zero or positive integers"),
+        ("16", None, "between 0 and 15"),
+        ("127", None, "between 0 and 15"),
+        ("136", None, "between 0 and 15"),
+        ("A0", None, "Invalid AMS mapping format"),
+        ("A5", None, "Invalid AMS mapping format"),
+        ("0,", None, "Invalid AMS mapping format"),
+    ],
+)
+def test_parse_print_options_ams_matrix(raw_mapping, expected_list, err_substring):
+    from argparse import Namespace
+
+    mapping, err = job._parse_print_options(Namespace(use_ams=True, ams_mapping=raw_mapping))
+    if err_substring is None:
+        assert err is None
+        assert mapping == expected_list
+    else:
+        assert mapping is None
+        assert err is not None and err_substring in err
+
+
+def test_print_next_command_and_shell_quoting():
+    from argparse import Namespace
+
+    args = Namespace(
+        printer="studio printer",
+        use_ams=True,
+        ams_mapping="0,1",
+        timelapse=True,
+        skip_bed_leveling=True,
+        skip_flow_cali=True,
+        plate=2,
+    )
+    tokens = job._print_next_command(args, "my 'part'.3mf", include_json=True)
+    assert tokens == [
+        "--printer",
+        "studio printer",
+        "print",
+        "my 'part'.3mf",
+        "--confirm",
+        "--json",
+        "--use-ams",
+        "--ams-mapping",
+        "0,1",
+        "--timelapse",
+        "--skip-bed-leveling",
+        "--skip-flow-cali",
+        "--plate",
+        "2",
+    ]
+    quoted = job.payload._format_plate_command(tokens, include_json=False)
+    assert "--json" not in quoted
+    assert "--printer 'studio printer'" in quoted
+    assert "--ams-mapping 0,1" in quoted
+    assert """'my '"'"'part'"'"'.3mf'""" in quoted
+
+    quoted_default = job.payload._format_plate_command(tokens)
+    assert quoted_default.startswith("plate --printer 'studio printer' print ")
+    assert "--json" in quoted_default
+
+    # Explicit plate=1 suppresses --plate even when args.plate is 3; include_json=False omits --json.
+    ctx = _ctx()
+    ctx.printer_name = "ctx_printer"
+    ctx.printer_explicit = True
+    tokens_no_plate = job._print_next_command(
+        Namespace(plate=3),
+        "box.3mf",
+        plate=1,
+        include_json=False,
+        ctx=ctx,
+    )
+    assert tokens_no_plate == ["--printer", "ctx_printer", "print", "box.3mf", "--confirm"]
+
+
+def test_generate_print_payload_exact_default_dict_and_slash_encoding():
+    payload = json.loads(job.generate_print_payload("m.3mf"))
+    assert payload["print"].pop("sequence_id").isdigit()
+    assert payload == {
+        "print": {
+            "command": "project_file",
+            "param": "Metadata/plate_1.gcode",
+            "subtask_name": "m.3mf",
+            "url": "file:///sdcard/model/m.3mf",
+            "bed_type": "auto",
+            "timelapse": False,
+            "bed_leveling": True,
+            "flow_cali": True,
+            "vibration_cali": True,
+            "layer_inspect": False,
+            "use_ams": False,
+            "profile_id": "0",
+            "project_id": "0",
+            "subtask_id": "0",
+            "task_id": "0",
+        }
+    }
+
+    slash_payload = json.loads(job.generate_print_payload("dir/part.3mf"))["print"]
+    assert slash_payload["url"] == "file:///sdcard/model/dir%2Fpart.3mf"
+    assert slash_payload["subtask_name"] == "dir/part.3mf"
+
+
+def test_parse_print_options_missing_attributes_and_defaults():
+    from argparse import Namespace
+
+    assert job._parse_print_options(Namespace()) == (None, None)
+
+    mapping, err = job._parse_print_options(Namespace(use_ams=True))
+    assert mapping is None and err is not None and "--use-ams requires --ams-mapping" in err
+
+    mapping, err = job._parse_print_options(Namespace(ams_mapping="0"))
+    assert mapping is None and err == "--ams-mapping requires --use-ams"
+
+
+def test_parse_print_options_exact_errors_and_strict_bracket_stripping():
+    from argparse import Namespace
+
+    from bambu_cli.constants import MAX_AMS_SLOT_INDEX
+
+    expected_missing_mapping = (
+        "--use-ams requires --ams-mapping (comma-separated tray labels like 'A1,B2' or slot indexes like '0,5')"
+    )
+    expected_ht = (
+        "AMS HT trays (128-135) and labels (HT-A-HT-H) can't be used in --ams-mapping yet: "
+        "platecli does not know how a print command numbers them. Start this print from the "
+        "printer's screen or Bambu Studio, or load the filament in an AMS slot (A1-D4 / 0-15) "
+        "or the external spool."
+    )
+    expected_negative = (
+        "Invalid AMS mapping format. Slot indexes must be zero or positive integers "
+        f"(0-{MAX_AMS_SLOT_INDEX}) or tray labels (A1-D4), e.g., 'A1,B2' or '0,5'"
+    )
+    expected_format = (
+        "Invalid AMS mapping format. Use comma-separated tray labels (A1-D4) or "
+        f"integers (0-{MAX_AMS_SLOT_INDEX}), e.g., 'A1,B2' or '0,5'"
+    )
+
+    assert job._parse_print_options(Namespace(use_ams=True)) == (None, expected_missing_mapping)
+    assert job._parse_print_options(Namespace(use_ams=True, ams_mapping="")) == (None, expected_missing_mapping)
+    assert job._parse_print_options(Namespace(use_ams=True, ams_mapping="128")) == (None, expected_ht)
+    assert job._parse_print_options(Namespace(use_ams=True, ams_mapping="HT-A")) == (None, expected_ht)
+    assert job._parse_print_options(Namespace(use_ams=True, ams_mapping="-1")) == (None, expected_negative)
+    for bad in ("X0", "0X", "[X0]", "A0", "nope"):
+        assert job._parse_print_options(Namespace(use_ams=True, ams_mapping=bad)) == (None, expected_format)
+
+
+@pytest.mark.parametrize("subcommand", ["job", "send"])
+def test_job_and_send_forward_timeouts_to_upload_and_print(tmp_path, subcommand):
+    ready = tmp_path / "cube.gcode.3mf"
+    ready.write_bytes(sliced_3mf_bytes())
+    captured = {}
+
+    def _upload(ns):
+        captured["upload"] = ns
+        return "cube.gcode.3mf"
+
+    def _print(ns):
+        captured["print"] = ns
+
+    args = _parse(
+        [
+            "--upload-timeout",
+            "180",
+            "--command-timeout",
+            "75",
+            "--network-timeout",
+            "12.5",
+            subcommand,
+            str(ready),
+            "--confirm",
+        ]
+    )
+    _run_job(_ctx(), args, JobSteps(upload=_upload, print_=_print))
+
+    assert captured["upload"].upload_timeout == 180.0
+    assert captured["upload"].network_timeout == 12.5
+    assert captured["print"].command_timeout == 75.0
+    assert captured["print"].network_timeout == 12.5
+
+
+def test_job_omitted_timeouts_default_to_none_on_step_namespaces(tmp_path):
+    ready = tmp_path / "cube.gcode.3mf"
+    ready.write_bytes(sliced_3mf_bytes())
+    captured = {}
+
+    def _upload(ns):
+        captured["upload"] = ns
+        return "cube.gcode.3mf"
+
+    def _print(ns):
+        captured["print"] = ns
+
+    args = _parse(["job", str(ready), "--confirm"])
+    _run_job(_ctx(), args, JobSteps(upload=_upload, print_=_print))
+
+    assert captured["upload"].upload_timeout is None
+    assert captured["upload"].network_timeout is None
+    assert captured["print"].command_timeout is None
+    assert captured["print"].network_timeout is None
+
+
+@pytest.mark.parametrize("subcommand", ["job", "send"])
+def test_job_and_send_forward_slicer_timeout_to_slice(tmp_path, subcommand):
+    model = tmp_path / "cube.stl"
+    model.write_bytes(b"solid cube\nendsolid cube\n")
+    captured = {}
+
+    def _slice(ns):
+        captured["slice"] = ns
+        out = tmp_path / "cube.3mf"
+        out.write_bytes(sliced_3mf_bytes())
+        return str(out)
+
+    args = _parse(["--slicer-timeout", "420", subcommand, str(model), "--upload-only"])
+    _run_job(_ctx(), args, JobSteps(slice=_slice, upload=fake_upload("cube.3mf")))
+    assert captured["slice"].slicer_timeout == 420.0
+
+    captured.clear()
+    args_default = _parse([subcommand, str(model), "--upload-only"])
+    _run_job(_ctx(), args_default, JobSteps(slice=_slice, upload=fake_upload("cube.3mf")))
+    assert captured["slice"].slicer_timeout is None
+
+
+def test_cmd_job_forwards_operation_control_to_download_and_slice(tmp_path, monkeypatch):
+    from bambu_cli.commands import files as files_cmd
+    from bambu_cli.commands import setup_wrappers
+    from bambu_cli.operation import OperationControl
+
+    downloaded = tmp_path / "part.stl"
+    downloaded.write_bytes(b"solid part\nendsolid part\n")
+    sliced = tmp_path / "part.3mf"
+    sliced.write_bytes(sliced_3mf_bytes())
+
+    seen_controls = {}
+
+    def _fake_download(ns, *, control=None):
+        seen_controls["download"] = control
+        return str(downloaded)
+
+    def _fake_slice(ns, *, control=None):
+        seen_controls["slice"] = control
+        return str(sliced)
+
+    def _fake_upload(ns, *, control=None):
+        seen_controls["upload"] = control
+        return "part.3mf"
+
+    monkeypatch.setattr(setup_wrappers, "cmd_download", _fake_download)
+    monkeypatch.setattr(setup_wrappers, "cmd_slice", _fake_slice)
+    monkeypatch.setattr(files_cmd, "cmd_upload", _fake_upload)
+
+    ctrl = OperationControl()
+    args = _parse(["job", "https://example.com/part.stl", "--upload-only"])
+    setup_wrappers.cmd_job(args, control=ctrl)
+
+    assert seen_controls == {"download": ctrl, "slice": ctrl, "upload": ctrl}
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_ext"),
+    [
+        ("https://example.com/archive.rar", ".rar"),
+        ("https://example.com/notes.pdf", ".pdf"),
+    ],
+)
+def test_list_files_rejects_unsupported_url_before_streaming(url, expected_ext, capsys, monkeypatch):
+    from bambu_cli.job import orchestrate
+
+    def _unexpected_stream(*_a, **_kw):
+        raise AssertionError("inspect_source_catalog must not be called for unsupported URL extensions")
+
+    monkeypatch.setattr(orchestrate, "inspect_source_catalog", _unexpected_stream)
+    args = _parse(["job", url, "--list-files", "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+    assert excinfo.value.exit_code == EXIT_FILE_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "validate"
+    assert payload["exit_code"] == EXIT_FILE_ERROR
+    assert payload["extension"] == expected_ext
+
+
+def test_list_files_http_error_closes_exc_and_reports_network_error(capsys, monkeypatch):
+    import io
+    import urllib.error
+
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.job import orchestrate
+
+    class _TrackedHTTPError(urllib.error.HTTPError):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.close_called = False
+
+        def close(self):
+            self.close_called = True
+            super().close()
+
+    fp = io.BytesIO(b"bad gateway")
+    http_err = _TrackedHTTPError("https://example.com/parts.zip", 502, "Bad Gateway", {}, fp)
+    monkeypatch.setattr(orchestrate, "inspect_source_catalog", lambda *_a, **_kw: (_ for _ in ()).throw(http_err))
+
+    args = _parse(["job", "https://example.com/parts.zip", "--list-files", "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+
+    assert http_err.close_called is True
+    assert fp.closed is True
+    assert excinfo.value.exit_code == EXIT_NETWORK_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "download"
+    assert payload["exit_code"] == EXIT_NETWORK_ERROR
+    assert payload["http_status"] == 502
+
+
+@pytest.mark.parametrize("status", [404, 403])
+def test_list_files_http_404_and_403_map_to_download_network_error(status, capsys, monkeypatch):
+    import io
+    import urllib.error
+
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.job import orchestrate
+
+    err = urllib.error.HTTPError("https://example.com/parts.zip", status, "Err", {}, io.BytesIO(b""))
+    monkeypatch.setattr(orchestrate, "inspect_source_catalog", lambda *_a, **_kw: (_ for _ in ()).throw(err))
+
+    args = _parse(["job", "https://example.com/parts.zip", "--list-files", "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+    assert excinfo.value.exit_code == EXIT_NETWORK_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "download"
+    assert payload["http_status"] == status
+
+
+def test_list_files_blocked_address_unwrapped_as_validate_command_error(capsys, monkeypatch):
+    import urllib.error
+
+    from bambu_cli.job import orchestrate
+    from bambu_cli.netsafety import BlockedAddressError
+
+    err = urllib.error.URLError(BlockedAddressError("blocked.example", ["10.0.0.7"]))
+    monkeypatch.setattr(orchestrate, "inspect_source_catalog", lambda *_a, **_kw: (_ for _ in ()).throw(err))
+
+    args = _parse(["job", "https://blocked.example/parts.zip", "--list-files", "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+    assert excinfo.value.exit_code == EXIT_COMMAND_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "validate"
+    assert payload["exit_code"] == EXIT_COMMAND_ERROR
+    assert payload["blocked_addresses"] == ["10.0.0.7"]
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: __import__("http.client").client.RemoteDisconnected("Remote end closed connection"),
+        lambda: __import__("urllib.error").error.URLError("temporary dns failure"),
+    ],
+)
+def test_list_files_network_exceptions_map_to_download_network_error(exc_factory, capsys, monkeypatch):
+    from bambu_cli.constants import EXIT_NETWORK_ERROR
+    from bambu_cli.job import orchestrate
+
+    exc = exc_factory()
+    monkeypatch.setattr(orchestrate, "inspect_source_catalog", lambda *_a, **_kw: (_ for _ in ()).throw(exc))
+
+    args = _parse(["job", "https://example.com/parts.zip", "--list-files", "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+    assert excinfo.value.exit_code == EXIT_NETWORK_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "download"
+    assert payload["exit_code"] == EXIT_NETWORK_ERROR
+
+
+@pytest.mark.parametrize("exc", [ValueError("bad zip"), OSError("disk read failed")])
+def test_list_files_value_and_os_errors_map_to_extract_file_error(exc, capsys, monkeypatch):
+    from bambu_cli.job import orchestrate
+
+    monkeypatch.setattr(orchestrate, "inspect_source_catalog", lambda *_a, **_kw: (_ for _ in ()).throw(exc))
+    args = _parse(["job", "https://example.com/parts.zip", "--list-files", "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+    assert excinfo.value.exit_code == EXIT_FILE_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "extract"
+    assert payload["exit_code"] == EXIT_FILE_ERROR
+
+
+def test_list_files_bambu_error_dash_source_and_bad_max_download_mb(capsys, monkeypatch):
+    from argparse import Namespace
+
+    from bambu_cli.job import orchestrate
+
+    # Dash-prefixed source in --list-files
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), Namespace(source="-bad.zip", list_files=True, json=True), JobSteps())
+    assert excinfo.value.exit_code == EXIT_FILE_ERROR
+    assert _read_json(capsys)["failed_step"] == "validate"
+
+    # Invalid --max-download-mb on URL in --list-files
+    args_mb = _parse(["job", "https://example.com/parts.zip", "--list-files", "--max-download-mb", "0", "--json"])
+    with pytest.raises(BambuError) as excinfo_mb:
+        _run_job(_ctx(), args_mb, JobSteps())
+    assert excinfo_mb.value.exit_code == EXIT_COMMAND_ERROR
+    assert _read_json(capsys)["failed_step"] == "validate"
+
+    # BambuError raised by inspect_source_catalog preserves failed_step and exit_code
+    err = BambuError("resolve failed", exit_code=EXIT_COMMAND_ERROR, failed_step="resolve")
+    monkeypatch.setattr(orchestrate, "inspect_source_catalog", lambda *_a, **_kw: (_ for _ in ()).throw(err))
+    args_err = _parse(["job", "https://example.com/parts.zip", "--list-files", "--json"])
+    with pytest.raises(BambuError) as excinfo_bambu:
+        _run_job(_ctx(), args_err, JobSteps())
+    assert excinfo_bambu.value is err
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "resolve"
+    assert payload["exit_code"] == EXIT_COMMAND_ERROR
+
+
+def test_run_job_cleans_temp_dirs_when_release_mqtt_raises(tmp_path, monkeypatch):
+    import tempfile
+
+    model = tmp_path / "cube.stl"
+    model.write_bytes(b"solid cube\nendsolid cube\n")
+    created_dirs = []
+    real_mkdtemp = tempfile.mkdtemp
+
+    def _tracking_mkdtemp(*a, **kw):
+        path = real_mkdtemp(*a, **kw)
+        created_dirs.append(path)
+        return path
+
+    monkeypatch.setattr(tempfile, "mkdtemp", _tracking_mkdtemp)
+
+    class _FailingReleasePrinter:
+        last_size_verified = None
+
+        def hold_mqtt(self):
+            return None
+
+        def release_mqtt(self):
+            raise RuntimeError("release failure")
+
+    ctx = _ctx()
+    ctx.printer = lambda: _FailingReleasePrinter()
+
+    def _slice(ns):
+        out = os.path.join(ns.output, "cube.3mf")
+        with open(out, "wb") as f:
+            f.write(sliced_3mf_bytes())
+        return out
+
+    args = _parse(["job", str(model), "--confirm"])
+    _run_job(ctx, args, JobSteps(slice=_slice, upload=fake_upload("cube.3mf"), print_=lambda _a: None))
+
+    assert created_dirs
+    assert all(not os.path.exists(d) for d in created_dirs)
+
+
+def test_run_job_continues_when_hold_mqtt_raises(tmp_path):
+    ready = tmp_path / "cube.gcode.3mf"
+    ready.write_bytes(sliced_3mf_bytes())
+    printed = []
+
+    class _FailingHoldPrinter:
+        def hold_mqtt(self):
+            raise RuntimeError("hold failure")
+
+    ctx = _ctx()
+    ctx.printer = lambda: _FailingHoldPrinter()
+    args = _parse(["job", str(ready), "--confirm"])
+    _run_job(ctx, args, JobSteps(upload=fake_upload("cube.gcode.3mf"), print_=lambda ns: printed.append(ns.file)))
+    assert printed == ["cube.gcode.3mf"]
+
+
+def test_validate_job_inputs_rejects_dash_source(capsys):
+    from argparse import Namespace
+
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), Namespace(source="-bad.stl", json=True), JobSteps())
+    assert excinfo.value.exit_code == EXIT_FILE_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "validate"
+
+
+def test_dry_run_stat_oserror_routes_through_structured_failure(tmp_path, capsys, monkeypatch):
+    model = tmp_path / "cube.stl"
+    model.write_bytes(b"solid cube\nendsolid cube\n")
+    real_getsize = os.path.getsize
+
+    def _fail_getsize(path):
+        if str(path) == str(model):
+            raise OSError("stat failed")
+        return real_getsize(path)
+
+    monkeypatch.setattr(os.path, "getsize", _fail_getsize)
+    args = _parse(["job", str(model), "--dry-run", "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+    assert excinfo.value.exit_code == EXIT_FILE_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "validate"
+
+
+def test_local_zip_invalid_max_download_mb_fails_validate(tmp_path, capsys):
+    zpath = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("cube.stl", b"solid cube\nendsolid cube\n")
+    args = _parse(["job", str(zpath), "--max-download-mb", "0", "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+    assert excinfo.value.exit_code == EXIT_COMMAND_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "validate"
+
+
+def test_zip_extract_oserror_routes_through_structured_failure(tmp_path, capsys, monkeypatch):
+    from bambu_cli.job import orchestrate
+
+    zpath = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("cube.stl", b"solid cube\nendsolid cube\n")
+
+    def _fail_extract(*_a, **_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(orchestrate, "_extract_zip_model", _fail_extract)
+    args = _parse(["job", str(zpath), "--json"])
+    with pytest.raises(BambuError) as excinfo:
+        _run_job(_ctx(), args, JobSteps())
+    assert excinfo.value.exit_code == EXIT_FILE_ERROR
+    payload = _read_json(capsys)
+    assert payload["failed_step"] == "extract"
+    assert "Could not extract ZIP member" in payload["error"]

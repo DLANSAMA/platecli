@@ -1,7 +1,7 @@
-"""Model download pipeline: SSRF-safe HTTP, URL/filename validation, ZIP
-extraction, HTML link scraping, and Printables GraphQL resolution.
+"""Model download pipeline: SSRF-safe HTTP, URL/filename validation and ZIP
+extraction for links that serve a file directly.
 
-Collaborators used by the download command (HTTP opener, Printables resolver,
+Collaborators used by the download command (HTTP opener, clock,
 collision-safe paths) are **injected** into ``_cmd_download`` /
 ``_extract_zip_model`` — tests pass fakes rather than patching this package
 namespace. Re-exports below are for convenient imports, not for mock targets.
@@ -30,11 +30,6 @@ if TYPE_CHECKING:
         _select_zip_model_member,
         list_zip_files,
     )
-    from bambu_cli.download.html_links import (
-        _is_html_content_type,
-        _ModelLinkParser,
-        _resolve_html_model_link,
-    )
     from bambu_cli.download.naming import (
         _download_filename_with_extension,
         _download_source_extension,
@@ -50,6 +45,7 @@ if TYPE_CHECKING:
         _sanitize_download_filename,
     )
     from bambu_cli.download.validation import (
+        _is_html_content_type,
         _is_http_url,
         _known_unsupported_content_type,
         _known_unsupported_download_extension,
@@ -63,6 +59,8 @@ if TYPE_CHECKING:
         _validate_download_url_or_exit,
         _validate_http_url_or_exit,
         _validate_max_download_mb_or_exit,
+        check_download_deadline,
+        download_deadline_seconds,
     )
     from bambu_cli.fsutil import (
         _download_partial_path,
@@ -75,17 +73,11 @@ if TYPE_CHECKING:
         SafeHTTPHandler,
         SafeHTTPRedirectHandler,
         SafeHTTPSHandler,
-        _default_user_agent,
         _dns_cache,
         _get_safe_connection,
         build_safe_opener,
         platecli_user_agent,
         polite_open,
-        user_agent_for_url,
-    )
-    from bambu_cli.printables import (
-        is_printables_url,
-        resolve_printables_url,
     )
 
 _EXPORTS: dict[str, tuple[str, str]] = {
@@ -105,9 +97,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "_is_zip_content_type": ("bambu_cli.download.extract", "_is_zip_content_type"),
     "_select_zip_model_member": ("bambu_cli.download.extract", "_select_zip_model_member"),
     "list_zip_files": ("bambu_cli.download.extract", "list_zip_files"),
-    "_is_html_content_type": ("bambu_cli.download.html_links", "_is_html_content_type"),
-    "_ModelLinkParser": ("bambu_cli.download.html_links", "_ModelLinkParser"),
-    "_resolve_html_model_link": ("bambu_cli.download.html_links", "_resolve_html_model_link"),
+    "_is_html_content_type": ("bambu_cli.download.validation", "_is_html_content_type"),
+    "check_download_deadline": ("bambu_cli.download.validation", "check_download_deadline"),
+    "download_deadline_seconds": ("bambu_cli.download.validation", "download_deadline_seconds"),
     "_download_filename_with_extension": ("bambu_cli.download.naming", "_download_filename_with_extension"),
     "_download_source_extension": ("bambu_cli.download.naming", "_download_source_extension"),
     "_download_target_filename": ("bambu_cli.download.naming", "_download_target_filename"),
@@ -147,15 +139,11 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "SafeHTTPHandler": ("bambu_cli.netsafety", "SafeHTTPHandler"),
     "SafeHTTPRedirectHandler": ("bambu_cli.netsafety", "SafeHTTPRedirectHandler"),
     "SafeHTTPSHandler": ("bambu_cli.netsafety", "SafeHTTPSHandler"),
-    "_default_user_agent": ("bambu_cli.netsafety", "_default_user_agent"),
     "_dns_cache": ("bambu_cli.netsafety", "_dns_cache"),
     "_get_safe_connection": ("bambu_cli.netsafety", "_get_safe_connection"),
     "build_safe_opener": ("bambu_cli.netsafety", "build_safe_opener"),
     "platecli_user_agent": ("bambu_cli.netsafety", "platecli_user_agent"),
     "polite_open": ("bambu_cli.netsafety", "polite_open"),
-    "user_agent_for_url": ("bambu_cli.netsafety", "user_agent_for_url"),
-    "is_printables_url": ("bambu_cli.printables", "is_printables_url"),
-    "resolve_printables_url": ("bambu_cli.printables", "resolve_printables_url"),
 }
 
 __all__ = [
@@ -164,11 +152,9 @@ __all__ = [
     "SafeHTTPHandler",
     "SafeHTTPRedirectHandler",
     "SafeHTTPSHandler",
-    "_ModelLinkParser",
     "_archive_member_exceeded_limit_message",
     "_archive_member_too_large_message",
     "_cmd_download",
-    "_default_user_agent",
     "_dns_cache",
     "_download_filename_with_extension",
     "_download_partial_path",
@@ -198,7 +184,6 @@ __all__ = [
     "_reject_unsupported_content_type",
     "_reject_unsupported_download_extension",
     "_remove_partial_file",
-    "_resolve_html_model_link",
     "_response_header",
     "_response_url",
     "_safe_remote_name",
@@ -209,14 +194,13 @@ __all__ = [
     "_validate_http_url_or_exit",
     "_validate_max_download_mb_or_exit",
     "build_safe_opener",
+    "check_download_deadline",
+    "download_deadline_seconds",
     "emit_file_catalog",
     "inspect_source_catalog",
-    "is_printables_url",
     "list_zip_files",
     "platecli_user_agent",
     "polite_open",
-    "resolve_printables_url",
-    "user_agent_for_url",
 ]
 
 

@@ -28,7 +28,7 @@ class _Printer:
         self.uploads = []
         self.model_dir = "/model/"
 
-    def status(self, timeout=None, retries=2, *, require_complete=True):
+    def status(self, timeout=None, retries=2, *, require_complete=True, fresh=False):
         return {"gcode_state": "IDLE"}
 
     def storage_layout(self, timeout=None, ftp=None):
@@ -176,13 +176,13 @@ def test_job_dry_run_reports_the_refusal_too(tmp_path, capsys):
     import json
 
     from bambu_cli.cli import build_parser
-    from bambu_cli.context import RuntimeContext
+    from tests.bambu_test_base import model_context
     from bambu_cli.job import JobSteps, _run_job
 
     path = _three_mf(tmp_path / "model.3mf", {"Metadata/plate_1.gcode": "G28\nM104 S400\n"})
     args = build_parser().parse_args(["job", str(path), "--dry-run", "--json"])
     with pytest.raises(BambuError):
-        _run_job(RuntimeContext(), args, JobSteps())
+        _run_job(model_context(), args, JobSteps())
     payload = json.loads(capsys.readouterr().out)
     assert payload["failed_step"] == "validate"
     assert "above the 350 °C limit" in payload["error"]
@@ -255,7 +255,7 @@ def test_job_dry_run_of_a_zip_checks_the_member_too(tmp_path, capsys, member):
     import json
 
     from bambu_cli.cli import build_parser
-    from bambu_cli.context import RuntimeContext
+    from tests.bambu_test_base import model_context
     from bambu_cli.job import JobSteps, _run_job
 
     hot = "G28\nM140 S200\n"
@@ -265,7 +265,7 @@ def test_job_dry_run_of_a_zip_checks_the_member_too(tmp_path, capsys, member):
         zf.writestr(member, inner if member.endswith(".3mf") else hot)
     args = build_parser().parse_args(["job", str(archive), "--dry-run", "--json"])
     with pytest.raises(BambuError):
-        _run_job(RuntimeContext(), args, JobSteps())
+        _run_job(model_context(), args, JobSteps())
     payload = json.loads(capsys.readouterr().out)
     assert payload["failed_step"] == "validate"
     assert "above the 150 °C limit" in payload["error"]
@@ -380,7 +380,7 @@ def test_job_dry_run_rejects_oversized_3mf_gcode_stream(tmp_path, capsys, monkey
 
     from bambu_cli import gcode_limits
     from bambu_cli.cli import build_parser
-    from bambu_cli.context import RuntimeContext
+    from tests.bambu_test_base import model_context
     from bambu_cli.job import JobSteps, _run_job
 
     monkeypatch.setattr(gcode_limits, "MAX_GCODE_MEMBER_BYTES", 64 * 1024)
@@ -389,7 +389,7 @@ def test_job_dry_run_rejects_oversized_3mf_gcode_stream(tmp_path, capsys, monkey
     path = _three_mf(tmp_path / "bomb.3mf", {"Metadata/plate_1.gcode": line * 30 + "M104 S999\n"})
     args = build_parser().parse_args(["job", str(path), "--dry-run", "--json"])
     with pytest.raises(BambuError):
-        _run_job(RuntimeContext(), args, JobSteps())
+        _run_job(model_context(), args, JobSteps())
     payload = json.loads(capsys.readouterr().out)
     assert payload["failed_step"] == "validate"
     assert "size limit" in payload["error"]
@@ -547,14 +547,14 @@ def test_broadened_prefilter_job_dry_run_refuses_bypass_lines(
     import json
 
     from bambu_cli.cli import build_parser
-    from bambu_cli.context import RuntimeContext
+    from tests.bambu_test_base import model_context
     from bambu_cli.job import JobSteps, _run_job
 
     gcode_path = tmp_path / "bypass.gcode"
     gcode_path.write_bytes(raw_line)
     args = build_parser().parse_args(["job", str(gcode_path), "--dry-run", "--json"])
     with pytest.raises(BambuError):
-        _run_job(RuntimeContext(), args, JobSteps())
+        _run_job(model_context(), args, JobSteps())
     payload = json.loads(capsys.readouterr().out)
     assert payload["failed_step"] == "validate"
     assert expected_error in payload["error"]
@@ -565,7 +565,8 @@ def test_inline_comment_and_bom_valid_and_unreadable_edge_cases(tmp_path):
 
     valid_comment = tmp_path / "valid_comment.gcode"
     valid_comment.write_bytes(b"(init) M104 S220\n")
-    assert file_heater_problem(valid_comment) is None
+    # A heater line must be the plain form; a paren comment on it is refused.
+    assert "parentheses" in (file_heater_problem(valid_comment) or "")
     assert peak_heater_targets(valid_comment) == {"nozzle": 220.0}
 
     unreadable_comment = tmp_path / "unreadable_comment.gcode"
@@ -608,7 +609,7 @@ def test_paren_comment_bypass_rejected_in_gcode_3mf_and_job_dry_run(
     import json
 
     from bambu_cli.cli import build_parser
-    from bambu_cli.context import RuntimeContext
+    from tests.bambu_test_base import model_context
     from bambu_cli.gcode_limits import peak_heater_targets
     from bambu_cli.job import JobSteps, _run_job
 
@@ -626,7 +627,7 @@ def test_paren_comment_bypass_rejected_in_gcode_3mf_and_job_dry_run(
     for target in (gcode_path, three_mf):
         args = build_parser().parse_args(["job", str(target), "--dry-run", "--json"])
         with pytest.raises(BambuError):
-            _run_job(RuntimeContext(), args, JobSteps())
+            _run_job(model_context(), args, JobSteps())
         payload = json.loads(capsys.readouterr().out)
         assert payload["failed_step"] == "validate"
         assert expected_error in payload["error"]
@@ -643,7 +644,7 @@ def test_peak_heater_targets_and_preview_with_inline_paren_comments(tmp_path):
 
     valid = tmp_path / "valid.gcode"
     valid.write_bytes(b"(init) M104 S220\nM104 (set nozzle) S220\nM140 (set bed) S60\n")
-    assert file_heater_problem(valid) is None
+    assert "parentheses" in (file_heater_problem(valid) or "")
     assert peak_heater_targets(valid) == {"nozzle": 220.0, "bed": 60.0}
     assert _temperatures_line(str(valid)) == "nozzle up to 220 °C  ·  bed up to 60 °C"
 
@@ -675,7 +676,7 @@ def test_prefilter_paren_bypass_rejected_across_gcode_3mf_upload_and_job(
     import json
 
     from bambu_cli.cli import build_parser
-    from bambu_cli.context import RuntimeContext
+    from tests.bambu_test_base import model_context
     from bambu_cli.gcode_limits import archive_heater_problem, peak_heater_targets
     from bambu_cli.job import JobSteps, _run_job
 
@@ -707,7 +708,7 @@ def test_prefilter_paren_bypass_rejected_across_gcode_3mf_upload_and_job(
 
         args = build_parser().parse_args(["job", str(target), "--dry-run", "--json"])
         with pytest.raises(BambuError):
-            _run_job(RuntimeContext(), args, JobSteps())
+            _run_job(model_context(), args, JobSteps())
         payload = json.loads(capsys.readouterr().out)
         assert payload["failed_step"] == "validate"
         assert expected_error in payload["error"]
@@ -742,8 +743,8 @@ def test_semicolon_comments_outside_parens_still_pass(tmp_path):
         b"G1 X10 Y10 (move to corner)\n"
         b"(layer 1)\n"
         b"G1 (move) ; M104 S999\n"
-        b"(init) M104 S220 ; S999\n"
-        b"M140 (set bed) S60 ; (unbalanced in semicolon comment\n"
+        b"M104 S220 ; S999\n"
+        b"M140 S60 ; (unbalanced in semicolon comment\n"
         b"M104 S210 ; (unbalanced in semicolon comment\n"
     )
     assert file_heater_problem(path) is None

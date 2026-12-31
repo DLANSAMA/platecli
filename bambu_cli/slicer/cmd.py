@@ -14,7 +14,7 @@ from bambu_cli.argutils import build_next_command, format_plate_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.config import MODEL_MAPPING, get_slicer_timeout, supported_models_text
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_CONFIG_ERROR, EXIT_FILE_ERROR, EXIT_TIMEOUT
-from bambu_cli.context import current_settings, get_current
+from bambu_cli.context import current_settings, get_current, require_printer_model
 from bambu_cli.errors import BambuError, FileError
 from bambu_cli.logging_utils import logger
 from bambu_cli.mesh import is_3mf_sliced
@@ -42,12 +42,14 @@ from bambu_cli.slicer.profiles import (
     _create_temp_profiles,
     _default_bed_type,
     _discover_process_profile,
+    _profile_compatible_state,
     _profiles_dir_diagnostic,
     _slicer_executable_problem,
     machine_profile_path,
     min_orca_hint,
     normalize_quality,
     quality_map_for,
+    validate_quality_choice,
 )
 from bambu_cli.slicer.step_convert import _convert_step_to_stl
 from bambu_cli.textsafe import display_safe
@@ -76,16 +78,9 @@ def _produced_is_accepted(result, produced: str, is_valid_3mf: bool | None = Non
     return outcome in (SliceOutcome.SUCCESS, SliceOutcome.BENIGN_GL_WARNING)
 
 
-_NUMERIC_LAYER_HEIGHT_RE = re.compile(r"0\.[0-9]+")
-
-
-def _is_valid_numeric_layer_height(value: str) -> bool:
-    """True when *value* is a positive ``0.<digits>`` layer height string."""
-    return bool(_NUMERIC_LAYER_HEIGHT_RE.fullmatch(value)) and float(value) > 0
-
-
 def _filament_display_name(filename: str) -> str:
-    stem = filename[: -len(".json")] if filename.endswith(".json") else filename
+    base = os.path.basename(filename)
+    stem = base[: -len(".json")] if base.endswith(".json") else base
     return stem.replace(" @base", "").strip()
 
 
@@ -115,33 +110,134 @@ def _suggest_filaments(requested: str, available: list[str], n: int = 3) -> list
     return suggestions
 
 
-def _resolve_filament_profile(filament_dir: str, requested_filament_name: str) -> tuple[str | None, list[str]]:
+class _AmbiguousFilament(Exception):
+    """A filament name that fits several different materials, with the names to choose from."""
+
+    def __init__(self, requested: str, choices: list[str]) -> None:
+        super().__init__(requested)
+        self.requested = requested
+        self.choices = choices
+
+
+_FILAMENT_TAG_RE = re.compile(r"\s+@(?:bbl\b.*|\d+(?:\.\d+)?\s+nozzle)$", re.IGNORECASE)
+_FILAMENT_WORD_RE = re.compile(r"[a-z0-9]+\+*")  # "PLA+" is not "PLA"
+# OrcaSlicer's internal parents ("fdm_filament_pet"): inherited from, never printed with.
+_FILAMENT_TEMPLATE_PREFIX = "fdm_"
+
+
+def _filament_words(text: str) -> list[str]:
+    return _FILAMENT_WORD_RE.findall(text.lower())
+
+
+def _words_inside(needle: list[str], haystack: list[str]) -> bool:
+    """True when *needle* appears in *haystack* as whole words, in order and side by side."""
+    n = len(needle)
+    return bool(n) and any(haystack[i : i + n] == needle for i in range(len(haystack) - n + 1))
+
+
+def _resolve_filament_profile(
+    filament_dir: str,
+    requested_filament_name: str,
+    model_code: str | None = None,
+    compatible_printer: str | None = None,
+) -> tuple[str | None, list[str]]:
     """Resolve *requested_filament_name* inside *filament_dir*.
+
+    Scans top-level ``*.json`` files and 1-level ``<model>/*.json`` folders
+    (used by loose OrcaSlicer 2.5.x source installs). When *model_code* or
+    *compatible_printer* is given and the request does not explicitly ask for
+    ``@base`` or ``@BBL``, prefers profiles whose ``compatible_printers``
+    explicitly matches *compatible_printer* and the printer-specific
+    ``@BBL <model_code>`` preset over ``@base``.
+
+    A name matches whole words only (``PET`` does not match ``PETG``). When it
+    fits several different materials, ``<name>`` or ``Bambu <name>`` wins if
+    there is one, then ``<name> Basic`` (so ``PETG`` is ``Bambu PETG Basic``);
+    otherwise :class:`_AmbiguousFilament` lists the choices instead of guessing.
+    A name with ``@`` in it is matched as written against the file name.
 
     Returns ``(matched_path_or_none, available_profile_names)``.
     """
     if not os.path.isdir(filament_dir):
         return None, []
 
-    all_json = sorted(
-        f for f in os.listdir(filament_dir) if f.endswith(".json") and os.path.isfile(os.path.join(filament_dir, f))
-    )
+    all_json: list[str] = []
+    try:
+        entries = sorted(os.listdir(filament_dir))
+    except OSError:
+        return None, []
+    for entry in entries:
+        full = os.path.join(filament_dir, entry)
+        if entry.startswith(_FILAMENT_TEMPLATE_PREFIX):
+            continue
+        if entry.endswith(".json"):
+            if os.path.isfile(full):
+                all_json.append(entry)
+        elif not entry.startswith(".") and os.path.isdir(full):
+            try:
+                sub_entries = sorted(os.listdir(full))
+            except OSError:
+                continue
+            for sub in sub_entries:
+                if sub.startswith(_FILAMENT_TEMPLATE_PREFIX):
+                    continue
+                if sub.endswith(".json") and os.path.isfile(os.path.join(full, sub)):
+                    all_json.append(os.path.join(entry, sub))
+
     available_names = sorted({_filament_display_name(f) for f in all_json if _filament_display_name(f)})
     requested_filament = str(requested_filament_name).strip().lower()
-    files = [f for f in all_json if requested_filament in f.lower()] if requested_filament else []
-    base_files = [f for f in files if "@base" in f]
-    candidates = base_files or files
+    explicit_tag = "@base" in requested_filament or "@bbl" in requested_filament
+    if not requested_filament:
+        files: list[str] = []
+    elif "@" in requested_filament:
+        files = [f for f in all_json if requested_filament in os.path.basename(f).lower()]
+    else:
+        wanted = _filament_words(requested_filament)
+        files = [f for f in all_json if _words_inside(wanted, _filament_words(_filament_display_name(f)))]
+    model_tag = f" @bbl {model_code.strip().lower()}" if model_code and model_code.strip() else ""
     exact_stems = {requested_filament, f"bambu {requested_filament}"}
 
-    def _filament_rank(name: str) -> tuple[bool, int, str]:
-        stem = _filament_display_name(name).lower()
-        return (stem not in exact_stems, len(name), name)
+    def _filament_rank(rel_path: str) -> tuple[bool, int, bool, bool, int, str]:
+        base_name = os.path.basename(rel_path)
+        base_lower = base_name.lower()
+        display = _filament_display_name(base_name).lower()
+        stem_no_tag = re.sub(r"\s+@(?:bbl\b.*|\d+(?:\.\d+)?\s+nozzle)$", "", display).strip()
+        if explicit_tag:
+            compat_rank = 1
+            is_model = False
+        else:
+            if compatible_printer:
+                state = _profile_compatible_state(os.path.join(filament_dir, rel_path), compatible_printer)
+                compat_rank = 0 if state == "match" else (1 if state == "unspecified" else 2)
+            else:
+                compat_rank = 1
+            is_model = bool(model_tag and base_lower[: -len(".json")].endswith(model_tag))
+        is_base = "@base" in base_lower
+        return (stem_no_tag not in exact_stems, compat_rank, not is_model, not is_base, len(base_name), rel_path)
 
-    if candidates:
+    if files:
+        candidates = files
+        if "@" not in requested_filament:
+            stems = {_FILAMENT_TAG_RE.sub("", _filament_display_name(f)).strip().lower() for f in files}
+            if len(stems) > 1:
+                plain = " ".join(_filament_words(requested_filament))
+                for wanted_stems in ({plain, f"bambu {plain}"}, {f"{plain} basic", f"bambu {plain} basic"}):
+                    chosen = [
+                        f
+                        for f in files
+                        if " ".join(_filament_words(_FILAMENT_TAG_RE.sub("", _filament_display_name(f))))
+                        in wanted_stems
+                    ]
+                    if chosen:
+                        candidates = chosen
+                        break
+                else:
+                    names = sorted({_FILAMENT_TAG_RE.sub("", _filament_display_name(f)).strip() for f in files})
+                    raise _AmbiguousFilament(str(requested_filament_name), names)
         best = min(candidates, key=_filament_rank)
-        if len(candidates) > 1:
+        if len(files) > 1:
             logger.warning(
-                f"⚠️  Filament '{display_safe(requested_filament_name)}' matched {len(candidates)} profiles; using {best}"
+                f"⚠️  Filament '{display_safe(requested_filament_name)}' matched {len(files)} profiles; using {best}"
             )
         return os.path.join(filament_dir, best), available_names
 
@@ -159,7 +255,19 @@ def _list_settings(args: argparse.Namespace, settings) -> str:
     profiles_dir = settings.profiles_dir
     # A packed install (OrcaSlicer 2.5.x) is read from its unpacked copy; the
     # payload still names the folder the user configured.
-    catalog = setting_catalog(resolve_profiles_dir(profiles_dir))
+    try:
+        resolved_profiles_dir = resolve_profiles_dir(profiles_dir)
+    except BambuError as exc:
+        emit_json_error(
+            args,
+            "slice",
+            exc.exit_code,
+            str(exc),
+            failed_step="profiles",
+            profiles_dir=profiles_dir,
+            **exc.extra,
+        )
+    catalog = setting_catalog(resolved_profiles_dir)
     process = catalog["process"]
     filament = catalog["filament"]
     if not process and not filament:
@@ -217,17 +325,19 @@ def cmd_slice(
     source_filepath = filepath
     if filepath.startswith("-"):
         message = f"Invalid filepath: {_path_for_message(filepath)}"
-        emit_json_error(args, "slice", EXIT_FILE_ERROR, message, failed_step="validate", file=filepath)
+        emit_json_error(args, "slice", EXIT_FILE_ERROR, message, failed_step="validate", file=source_filepath)
     if not os.path.exists(filepath):
         message = f"File not found: {_path_for_message(filepath)}"
-        emit_json_error(args, "slice", EXIT_FILE_ERROR, message, failed_step="validate", file=filepath)
+        emit_json_error(args, "slice", EXIT_FILE_ERROR, message, failed_step="validate", file=source_filepath)
     if _is_directory_input(filepath):
         message = _directory_input_message(filepath)
-        emit_json_error(args, "slice", EXIT_FILE_ERROR, message, failed_step="validate", file=filepath)
+        emit_json_error(args, "slice", EXIT_FILE_ERROR, message, failed_step="validate", file=source_filepath)
 
     slice_option_error = _validate_slice_options(args)
     if slice_option_error:
-        emit_json_error(args, "slice", EXIT_COMMAND_ERROR, slice_option_error, failed_step="validate", file=filepath)
+        emit_json_error(
+            args, "slice", EXIT_COMMAND_ERROR, slice_option_error, failed_step="validate", file=source_filepath
+        )
     try:
         # Contradictory flags, or a pose change asked of a pre-sliced 3MF, fail
         # here, before any profile work or STEP conversion. The default (auto)
@@ -235,7 +345,7 @@ def cmd_slice(
         if asks_to_turn(args) and filepath.lower().endswith(".3mf") and is_3mf_sliced(filepath):
             raise presliced_refusal(os.path.basename(filepath))
     except BambuError as exc:
-        emit_json_error(args, "slice", exc.exit_code, str(exc), failed_step="validate", file=filepath)
+        emit_json_error(args, "slice", exc.exit_code, str(exc), failed_step="validate", file=source_filepath)
     copies = getattr(args, "copies", 1)
     orientation_summary: dict | None = None
 
@@ -248,10 +358,23 @@ def cmd_slice(
     work_dir = None
 
     try:
+        # Never slice for a missing or guessed printer: G-code built for another
+        # model's bed and start sequence can drive the head into the frame.
+        if not settings.printer_model:
+            try:
+                require_printer_model(settings)
+            except BambuError as exc:
+                emit_json_error(
+                    args,
+                    "slice",
+                    exc.exit_code,
+                    str(exc),
+                    failed_step="config",
+                    file=source_filepath,
+                    model=settings.printer_model,
+                )
         model_info = MODEL_MAPPING.get(settings.printer_model)
         if model_info is None:
-            # Never slice for a guessed printer: G-code built for another
-            # model's bed and start sequence can drive the head into the frame.
             emit_json_error(
                 args,
                 "slice",
@@ -260,7 +383,7 @@ def cmd_slice(
                 f'Supported models: {supported_models_text()}. Set "model" to one of them '
                 "(plate setup --model ...); platecli will not slice for a guessed printer.",
                 failed_step="config",
-                file=filepath,
+                file=source_filepath,
                 model=settings.printer_model,
             )
         dual_refusal = dual_nozzle_slice_refusal(settings.printer_model)
@@ -272,7 +395,7 @@ def cmd_slice(
                 EXIT_CONFIG_ERROR,
                 dual_refusal,
                 failed_step="config",
-                file=filepath,
+                file=source_filepath,
                 model=settings.printer_model,
             )
 
@@ -296,7 +419,7 @@ def cmd_slice(
                         EXIT_COMMAND_ERROR,
                         "STEP/STP conversion failed.",
                         failed_step="convert",
-                        file=filepath,
+                        file=source_filepath,
                     )
                 filepath = new_filepath
                 step_converted = True
@@ -310,34 +433,32 @@ def cmd_slice(
         if raw_quality is None:
             raw_quality = "standard"
         requested_quality = normalize_quality(raw_quality)
-        numeric_quality = requested_quality not in quality_map and _is_valid_numeric_layer_height(requested_quality)
-        if requested_quality not in quality_map and not numeric_quality:
-            valid_qualities = list(quality_map.keys())
-            suggestions = difflib.get_close_matches(requested_quality, valid_qualities, n=3)
-            hint = f" Did you mean: {', '.join(suggestions)}?" if suggestions else ""
+        quality_error, valid_qualities, suggestions = validate_quality_choice(raw_quality, model_code=model_code)
+        if quality_error:
             emit_json_error(
                 args,
                 "slice",
                 EXIT_COMMAND_ERROR,
-                f"Invalid --quality '{display_safe(raw_quality)}'.{hint} "
-                "Valid choices: draft, standard, high, fine (or a numeric layer height like 0.12, 0.16, 0.20, 0.24, 0.28).",
+                quality_error,
                 failed_step="validate",
-                file=filepath,
+                file=source_filepath,
                 quality=str(raw_quality),
                 valid_qualities=valid_qualities,
                 suggestions=suggestions,
             )
+        numeric_quality = requested_quality not in quality_map
         layer = quality_map.get(requested_quality, f"0.20mm Standard @BBL {model_code}")
         process_file = f"{layer}.json"
 
-        if args.output:
-            outdir = str(args.output) if resolved_paths else _expand_path(args.output)
+        raw_output = _namespace_get(args, "output", None)
+        if raw_output:
+            outdir = str(raw_output) if resolved_paths else _expand_path(raw_output)
         else:
             outdir = os.path.dirname(os.path.abspath(source_filepath))
         if outdir.startswith("-"):
             message = f"Invalid output directory: {_path_for_message(outdir)}"
             emit_json_error(
-                args, "slice", EXIT_COMMAND_ERROR, message, failed_step="validate", file=filepath, output=outdir
+                args, "slice", EXIT_COMMAND_ERROR, message, failed_step="validate", file=source_filepath, output=outdir
             )
         try:
             _ensure_output_dir(outdir)
@@ -348,10 +469,9 @@ def cmd_slice(
                 (getattr(exc, "exit_code", None) or EXIT_FILE_ERROR),
                 f"Could not prepare output directory: {_path_for_message(outdir)}",
                 failed_step="validate",
-                file=filepath,
+                file=source_filepath,
                 output=outdir,
             )
-            raise
         outpath = _sliced_output_path(source_filepath, outdir, copies)
         outfile = os.path.basename(outpath)
 
@@ -371,7 +491,7 @@ def cmd_slice(
                 exc.exit_code,
                 str(exc),
                 failed_step="profiles",
-                file=filepath,
+                file=source_filepath,
                 profiles_dir=settings.profiles_dir,
                 **exc.extra,
             )
@@ -379,9 +499,29 @@ def cmd_slice(
         machine = machine_profile_path(profiles_dir, full_model_name, settings.nozzle_size)
         process = os.path.join(profiles_dir, "process", process_file)
 
+        compatible_printer = f"{full_model_name} {settings.nozzle_size} nozzle"
         filament_dir = os.path.join(profiles_dir, "filament")
         requested_filament_name = _namespace_get(args, "filament", "PLA Basic") or "PLA Basic"
-        filament, available_filaments = _resolve_filament_profile(filament_dir, requested_filament_name)
+        try:
+            filament, available_filaments = _resolve_filament_profile(
+                filament_dir,
+                requested_filament_name,
+                model_code=model_code,
+                compatible_printer=compatible_printer,
+            )
+        except _AmbiguousFilament as exc:
+            shown = exc.choices[:8] + (["..."] if len(exc.choices) > 8 else [])
+            emit_json_error(
+                args,
+                "slice",
+                EXIT_COMMAND_ERROR,
+                f"Filament '{display_safe(requested_filament_name)}' fits several profiles. "
+                f"Name one: {', '.join(shown)}.",
+                failed_step="validate",
+                file=source_filepath,
+                filament=str(requested_filament_name),
+                suggestions=exc.choices,
+            )
 
         slicer_problem = _slicer_executable_problem(settings.orca_slicer)
         if slicer_problem:
@@ -403,7 +543,7 @@ def cmd_slice(
                 EXIT_CONFIG_ERROR,
                 message,
                 failed_step="slicer",
-                file=filepath,
+                file=source_filepath,
                 orca_slicer=settings.orca_slicer,
                 detected_orca_slicer=detected_orca,
             )
@@ -422,15 +562,17 @@ def cmd_slice(
                 + '. Check "model" and "nozzle" in config.json, or point '
                 "profiles_dir at an OrcaSlicer install that has this printer." + min_orca_hint(settings.printer_model),
                 failed_step="profiles",
-                file=filepath,
+                file=source_filepath,
                 profile="machine",
                 path=machine,
                 profiles_dir=settings.profiles_dir,
                 detected_profiles_dir=detected_profiles,
             )
 
-        if numeric_quality or not os.path.exists(process):
-            compatible_printer = f"{full_model_name} {settings.nozzle_size} nozzle"
+        process_incompatible = (
+            os.path.exists(process) and _profile_compatible_state(process, compatible_printer) == "mismatch"
+        )
+        if numeric_quality or not os.path.exists(process) or process_incompatible:
             discovered_process = _discover_process_profile(
                 requested_quality,
                 quality_map,
@@ -448,7 +590,7 @@ def cmd_slice(
                     f"No {requested_quality} mm process profile for {full_model_name}. "
                     f"Available layer heights: {', '.join(heights) if heights else 'none found'}.",
                     failed_step="validate",
-                    file=filepath,
+                    file=source_filepath,
                     quality=str(requested_quality),
                     available_layer_heights=heights,
                 )
@@ -462,7 +604,7 @@ def cmd_slice(
                     EXIT_CONFIG_ERROR,
                     "No slicer process profile found.",
                     failed_step="profiles",
-                    file=filepath,
+                    file=source_filepath,
                     profiles_dir=settings.profiles_dir,
                     detected_profiles_dir=detected_profiles,
                 )
@@ -482,7 +624,7 @@ def cmd_slice(
                     f"No filament profile matching '{display_safe(requested_filament_name)}' found in "
                     f"{_path_for_message(filament_dir)}.{hint}",
                     failed_step="validate",
-                    file=filepath,
+                    file=source_filepath,
                     filament=str(requested_filament_name),
                     suggestions=suggestions,
                 )
@@ -496,7 +638,7 @@ def cmd_slice(
                 f"No filament profiles found in {_path_for_message(filament_dir)} "
                 f"(requested filament '{display_safe(requested_filament_name)}').",
                 failed_step="profiles",
-                file=filepath,
+                file=source_filepath,
                 profile="filament",
                 filament=str(requested_filament_name),
                 path=filament_dir,
@@ -517,7 +659,7 @@ def cmd_slice(
                     EXIT_CONFIG_ERROR,
                     message,
                     failed_step="profiles",
-                    file=filepath,
+                    file=source_filepath,
                     profile=name,
                     path=path,
                     profiles_dir=settings.profiles_dir,
@@ -537,7 +679,7 @@ def cmd_slice(
                 EXIT_CONFIG_ERROR,
                 message,
                 failed_step="profiles",
-                file=filepath,
+                file=source_filepath,
             )
 
         # OrcaSlicer also writes plate_1.gcode and result.json into --outputdir,
@@ -553,14 +695,14 @@ def cmd_slice(
                 EXIT_FILE_ERROR,
                 f"Could not prepare output directory: {_path_for_message(outdir)}: {_exception_for_message(exc)}",
                 failed_step="validate",
-                file=filepath,
+                file=source_filepath,
                 output=outdir,
             )
         try:
             oriented = apply_orientation(args, filepath, work_dir, display_name=os.path.basename(source_filepath))
         except BambuError as exc:
             emit_json_error(
-                args, "slice", exc.exit_code, str(exc), failed_step=exc.failed_step or "orient", file=filepath
+                args, "slice", exc.exit_code, str(exc), failed_step=exc.failed_step or "orient", file=source_filepath
             )
         orientation_summary = oriented.summary
         # Compatibility mirror for callers/tests inspecting the input namespace;
@@ -632,7 +774,7 @@ def cmd_slice(
                 EXIT_TIMEOUT,
                 message,
                 failed_step="slicer",
-                file=filepath,
+                file=source_filepath,
                 output=outpath,
             )
         except OSError as exc:
@@ -643,7 +785,7 @@ def cmd_slice(
                 EXIT_CONFIG_ERROR,
                 message,
                 failed_step="slicer",
-                file=filepath,
+                file=source_filepath,
                 orca_slicer=settings.orca_slicer,
                 output=outpath,
             )
@@ -652,7 +794,12 @@ def cmd_slice(
         produced = os.path.join(work_dir, outfile)
         if os.path.isfile(produced):
             produced_validation: _slicer_output._Sliced3mfValidation | None = None
-            if pre_snapshot is not None and result is not None and result.returncode == 0:
+            # A real error in the output is reported by _finalize_slice before anything
+            # about the file, so a corrupt or empty file does not get to hide it here.
+            reported_error = result is not None and bool(
+                _slicer_output._slicer_error_lines((result.stdout or "") + (result.stderr or ""))
+            )
+            if pre_snapshot is not None and result is not None and result.returncode == 0 and not reported_error:
                 try:
                     produced_size = os.path.getsize(produced)
                 except OSError as exc:
@@ -684,19 +831,77 @@ def cmd_slice(
             # exactly what was wrong with it.
             if os.path.exists(outpath):
                 if produced_validation is None:
+                    try:
+                        produced_size = os.path.getsize(produced)
+                    except OSError as exc:
+                        try:
+                            os.unlink(produced)
+                        except OSError:
+                            pass
+                        raise FileError(
+                            f"Could not read sliced output file: {_exception_for_message(exc)}",
+                            exit_code=EXIT_FILE_ERROR,
+                            failed_step="slicer",
+                            extra={"file": source_filepath, "output": outpath},
+                        ) from exc
                     produced_validation = (
                         _slicer_output._validate_3mf_for_slice(produced)
-                        if os.path.getsize(produced) > 0
+                        if produced_size > 0
                         else _slicer_output._Sliced3mfValidation(valid=False)
                     )
-                if not _produced_is_accepted(result, produced, is_valid_3mf=produced_validation.valid):
-                    os.unlink(produced)
+                try:
+                    accepted = _produced_is_accepted(result, produced, is_valid_3mf=produced_validation.valid)
+                except OSError as exc:
+                    try:
+                        os.unlink(produced)
+                    except OSError:
+                        pass
+                    raise FileError(
+                        f"Could not read sliced output file: {_exception_for_message(exc)}",
+                        exit_code=EXIT_FILE_ERROR,
+                        failed_step="slicer",
+                        extra={"file": source_filepath, "output": outpath},
+                    ) from exc
+                if not accepted:
+                    try:
+                        os.unlink(produced)
+                    except OSError as exc:
+                        raise FileError(
+                            f"Could not remove rejected sliced output file: {_exception_for_message(exc)}",
+                            exit_code=EXIT_FILE_ERROR,
+                            failed_step="slicer",
+                            extra={"file": source_filepath, "output": outpath},
+                        ) from exc
                 else:
-                    os.replace(produced, outpath)
+                    try:
+                        os.replace(produced, outpath)
+                    except OSError as exc:
+                        try:
+                            os.unlink(produced)
+                        except OSError:
+                            pass
+                        raise FileError(
+                            f"Could not write sliced output file: {_exception_for_message(exc)}",
+                            exit_code=EXIT_FILE_ERROR,
+                            failed_step="slicer",
+                            extra={"file": source_filepath, "output": outpath},
+                        ) from exc
                     validated_output = produced_validation.valid
                     validation = produced_validation
             else:
-                os.replace(produced, outpath)
+                try:
+                    os.replace(produced, outpath)
+                except OSError as exc:
+                    try:
+                        os.unlink(produced)
+                    except OSError:
+                        pass
+                    raise FileError(
+                        f"Could not write sliced output file: {_exception_for_message(exc)}",
+                        exit_code=EXIT_FILE_ERROR,
+                        failed_step="slicer",
+                        extra={"file": source_filepath, "output": outpath},
+                    ) from exc
                 validated_output = produced_validation.valid if produced_validation is not None else None
                 validation = produced_validation
     finally:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import NoReturn
 
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import EXIT_COMMAND_ERROR, EXIT_FILE_ERROR
@@ -48,8 +49,33 @@ def _contract_from_mapping(cls, mapping, **overrides):
     return payload
 
 
+def _reportable(summary):
+    """The summary as emitted: a path inside a temp dir the job deletes is ``null``."""
+    data = dict(summary)
+    temp_dirs = data.pop("_temp_dirs", None) or []
+    if os.environ.get("BAMBU_KEEP_WORKDIR") == "1":
+        return data
+
+    def slashed(path):
+        # JSON paths use "/" on every platform, so one path can be spelled both ways.
+        return path.replace(os.sep, "/")
+
+    gone = [slashed(d).rstrip("/") for d in temp_dirs]
+
+    def scrub(value):
+        if isinstance(value, dict):
+            return {key: scrub(item) for key, item in value.items()}
+        if isinstance(value, str) and any(f"{slashed(value)}/".startswith(f"{d}/") for d in gone):
+            return None
+        return value
+
+    return scrub(data)
+
+
 def _emit_job_ok(summary):
     from bambu_cli.contracts import JobOk
+
+    summary = _reportable(summary)
 
     emit_json(_contract_from_mapping(JobOk, summary))
 
@@ -80,10 +106,10 @@ def _emit_job_failure(args, summary, failed_step, exit_code, error=None, detail=
     )
     if detail:
         payload[f"{failed_step}_error"] = detail
-    emit_json(_contract_from_mapping(JobError, payload))
+    emit_json(_contract_from_mapping(JobError, _reportable(payload)))
 
 
-def _job_fail(args, summary, failed_step, exit_code, message):
+def _job_fail(args, summary, failed_step, exit_code, message) -> NoReturn:
     logger.error(message)
     _emit_job_failure(args, summary, failed_step, exit_code, message)
     abort("", exit_code=exit_code)
@@ -175,7 +201,10 @@ def _dir_is_writable(directory):
         # directory is not usably writable for the real run.
         return False
     try:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
     finally:
         try:
             os.unlink(tmp_path)
@@ -200,24 +229,34 @@ def _prepare_job_output_dir(args, summary):
         _job_fail(
             args, summary, "validate", EXIT_COMMAND_ERROR, f"Invalid output directory: {_path_for_message(workdir)}"
         )
+    if "\x00" in workdir:
+        _job_fail(
+            args,
+            summary,
+            "validate",
+            EXIT_FILE_ERROR,
+            f"Could not prepare output directory: {_path_for_message(workdir)}",
+        )
     if getattr(args, "dry_run", False):
-        if os.path.exists(workdir):
-            if not os.path.isdir(workdir):
-                _job_fail(
-                    args,
-                    summary,
-                    "validate",
-                    EXIT_FILE_ERROR,
-                    f"Output path is not a directory: {_path_for_message(workdir)}",
-                )
-        else:
-            parent = os.path.abspath(workdir)
-            while parent and not os.path.exists(parent):
-                next_parent = os.path.dirname(parent)
-                if next_parent == parent:
-                    break
-                parent = next_parent
-            if not parent or not os.path.isdir(parent) or not _dir_is_writable(parent):
+        try:
+            if os.path.exists(workdir):
+                if not os.path.isdir(workdir):
+                    _job_fail(
+                        args,
+                        summary,
+                        "validate",
+                        EXIT_FILE_ERROR,
+                        f"Output path is not a directory: {_path_for_message(workdir)}",
+                    )
+                if not _dir_is_writable(workdir):
+                    _job_fail(
+                        args,
+                        summary,
+                        "validate",
+                        EXIT_FILE_ERROR,
+                        f"Could not prepare output directory: {_path_for_message(workdir)}",
+                    )
+            elif os.path.islink(workdir):
                 _job_fail(
                     args,
                     summary,
@@ -225,7 +264,30 @@ def _prepare_job_output_dir(args, summary):
                     EXIT_FILE_ERROR,
                     f"Could not prepare output directory: {_path_for_message(workdir)}",
                 )
-            summary["would_create_output_dir"] = True
+            else:
+                parent = os.path.abspath(workdir)
+                while parent and not os.path.exists(parent):
+                    next_parent = os.path.dirname(parent)
+                    if next_parent == parent:
+                        break
+                    parent = next_parent
+                if not parent or not os.path.isdir(parent) or not _dir_is_writable(parent):
+                    _job_fail(
+                        args,
+                        summary,
+                        "validate",
+                        EXIT_FILE_ERROR,
+                        f"Could not prepare output directory: {_path_for_message(workdir)}",
+                    )
+                summary["would_create_output_dir"] = True
+        except ValueError:
+            _job_fail(
+                args,
+                summary,
+                "validate",
+                EXIT_FILE_ERROR,
+                f"Could not prepare output directory: {_path_for_message(workdir)}",
+            )
         return workdir
     try:
         _ensure_output_dir(workdir)

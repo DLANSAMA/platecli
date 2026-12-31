@@ -287,14 +287,14 @@ class TestRecoveryPaths:
     def test_mqtt_unconfirmed_print_preserves_explicit_printer(self):
         set_current(RuntimeContext(printer_name="office", printer_explicit=True))
         with pytest.raises(BambuError) as caught:
-            _abort_unconfirmed("model.3mf", "within 10s", EXIT_NETWORK_ERROR)
+            _abort_unconfirmed("model.3mf", "within 10s")
         assert caught.value.next_command == ["--printer", "office", "status", "--json"]
         assert "plate --printer office status" in str(caught.value)
 
     def test_mqtt_unconfirmed_print_omits_default_config_printer(self):
         set_current(RuntimeContext(printer_name="home", printer_explicit=False))
         with pytest.raises(BambuError) as caught:
-            _abort_unconfirmed("model.3mf", "within 10s", EXIT_NETWORK_ERROR)
+            _abort_unconfirmed("model.3mf", "within 10s")
         assert caught.value.next_command == ["status", "--json"]
         assert "check `plate status` before printing again." in str(caught.value)
 

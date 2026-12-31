@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 from collections.abc import Sequence
 from urllib.parse import quote
 
@@ -79,7 +80,9 @@ def generate_print_payload(
             else (f"file:///sdcard{PRINTER_MODEL_DIR}{encoded_basename}")
         )
     print_cmd = {
-        "sequence_id": "0",
+        # Random, not a counter: the printer answers on a topic every LAN client
+        # reads, and this id is how our start's answer is told from another's.
+        "sequence_id": str(100_000_000 + secrets.randbelow(900_000_000)),
         "command": "project_file",
         "param": f"Metadata/plate_{int(plate)}.gcode",
         "subtask_name": basename,

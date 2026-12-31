@@ -10,6 +10,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import time
 from unittest.mock import patch
 
 import pytest
@@ -819,6 +821,312 @@ def test_tui_precheck_accepts_a_packed_install_and_reports_an_unreadable_one(tmp
     good = opc.build_packed_install(str(tmp_path / "good"))
     bad = opc.build_packed_install(str(tmp_path / "bad"), opc.wrap(_BODY, format_version=3))
 
-    assert slicer_preflight_problem(argparse.Namespace(orca_slicer=launcher, profiles_dir=good)) is None
-    problem = slicer_preflight_problem(argparse.Namespace(orca_slicer=launcher, profiles_dir=bad))
+    assert slicer_preflight_problem(argparse.Namespace(printer_model="P1P", orca_slicer=launcher, profiles_dir=good)) is None
+    problem = slicer_preflight_problem(argparse.Namespace(printer_model="P1P", orca_slicer=launcher, profiles_dir=bad))
     assert problem is not None and "not supported yet" in problem
+
+
+def test_unpack_prunes_stale_vendor_dirs_and_preserves_others(tmp_path):
+    from bambu_cli.slicer.packed_profiles import _MARKER, _unpacked_dir
+
+    _unpacked_dir.cache_clear()
+    cache_root = tmp_path / "cache"
+    old_time = time.time() - 7200
+    stale_vendor = cache_root / "BBL-00000000-10-v1"
+    fresh_vendor = cache_root / "BBL-12345678-10-v1"
+    prefixed_other = cache_root / "BBL-custom-dir"
+    other_vendor = cache_root / "OTHER-00000000-10-v1"
+    stale_vendor.mkdir(parents=True)
+    (stale_vendor / "old.txt").write_text("old", encoding="utf-8")
+    os.utime(stale_vendor, (old_time, old_time))
+    fresh_vendor.mkdir(parents=True)
+    (fresh_vendor / "fresh.txt").write_text("fresh", encoding="utf-8")
+    prefixed_other.mkdir(parents=True)
+    (prefixed_other / "custom.txt").write_text("custom", encoding="utf-8")
+    os.utime(prefixed_other, (old_time, old_time))
+    other_vendor.mkdir(parents=True)
+    (other_vendor / "keep.txt").write_text("keep", encoding="utf-8")
+    os.utime(other_vendor, (old_time, old_time))
+    non_dir = cache_root / "BBL-notadir"
+    non_dir.write_text("file", encoding="utf-8")
+    symlink_dir = cache_root / "BBL-symlink"
+    has_symlink = False
+    try:
+        os.symlink(other_vendor, symlink_dir)
+        has_symlink = True
+    except (OSError, NotImplementedError):
+        pass
+
+    packed = opc.build_packed_install(str(tmp_path / "install"))
+    dest = resolve_profiles_dir(packed, cache_root=str(cache_root))
+
+    assert os.path.isdir(dest)
+    assert not stale_vendor.exists()
+    assert fresh_vendor.is_dir()
+    assert prefixed_other.is_dir()
+    assert other_vendor.is_dir()
+    assert non_dir.is_file()
+    if has_symlink:
+        assert symlink_dir.is_symlink()
+
+    # If the cached unpack directory is deleted on disk, a subsequent call re-unpacks cleanly.
+    shutil.rmtree(dest)
+    reunpacked = resolve_profiles_dir(packed, cache_root=str(cache_root))
+    assert reunpacked == dest
+    assert os.path.isfile(os.path.join(reunpacked, _MARKER))
+
+
+def test_prune_stale_unpacks_ignores_rmtree_oserror(tmp_path):
+    from bambu_cli.slicer.packed_profiles import _prune_stale_unpacks
+
+    cache_root = tmp_path / "cache"
+    dest = cache_root / "BBL-22222222-1-v1"
+    stale = cache_root / "BBL-11111111-1-v1"
+    dest.mkdir(parents=True)
+    stale.mkdir(parents=True)
+    old_time = time.time() - 7200
+    os.utime(stale, (old_time, old_time))
+
+    with patch("bambu_cli.slicer.packed_profiles.shutil.rmtree", side_effect=PermissionError("locked")) as mock_rmtree:
+        _prune_stale_unpacks(str(cache_root), "BBL", str(dest))
+
+    mock_rmtree.assert_called_once()
+    pruned_arg = mock_rmtree.call_args.args[0]
+    assert os.path.dirname(pruned_arg) == str(cache_root)
+    assert os.path.basename(pruned_arg).startswith(".pruning-")
+    assert pruned_arg.endswith(f"-{stale.name}")
+    assert os.path.isdir(pruned_arg)
+    assert dest.is_dir()
+    assert not stale.exists()
+
+    # An os.rename OSError is also ignored cleanly without calling rmtree.
+    cache_root2 = tmp_path / "cache2"
+    dest2 = cache_root2 / "BBL-22222222-1-v1"
+    locked = cache_root2 / "BBL-33333333-1-v1"
+    dest2.mkdir(parents=True)
+    locked.mkdir(parents=True)
+    os.utime(locked, (old_time, old_time))
+    with (
+        patch("bambu_cli.slicer.packed_profiles.os.rename", side_effect=PermissionError("locked")),
+        patch("bambu_cli.slicer.packed_profiles.shutil.rmtree") as mock_rmtree2,
+    ):
+        _prune_stale_unpacks(str(cache_root2), "BBL", str(dest2), min_age_s=3600.0)
+    mock_rmtree2.assert_not_called()
+    assert locked.is_dir()
+
+
+def test_resolve_profiles_dir_refreshes_mtime_on_cache_hit_preventing_prune(tmp_path):
+    from bambu_cli.slicer.packed_profiles import _MARKER, _unpacked_dir
+
+    _unpacked_dir.cache_clear()
+    cache_root = tmp_path / "cache"
+    first_packed = opc.build_packed_install(str(tmp_path / "install1"))
+    first_dest = resolve_profiles_dir(first_packed, cache_root=str(cache_root))
+
+    # Age the unpacked directory past the 1-hour prune cutoff, then hit it again.
+    old_time = time.time() - 7200
+    os.utime(first_dest, (old_time, old_time))
+
+    hit_dest = resolve_profiles_dir(first_packed, cache_root=str(cache_root))
+    assert hit_dest == first_dest
+    assert os.stat(first_dest).st_mtime > time.time() - 60
+
+    # Unpacking a second, distinct .opc must NOT prune the recently used first tree.
+    second_blob = opc.build_opc({"machine": [{"name": "Other Printer", "config": {}}]})
+    second_packed = opc.build_packed_install(str(tmp_path / "install2"), second_blob)
+    second_dest = resolve_profiles_dir(second_packed, cache_root=str(cache_root))
+
+    assert second_dest != first_dest
+    assert os.path.isdir(first_dest)
+    assert os.path.isfile(os.path.join(first_dest, _MARKER))
+    assert os.path.isdir(second_dest)
+
+
+def test_inconsistent_setting_dictionary_is_refused(tmp_path):
+    body = (
+        opc._u32(2)
+        + opc._text("BBL")
+        + opc._text("02.00.00.00")
+        + opc._texts(["only_key"])
+        + opc._u64(0)
+        + opc._texts([""])
+    )
+    with pytest.raises(PackedProfilesError, match="not supported yet"):
+        read_packed_profiles(_write(tmp_path / "BBL.opc", opc.wrap(body)))
+
+
+def test_oversized_cache_file_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr("bambu_cli.slicer.packed_profiles._MAX_CACHE_BYTES", 8)
+    path = _write(tmp_path / "BBL.opc", b"0" * 16)
+
+    with pytest.raises(PackedProfilesError, match="far larger"):
+        read_packed_profiles(path)
+
+
+def test_default_cache_root_platforms_and_env_validation(tmp_path, monkeypatch):
+    monkeypatch.setenv("PLATE_CACHE_DIR", "   ")
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+    home = os.path.expanduser("~")
+
+    monkeypatch.setattr("bambu_cli.slicer.packed_profiles.sys.platform", "win32")
+    assert default_cache_root() == os.path.join(home, "AppData", "Local", "platecli", "orca-profiles")
+
+    local_app = str(tmp_path / "localappdata")
+    monkeypatch.setenv("LOCALAPPDATA", local_app)
+    assert default_cache_root() == os.path.join(local_app, "platecli", "orca-profiles")
+
+    monkeypatch.setattr("bambu_cli.slicer.packed_profiles.sys.platform", "darwin")
+    assert default_cache_root() == os.path.join(home, "Library", "Caches", "platecli", "orca-profiles")
+
+    monkeypatch.setattr("bambu_cli.slicer.packed_profiles.sys.platform", "linux")
+    xdg_abs = str(tmp_path / "xdg")
+    monkeypatch.setenv("XDG_CACHE_HOME", xdg_abs)
+    assert default_cache_root() == os.path.join(xdg_abs, "platecli", "orca-profiles")
+
+    monkeypatch.setenv("XDG_CACHE_HOME", "relative/cache")
+    assert default_cache_root() == os.path.join(home, ".cache", "platecli", "orca-profiles")
+
+
+def test_prune_stale_unpacks_edge_cases(tmp_path):
+    from bambu_cli.slicer.packed_profiles import _prune_stale_unpacks
+
+    # Non-existent cache_root returns cleanly.
+    _prune_stale_unpacks(str(tmp_path / "missing"), "BBL", "BBL-22222222-1-v1")
+
+    cache_root = tmp_path / "cache"
+    cache_root.mkdir()
+    dest = cache_root / "BBL-22222222-1-v1"
+    dest.mkdir()
+    old_time = time.time() - 7200
+
+    # Regular file and symlink matching the vendor pattern are left alone.
+    reg_file = cache_root / "BBL-aaaaaaaa-1-v1"
+    reg_file.write_text("file", encoding="utf-8")
+    os.utime(reg_file, (old_time, old_time))
+    sym_dir = cache_root / "BBL-bbbbbbbb-1-v1"
+    has_symlink = False
+    try:
+        os.symlink(dest, sym_dir)
+        has_symlink = True
+    except (OSError, NotImplementedError):
+        pass
+
+    # Leftover .pruning-* dirs: old ones are removed, recent ones are kept.
+    old_pruning = cache_root / ".pruning-999-BBL-00000000-1-v1"
+    old_pruning.mkdir()
+    (old_pruning / "stale.txt").write_text("x", encoding="utf-8")
+    os.utime(old_pruning, (old_time, old_time))
+    fresh_pruning = cache_root / ".pruning-998-BBL-00000001-1-v1"
+    fresh_pruning.mkdir()
+
+    # Vanishing directory between isdir and os.stat is skipped cleanly.
+    vanishing = cache_root / "BBL-cccccccc-1-v1"
+    vanishing.mkdir()
+    # Collision on .pruning-<pid>-<entry> picks a unique suffix and still prunes.
+    colliding = cache_root / "BBL-dddddddd-1-v1"
+    colliding.mkdir()
+    os.utime(colliding, (old_time, old_time))
+    existing_pruned = cache_root / f".pruning-{os.getpid()}-{colliding.name}"
+    existing_pruned.mkdir()
+
+    real_isdir = os.path.isdir
+
+    def isdir_then_vanish(path):
+        ok = real_isdir(path)
+        if str(path) == str(vanishing) and ok:
+            os.rmdir(vanishing)
+        return ok
+
+    with patch("bambu_cli.slicer.packed_profiles.os.path.isdir", side_effect=isdir_then_vanish):
+        _prune_stale_unpacks(str(cache_root), "BBL", str(dest))
+
+    assert reg_file.is_file()
+    if has_symlink:
+        assert sym_dir.is_symlink()
+    assert not old_pruning.exists()
+    assert fresh_pruning.is_dir()
+    assert not vanishing.exists()
+    assert not colliding.exists()
+    assert existing_pruned.is_dir()
+
+
+def test_cold_lru_cache_reuses_marked_dest_and_bad_body_does_not_create_root(tmp_path):
+    from bambu_cli.slicer.packed_profiles import _MARKER, _unpacked_dir
+
+    _unpacked_dir.cache_clear()
+    packed = opc.build_packed_install(str(tmp_path / "good"))
+    cache_root = tmp_path / "cache"
+    first = resolve_profiles_dir(packed, cache_root=str(cache_root))
+    marker = os.path.join(first, _MARKER)
+    before = os.stat(marker).st_mtime_ns
+
+    _unpacked_dir.cache_clear()
+    with patch("bambu_cli.slicer.packed_profiles._write_tree") as mock_write:
+        second = resolve_profiles_dir(packed, cache_root=str(cache_root))
+    assert second == first
+    mock_write.assert_not_called()
+    assert os.stat(marker).st_mtime_ns == before
+
+    # Valid header + CRC32 with bad body fails in _parse_body before creating cache_root.
+    bad_body_packed = opc.build_packed_install(
+        str(tmp_path / "bad_body"),
+        opc.wrap(opc.build_body(opc.P1P_PRESETS, cache_version=99)),
+    )
+    bad_cache_root = tmp_path / "unused-cache"
+    _unpacked_dir.cache_clear()
+    with pytest.raises(PackedProfilesError, match="not supported yet"):
+        resolve_profiles_dir(bad_body_packed, cache_root=str(bad_cache_root))
+    assert not bad_cache_root.exists()
+
+
+def test_unpack_rename_oserror_handles_race_win_and_failure(tmp_path):
+    from bambu_cli.slicer.packed_profiles import _MARKER, _unpacked_dir
+
+    packed = opc.build_packed_install(str(tmp_path / "install"))
+
+    # (a) Peer won the race: dest/_MARKER exists -> returns dest and cleans staging.
+    cache_race = tmp_path / "cache-race"
+    _unpacked_dir.cache_clear()
+
+    def peer_wins_rename(_src, dst):
+        os.makedirs(dst, exist_ok=True)
+        with open(os.path.join(dst, _MARKER), "w", encoding="utf-8") as handle:
+            handle.write("{}")
+        raise OSError("directory exists")
+
+    with patch("bambu_cli.slicer.packed_profiles.os.rename", side_effect=peer_wins_rename):
+        dest = resolve_profiles_dir(packed, cache_root=str(cache_race))
+    assert os.path.isfile(os.path.join(dest, _MARKER))
+    assert [name for name in os.listdir(cache_race) if name.startswith(".unpack-")] == []
+
+    # (b) Rename failed and dest/_MARKER is absent -> raises PackedProfilesError and cleans staging.
+    cache_fail = tmp_path / "cache-fail"
+    _unpacked_dir.cache_clear()
+    with (
+        patch("bambu_cli.slicer.packed_profiles.os.rename", side_effect=OSError("rename failed")),
+        pytest.raises(PackedProfilesError, match="PLATE_CACHE_DIR"),
+    ):
+        resolve_profiles_dir(packed, cache_root=str(cache_fail))
+    assert [name for name in os.listdir(cache_fail) if name.startswith(".unpack-")] == []
+
+
+def test_resolve_profiles_dir_stat_error_and_utime_oserror(tmp_path):
+    from bambu_cli.slicer.packed_profiles import _unpacked_dir
+
+    _unpacked_dir.cache_clear()
+    packed = opc.build_packed_install(str(tmp_path / "install"))
+    cache_root = tmp_path / "cache"
+
+    # Stat failure after packed_cache_path returns a path raises PackedProfilesError.
+    with (
+        patch("bambu_cli.slicer.packed_profiles.packed_cache_path", return_value=str(tmp_path / "gone.opc")),
+        pytest.raises(PackedProfilesError, match="not supported yet"),
+    ):
+        resolve_profiles_dir(packed, cache_root=str(cache_root))
+
+    # Cache hit when os.utime raises OSError succeeds quietly.
+    first = resolve_profiles_dir(packed, cache_root=str(cache_root))
+    with patch("bambu_cli.slicer.packed_profiles.os.utime", side_effect=PermissionError("read-only")):
+        second = resolve_profiles_dir(packed, cache_root=str(cache_root))
+    assert second == first

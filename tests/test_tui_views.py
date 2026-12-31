@@ -610,7 +610,7 @@ async def test_help_fits_80x24_without_scrolling():
         body = app.screen.query_one("#help-body")
         assert body.outer_size.width <= 80
         assert body.max_scroll_y == 0
-        assert "Keys" == str(body.border_title)
+        assert str(body.border_title) == "Keys"
         assert not app.screen.query("#help-title")  # the title is the border's alone
 
 
@@ -728,3 +728,393 @@ async def test_settings_input_focus_keeps_one_row_and_no_horizontal_shift(monkey
         assert sel_cur.content_region.x == unfocused_sel_cur_content.x
         assert sel_cur.content_region.width == unfocused_sel_cur_content.width
 
+
+# --- AMS strip edge cases -----------------------------------------------------
+
+
+async def test_tray_card_renders_non_empty_tray_without_swatch():
+    """A non-empty tray with no valid hex swatch falls back to the muted empty style."""
+    snap = _snap(
+        ams={
+            "active_tray": 0,
+            "units": [{"id": 0, "trays": [_tray(0, "ABS", "not-hex", 40)]}],
+        }
+    )
+    app = _app([snap])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        card = app.screen.query_one(TrayCard)
+        assert card.tray.empty is False
+        assert card.tray.swatch is None
+        rendered = card.render()
+        assert "ABS" in rendered.plain
+
+
+async def test_ams_strip_renders_external_spool_only_as_spool():
+    """When only an external spool is reported (no AMS units), the box is titled 'Spool'."""
+    snap = _snap(
+        ams={
+            "units": [],
+            "external_tray": _tray(254, "PETG", "0A6AC8", 55, active=True),
+        }
+    )
+    app = _app([snap])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        strip = app.screen.query_one("#ams-panel", AmsStrip)
+        text = tree_text(strip)
+        assert "Spool" in text
+        assert "PETG" in text
+        assert "Ext" in text
+
+
+async def test_ams_strip_updates_unit_with_external_spool_in_place():
+    """A single AMS unit plus external spool updates the external card in place on refresh."""
+    first = _one_unit()
+    first["external_tray"] = _tray(254, "PLA", "F2F2F2", 80)
+    second = _one_unit()
+    second["external_tray"] = _tray(254, "TPU", "D9381E", 35, active=True)
+
+    app = _app([_snap(ams=first), _snap(ams=second)])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        strip = app.screen.query_one("#ams-panel", AmsStrip)
+        cards_before = list(strip.query(TrayCard))
+        assert [c.tray.label for c in cards_before] == ["A1", "A2", "A3", "A4", "Ext"]
+        ext_card = cards_before[-1]
+        assert ext_card.tray.material == "PLA"
+
+        await pilot.press("ctrl+r")
+        await pilot.pause()
+        cards_after = list(strip.query(TrayCard))
+        assert cards_after[-1] is ext_card
+        assert ext_card.tray.material == "TPU"
+        assert ext_card.tray.active is True
+
+
+async def test_ams_strip_rebuild_exits_early_when_removed_before_flush():
+    """Removing AmsStrip after scheduling a shape rebuild skips recompose cleanly."""
+    from bambu_cli.tui.services import AmsView, TrayView
+
+    app = _app([_snap(ams=_one_unit())])
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        strip = app.screen.query_one("#ams-panel", AmsStrip)
+        ext_only = AmsView(
+            units=(),
+            external=TrayView(
+                label="Ext",
+                material="PLA",
+                swatch="#F2F2F2",
+                ink="#000000",
+                remain=50,
+                active=False,
+                empty=False,
+                external=True,
+            ),
+        )
+        strip.show(ext_only, reachable=True)
+        await strip.remove()
+        await pilot.pause()
+        assert strip.is_attached is False
+
+
+# --- tui.services branch coverage ---------------------------------------------
+
+
+def test_status_service_calls_status_without_retries_or_inspectable_signature():
+    from bambu_cli.tui.services import StatusService
+
+    class UninspectableStatus:
+        __signature__ = "not-a-signature"
+
+        def __call__(self):
+            return {"gcode_state": "IDLE", "mc_percent": 0}
+
+    class UninspectablePrinter:
+        status = UninspectableStatus()
+
+        def hold_mqtt(self):
+            pass
+
+        def release_mqtt(self):
+            pass
+
+    class NoRetriesPrinter:
+        def hold_mqtt(self):
+            pass
+
+        def release_mqtt(self):
+            pass
+
+        def status(self):
+            return {"gcode_state": "IDLE", "mc_percent": 0}
+
+    for printer in (UninspectablePrinter(), NoRetriesPrinter()):
+        svc = StatusService(ctx=type("Ctx", (), {"printer": staticmethod(lambda p=printer: p)})())
+        try:
+            snap = svc.fetch(argparse.Namespace(sim=False))
+            assert snap.ok is True
+            assert snap.gcode_state == "IDLE"
+        finally:
+            svc.close()
+
+
+def test_job_view_paused_with_alert_includes_hint_when_no_layer_numbers():
+    view = job_view(_snap("PAUSE", layer_num=0, total_layer_num=0, print_error=0x0300400C), NOW)
+    assert view.lines[0] == "Paused · 1h 23m left"
+    assert len(view.lines) == 3
+    assert "Clear the build plate" in view.lines[2]
+
+
+def test_carry_fetched_model_same_workdir_same_file_error_and_oserror(tmp_path, monkeypatch):
+    import shutil
+
+    from bambu_cli.tui.services import carry_fetched_model
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    model = workdir / "cube.stl"
+    model.write_text("solid c\nendsolid c\n", encoding="utf-8")
+
+    # Same workdir returns target without moving or failing.
+    assert carry_fetched_model(str(model), str(workdir), str(workdir)) == str(model)
+    assert model.is_file()
+
+    # shutil.SameFileError is treated as already carried to target.
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.setattr(shutil, "move", lambda _src, _dst: (_ for _ in ()).throw(shutil.SameFileError("same")))
+    assert carry_fetched_model(str(model), str(workdir), str(other)) == str(other / "cube.stl")
+
+    # Unrelated OSError returns None.
+    monkeypatch.setattr(shutil, "move", lambda _src, _dst: (_ for _ in ()).throw(OSError("disk full")))
+    assert carry_fetched_model(str(model), str(workdir), str(other)) is None
+
+
+def test_pipeline_service_inspect_files_returns_none_on_unexpected_exception(tmp_path):
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.services import PipelineService
+
+    archive = tmp_path / "bundle.zip"
+    archive.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+    def _boom(_source):
+        raise RuntimeError("catalog exploded")
+
+    svc = PipelineService(steps=GoSteps(list_files=_boom))
+    try:
+        assert svc.inspect_files(str(archive)) is None
+    finally:
+        svc.close()
+
+
+def test_pipeline_service_step_cache_races_and_cleanup(tmp_path):
+    from pathlib import Path
+
+    from bambu_cli.tui.services import PipelineService, _file_stat_key
+
+    cube = Path(__file__).resolve().parent / "fixtures" / "cube.stl"
+    step = tmp_path / "part.step"
+    step.write_text("ISO-10303-21;\n", encoding="utf-8")
+    key = _file_stat_key(str(step))
+    assert key is not None
+
+    # Race 1: another worker populated _step_cache for the same key before this conversion finished.
+    winner_dir = tmp_path / "winner"
+    winner_dir.mkdir()
+    winner_stl = winner_dir / "winner.stl"
+    winner_stl.write_bytes(cube.read_bytes())
+
+    loser_dir = tmp_path / "loser"
+    loser_dir.mkdir()
+    loser_stl = loser_dir / "loser.stl"
+    loser_stl.write_bytes(cube.read_bytes())
+
+    svc: PipelineService | None = None
+
+    def convert_losing_race(_path: str) -> tuple[str, bool]:
+        assert svc is not None
+        svc._step_cache = (key, str(winner_stl), str(winner_dir))
+        return str(loser_stl), True
+
+    svc = PipelineService(convert_step=convert_losing_race)
+    try:
+        stl_path, err, uncached = svc._ensure_step_stl(str(step))
+        assert err is None and uncached is None
+        assert stl_path == str(winner_stl)
+        assert not loser_dir.exists()
+    finally:
+        svc.close()
+    assert not winner_dir.exists()
+
+    # Race 2: another worker populated _step_cache with a stale/missing entry during conversion.
+    stale_dir = tmp_path / "stale"
+    stale_dir.mkdir()
+    fresh_dir = tmp_path / "fresh"
+    fresh_dir.mkdir()
+    fresh_stl = fresh_dir / "fresh.stl"
+    fresh_stl.write_bytes(cube.read_bytes())
+
+    svc2: PipelineService | None = None
+
+    def convert_replacing_stale(_path: str) -> tuple[str, bool]:
+        assert svc2 is not None
+        svc2._step_cache = (key, str(stale_dir / "gone.stl"), str(stale_dir))
+        return str(fresh_stl), True
+
+    svc2 = PipelineService(convert_step=convert_replacing_stale)
+    try:
+        stl_path, err, uncached = svc2._ensure_step_stl(str(step))
+        assert err is None and uncached is None
+        assert stl_path == str(fresh_stl)
+        assert not stale_dir.exists()
+    finally:
+        svc2.close()
+    assert not fresh_dir.exists()
+
+
+@pytest.mark.usefixtures("_restore_context")
+def test_pipeline_service_prepare_step_reports_progress_via_control(tmp_path):
+    from pathlib import Path
+
+    from bambu_cli.interactive.core import GoSteps
+    from bambu_cli.tui.services import PipelineService
+
+    orca = tmp_path / "orca"
+    orca.write_text("#!/bin/sh\n", encoding="utf-8")
+    orca.chmod(0o755)
+    profiles = tmp_path / "profiles"
+    (profiles / "process").mkdir(parents=True)
+    _context.set_current(
+        RuntimeContext(
+            settings=Settings(
+                printer_ip="192.168.1.50",
+                printer_model="P1S",
+                nozzle_size="0.4",
+                orca_slicer=str(orca),
+                profiles_dir=str(profiles),
+            )
+        )
+    )
+
+    cube = Path(__file__).resolve().parent / "fixtures" / "cube.stl"
+    step = tmp_path / "part.step"
+    step.write_text("ISO-10303-21;\n", encoding="utf-8")
+    conv_dir = tmp_path / "conv"
+    conv_dir.mkdir()
+    conv_stl = conv_dir / "part.stl"
+    conv_stl.write_bytes(cube.read_bytes())
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    sliced = workdir / "part.gcode.3mf"
+    sliced.write_bytes(b"3mf")
+
+    reports: list[tuple[str, object, str]] = []
+    checks = 0
+
+    class RecordingControl:
+        def check_cancelled(self) -> None:
+            nonlocal checks
+            checks += 1
+
+        def report(self, stage: str, progress: object, detail: str) -> None:
+            reports.append((stage, progress, detail))
+
+    svc = PipelineService(
+        steps=GoSteps(slice=lambda _ns: str(sliced)),
+        convert_step=lambda _p: (str(conv_stl), True),
+    )
+    try:
+        res = svc.prepare(
+            argparse.Namespace(sim=False),
+            source=str(step),
+            material="PLA",
+            quality="standard",
+            supports=False,
+            workdir=str(workdir),
+            control=RecordingControl(),
+        )
+        assert res.ok is True
+        assert checks >= 4
+        assert ("Converting STEP", None, "part.step") in reports
+    finally:
+        svc.close()
+
+
+def test_pipeline_service_preview_cleanup_failure_and_pose_errors(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from bambu_cli.mesh import MeshError
+    from bambu_cli.slicer.step_convert import _convert_step_to_stl
+    from bambu_cli.tui import orient_model
+    from bambu_cli.tui.services import PipelineService
+
+    cube = Path(__file__).resolve().parent / "fixtures" / "cube.stl"
+    real_stl = tmp_path / "cube.stl"
+    real_stl.write_bytes(cube.read_bytes())
+
+    # 1. Default _step_converter returns _convert_step_to_stl.
+    default_svc = PipelineService()
+    try:
+        assert default_svc._step_converter() is _convert_step_to_stl
+    finally:
+        default_svc.close()
+
+    # 2. load_preview_mesh returns (None, error) on missing STL.
+    missing_mesh, missing_err = default_svc.load_preview_mesh(str(tmp_path / "missing.stl"))
+    assert missing_mesh is None
+    assert missing_err is not None
+
+    # 3. _load_preview_model clears mismatched _pose_cache when populated concurrently.
+    real_load_preview = orient_model.load_preview_model
+
+    def injecting_load_preview(path: str):
+        svc_preview._pose_cache = (("other", 1, 1), object())
+        return real_load_preview(path)
+
+    svc_preview = PipelineService()
+    monkeypatch.setattr(orient_model, "load_preview_model", injecting_load_preview)
+    try:
+        mesh, err = svc_preview.load_preview_mesh(str(real_stl))
+        assert err is None and mesh is not None
+        assert svc_preview._pose_cache is None
+    finally:
+        svc_preview.close()
+
+    # 4. _load_preview_model cleans up uncached_dir when _file_stat_key(step_path) is None.
+    uncached_dir = tmp_path / "uncached_step"
+    uncached_dir.mkdir()
+    uncached_stl = uncached_dir / "conv.stl"
+    uncached_stl.write_bytes(cube.read_bytes())
+
+    svc_uncached = PipelineService(convert_step=lambda _p: (str(uncached_stl), True))
+    monkeypatch.setattr(orient_model, "load_preview_model", real_load_preview)
+    try:
+        mesh, err = svc_uncached.load_preview_mesh(str(tmp_path / "unstatable.step"))
+        assert err is None and mesh is not None
+        assert not uncached_dir.exists()
+    finally:
+        svc_uncached.close()
+
+    # 5. load_pose_model catches MeshError and unexpected exceptions from analyze_pose_model.
+    svc_pose = PipelineService()
+    try:
+        monkeypatch.setattr(
+            orient_model,
+            "analyze_pose_model",
+            lambda _p: (_ for _ in ()).throw(MeshError("cannot rank mesh")),
+        )
+        loaded, err = svc_pose.load_pose_model(str(real_stl))
+        assert loaded is None and err == "cannot rank mesh"
+
+        monkeypatch.setattr(
+            orient_model,
+            "analyze_pose_model",
+            lambda _p: (_ for _ in ()).throw(RuntimeError("rank exploded")),
+        )
+        loaded, err = svc_pose.load_pose_model(str(real_stl))
+        assert loaded is None and err == "rank exploded"
+    finally:
+        svc_pose.close()

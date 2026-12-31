@@ -88,7 +88,7 @@ def test_send_alias_uploaded_only_shape(monkeypatch, tmp_path, capsys):
 
 
 def test_job_url_dry_run_shape(monkeypatch, tmp_path, capsys):
-    exc = run_main(monkeypatch, tmp_path, ["job", "printables.com/model/12345-contract", "--dry-run", "--json"])
+    exc = run_main(monkeypatch, tmp_path, ["job", "example.com/files/12345-contract.stl", "--dry-run", "--json"])
     assert exc is None
     payload = read_json(capsys)
     assert_shape(

@@ -250,8 +250,8 @@ class TestBambuCmdSnapshot(unittest.TestCase):
                 MagicMock(returncode=0),
             ]
         )
-        mock_response = MagicMock()
-        mock_response.read.side_effect = [b"image data", b""]
+        mock_response = MagicMock(status=200)
+        mock_response.read.side_effect = [b"\xff\xd8image data\xff\xd9", b""]
         mock_urlopen = MagicMock()
         mock_urlopen.return_value.__enter__.return_value = mock_response
         mock_sleep = MagicMock()
@@ -465,8 +465,8 @@ class TestBambuCmdSnapshot(unittest.TestCase):
         )
         mock_load_access = MagicMock(return_value="MOCK_CODE")
 
-        mock_response = MagicMock()
-        mock_response.read.side_effect = [b"image data", b""]
+        mock_response = MagicMock(status=200)
+        mock_response.read.side_effect = [b"\xff\xd8image data\xff\xd9", b""]
         mock_urlopen = MagicMock()
         mock_urlopen.return_value.__enter__.return_value = mock_response
         mock_sleep = MagicMock()
@@ -504,6 +504,10 @@ class TestBambuCmdSnapshot(unittest.TestCase):
         self.assertIn("bambu_camera", run_call[0][0])
         self.assertIn("-e", run_call[0][0])
         self.assertIn("PRINTER_ACCESS_CODE", run_call[0][0])
+        # The access code travels in the process environment, never in the
+        # docker command line (which any local user can read from the process list).
+        self.assertFalse(any("MOCK_CODE" in str(part) for part in run_call[0][0]))
+        self.assertEqual(run_call[1]["env"]["PRINTER_ACCESS_CODE"], "MOCK_CODE")
 
     def test_cmd_snapshot_invalid_camera_port_aborts(self):
         """A malformed camera_port must be rejected with a clear config error
@@ -537,8 +541,8 @@ class TestBambuCmdSnapshot(unittest.TestCase):
 
         mock_logger = MagicMock()
         mock_run = MagicMock(return_value=MagicMock(returncode=0, stdout="true"))  # already running
-        mock_response = MagicMock()
-        mock_response.read.return_value = b"img"
+        mock_response = MagicMock(status=200)
+        mock_response.read.return_value = b"\xff\xd8img\xff\xd9"
         mock_urlopen = MagicMock()
         mock_urlopen.return_value.__enter__.return_value = mock_response
         args = MagicMock()
@@ -572,8 +576,8 @@ class TestBambuCmdSnapshot(unittest.TestCase):
                 stdout='true\n{"1984/tcp":[{"HostIp":"0.0.0.0","HostPort":"1985"}]}\n',
             )
         )
-        mock_response = MagicMock()
-        mock_response.read.return_value = b"img"
+        mock_response = MagicMock(status=200)
+        mock_response.read.return_value = b"\xff\xd8img\xff\xd9"
         mock_urlopen = MagicMock()
         mock_urlopen.return_value.__enter__.return_value = mock_response
         args = MagicMock()
@@ -910,3 +914,476 @@ class TestBambuCmdSnapshot(unittest.TestCase):
         self.assertIn("{{json .State.Running}}\n{{json .NetworkSettings.Ports}}", inspect_cmd)
         mock_logger.warning.assert_not_called()
 
+    def test_camera_port_is_valid_rejects_bad_host_ports_and_allows_ipv6(self):
+        from bambu_cli.commands.snapshot import _camera_port_is_valid
+
+        for valid in (
+            "1984",
+            "1984/tcp",
+            "1985:1984",
+            "1985-1986:1984-1985/udp",
+            "127.0.0.1:1985:1984",
+            "127.0.0.1::1984",
+            "[::1]:1985:1984",
+            "[::1]:1985:1984/tcp",
+            "[::1]::1984",
+        ):
+            with self.subTest(valid=valid):
+                self.assertTrue(_camera_port_is_valid(valid))
+
+        for invalid in (
+            "",
+            None,
+            "not-a-port",
+            "127.0.0.1:abc:1984",
+            ":1984",
+            "127.0.0.1:0:1984",
+            "127.0.0.1:70000:1984",
+            "127.0.0.1:1985/tcp:1984",
+            "[::1]:abc:1984",
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertFalse(_camera_port_is_valid(invalid))
+
+    def test_warn_if_ports_json_exposed_handles_malformed_and_null(self):
+        from bambu_cli.commands.snapshot import _warn_if_ports_json_exposed
+
+        for raw in ("", "null", "not-valid-json", "[1, 2, 3]", '{"1984/tcp":[{"HostIp":"127.0.0.1"}]}'):
+            with self.subTest(raw=raw):
+                mock_logger = MagicMock()
+                with patch("bambu_cli.logging_utils._BACKEND", mock_logger):
+                    _warn_if_ports_json_exposed("bambu_camera", raw)
+                mock_logger.warning.assert_not_called()
+
+        mock_logger = MagicMock()
+        with patch("bambu_cli.logging_utils._BACKEND", mock_logger):
+            _warn_if_ports_json_exposed("bambu_camera", '{"1984/tcp":[{"HostIp":"0.0.0.0"}]}')
+        mock_logger.warning.assert_called_once()
+
+    def test_localhost_redirect_handler_blocks_unsafe_and_allows_localhost(self):
+        import urllib.error
+        import urllib.request
+
+        from bambu_cli.commands.snapshot import _LocalhostRedirectHandler
+
+        handler = _LocalhostRedirectHandler()
+        base_req = urllib.request.Request("http://127.0.0.1:1985/api/frame.jpeg")
+
+        for bad_url in (
+            "http://evil.example.com/frame.jpeg",
+            "file:///etc/passwd",
+            "ftp://localhost/frame.jpeg",
+            "http://[::1/frame.jpeg",
+        ):
+            with self.subTest(bad_url=bad_url), self.assertRaises(urllib.error.URLError):
+                handler.redirect_request(base_req, None, 302, "Found", {}, bad_url)
+
+        for ok_url in ("http://127.0.0.1:1985/next.jpeg", "http://[::1]:1985/next.jpeg"):
+            with self.subTest(ok_url=ok_url):
+                redirected = handler.redirect_request(base_req, None, 302, "Found", {}, ok_url)
+                self.assertIsNotNone(redirected)
+                self.assertEqual(redirected.full_url, ok_url)
+
+    def test_cmd_snapshot_malformed_camera_stream_url_aborts(self):
+        from bambu_cli.commands import cmd_snapshot
+        from bambu_cli.constants import EXIT_CONFIG_ERROR
+
+        mock_logger = MagicMock()
+        mock_run = MagicMock()
+        mock_urlopen = MagicMock()
+        args = MagicMock(output="snap.jpg", json=False, unique=False)
+        with (
+            patch("bambu_cli.logging_utils._BACKEND", mock_logger),
+            settings_ctx(camera_stream_url="http://[::1/frame.jpeg", camera_allow_streamer=True),
+            self.assertRaises(BambuError) as cm,
+        ):
+            cmd_snapshot(
+                args,
+                grab_frame=lambda printer: None,
+                which=lambda name: "/usr/bin/docker",
+                subprocess_run=mock_run,
+                urlopen=mock_urlopen,
+            )
+        self.assertEqual(cm.exception.exit_code, EXIT_CONFIG_ERROR)
+        self.assertEqual(cm.exception.failed_step, "validate")
+        mock_run.assert_not_called()
+        mock_urlopen.assert_not_called()
+
+    def test_cmd_snapshot_cold_start_retries_remote_disconnected_and_bad_status_line(self):
+        import http.client
+        import io
+        import tempfile
+
+        from bambu_cli.commands import cmd_snapshot
+
+        valid_jpeg = b"\xff\xd8" + b"\x12" * 20 + b"\xff\xd9"
+        mock_subproc = MagicMock(
+            side_effect=[
+                MagicMock(returncode=1, stdout=""),
+                MagicMock(returncode=0, stdout=""),
+                MagicMock(returncode=0, stdout=""),
+            ]
+        )
+
+        class _JpegResp(io.BytesIO):
+            status = 200
+
+        calls = [0]
+
+        def fake_urlopen(req, timeout=None):
+            calls[0] += 1
+            if calls[0] == 1:
+                raise http.client.RemoteDisconnected("closed early")
+            if calls[0] == 2:
+                raise http.client.BadStatusLine("bad status")
+            if calls[0] == 3:
+                raise ConnectionResetError("reset by peer")
+            return _JpegResp(valid_jpeg)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outpath = os.path.join(tmpdir, "recovered.jpg")
+            args = MagicMock(output=outpath, json=False, unique=False, allow_camera_streamer=True)
+            with (
+                patch("bambu_cli.logging_utils._BACKEND", MagicMock()),
+                settings_ctx(printer_model="X1C", camera_allow_streamer=True),
+            ):
+                cmd_snapshot(
+                    args,
+                    grab_frame=MagicMock(),
+                    which=lambda name: "/usr/bin/docker",
+                    subprocess_run=mock_subproc,
+                    access_code_loader=lambda: "MOCK_CODE",
+                    urlopen=fake_urlopen,
+                    sleep=MagicMock(),
+                )
+            self.assertEqual(calls[0], 4)
+            with open(outpath, "rb") as fh:
+                self.assertEqual(fh.read(), valid_jpeg)
+
+    def test_cmd_snapshot_warm_start_rejects_bad_status_empty_and_non_jpeg(self):
+        import tempfile
+
+        from bambu_cli.commands import cmd_snapshot
+        from bambu_cli.constants import EXIT_NETWORK_ERROR
+
+        cases = [
+            ("http_503", 503, b"\xff\xd8\xff\xd9", "HTTP 503"),
+            ("empty_body", 200, b"", "empty response"),
+            ("non_jpeg", 200, b"<html>error</html>", "valid JPEG"),
+            ("missing_eoi", 200, b"\xff\xd8truncated", "valid JPEG"),
+        ]
+        for label, status, body, expected_msg in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmpdir:
+                outpath = os.path.join(tmpdir, "warm.jpg")
+                mock_run = MagicMock(return_value=MagicMock(returncode=0, stdout="true\n"))
+                mock_resp = MagicMock(status=status)
+                mock_resp.read.return_value = body
+                mock_urlopen = MagicMock()
+                mock_urlopen.return_value.__enter__.return_value = mock_resp
+                args = MagicMock(output=outpath, json=False, unique=False)
+                with (
+                    patch("bambu_cli.logging_utils._BACKEND", MagicMock()),
+                    settings_ctx(camera_allow_streamer=True),
+                    self.assertRaises(BambuError) as cm,
+                ):
+                    cmd_snapshot(
+                        args,
+                        grab_frame=lambda printer: None,
+                        which=lambda name: "/usr/bin/docker",
+                        subprocess_run=mock_run,
+                        urlopen=mock_urlopen,
+                        sleep=MagicMock(),
+                    )
+                self.assertEqual(cm.exception.exit_code, EXIT_NETWORK_ERROR)
+                self.assertEqual(cm.exception.failed_step, "streamer")
+                self.assertIn(expected_msg, str(cm.exception))
+                self.assertFalse(os.path.exists(outpath))
+
+    def test_cmd_snapshot_main_capture_http_and_oserror_map_to_streamer_network_error(self):
+        import http.client
+
+        from bambu_cli.commands import cmd_snapshot
+        from bambu_cli.constants import EXIT_NETWORK_ERROR
+
+        for exc in (http.client.RemoteDisconnected("closed"), ConnectionResetError("reset")):
+            with self.subTest(exc=type(exc).__name__):
+                mock_run = MagicMock(return_value=MagicMock(returncode=0, stdout="true\n"))
+                args = MagicMock(output="snap.jpg", json=False, unique=False)
+                with (
+                    patch("bambu_cli.logging_utils._BACKEND", MagicMock()),
+                    settings_ctx(camera_allow_streamer=True),
+                    self.assertRaises(BambuError) as cm,
+                ):
+                    cmd_snapshot(
+                        args,
+                        grab_frame=lambda printer: None,
+                        which=lambda name: "/usr/bin/docker",
+                        subprocess_run=mock_run,
+                        urlopen=MagicMock(side_effect=exc),
+                        sleep=MagicMock(),
+                    )
+                self.assertEqual(cm.exception.exit_code, EXIT_NETWORK_ERROR)
+                self.assertEqual(cm.exception.failed_step, "streamer")
+
+    def test_bind_is_loopback_handles_case_and_invalid_strings(self):
+        from bambu_cli.commands.snapshot import _bind_is_loopback
+
+        self.assertTrue(_bind_is_loopback("localhost"))
+        self.assertTrue(_bind_is_loopback("LOCALHOST"))
+        self.assertTrue(_bind_is_loopback("127.0.0.1"))
+        self.assertTrue(_bind_is_loopback("::1"))
+        self.assertTrue(_bind_is_loopback("[::1]"))
+        self.assertFalse(_bind_is_loopback("127.bad"))
+        self.assertFalse(_bind_is_loopback("0.0.0.0"))
+        self.assertFalse(_bind_is_loopback(""))
+
+    def test_cmd_snapshot_named_profile_uses_scoped_default_container_name(self):
+        import argparse
+        import io
+        import json
+        import subprocess
+        import tempfile
+
+        from bambu_cli.commands import cmd_snapshot
+        from bambu_cli.context import RuntimeContext, Settings
+
+        valid_jpeg = b"\xff\xd8" + b"\x11" * 16 + b"\xff\xd9"
+        docker_calls = []
+
+        def fake_run(cmd, **kwargs):
+            docker_calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, stdout="true\n", stderr="")
+
+        class _Resp(io.BytesIO):
+            status = 200
+
+        ctx = RuntimeContext(
+            settings=Settings(camera_allow_streamer=True, camera_stream_url="http://localhost:1985/api/frame.jpeg"),
+            config={},
+            printer_name="Work",
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outpath = os.path.join(tmpdir, "work.jpg")
+            args = argparse.Namespace(output=outpath, json=True, unique=False, allow_camera_streamer=True)
+            stdout_buf = io.StringIO()
+            with (
+                patch("bambu_cli.logging_utils._BACKEND", MagicMock()),
+                patch("sys.stdout", stdout_buf),
+            ):
+                cmd_snapshot(
+                    args,
+                    ctx=ctx,
+                    grab_frame=lambda printer: None,
+                    which=lambda name: "/usr/bin/docker",
+                    subprocess_run=fake_run,
+                    urlopen=lambda req, timeout=None: _Resp(valid_jpeg),
+                    sleep=MagicMock(),
+                )
+            payload = json.loads(stdout_buf.getvalue())
+            self.assertEqual(payload["docker_container"], "bambu_camera_Work")
+            self.assertTrue(any("bambu_camera_Work" in cmd for cmd in docker_calls))
+
+    def test_cmd_snapshot_docker_missing_aborts_with_config_error(self):
+        import argparse
+
+        from bambu_cli.commands import cmd_snapshot
+        from bambu_cli.constants import EXIT_CONFIG_ERROR
+
+        args = argparse.Namespace(output="snap.jpg", json=False, unique=False, allow_camera_streamer=True)
+        with (
+            patch("bambu_cli.logging_utils._BACKEND", MagicMock()),
+            settings_ctx(),
+            self.assertRaises(BambuError) as cm,
+        ):
+            cmd_snapshot(
+                args,
+                grab_frame=lambda printer: None,
+                which=lambda _: None,
+                subprocess_run=MagicMock(),
+                urlopen=MagicMock(),
+            )
+        self.assertEqual(cm.exception.exit_code, EXIT_CONFIG_ERROR)
+        self.assertEqual(cm.exception.failed_step, "docker")
+        self.assertIn("Docker not found in PATH", str(cm.exception))
+
+    def test_cmd_snapshot_docker_inspect_timeout_aborts_with_config_error(self):
+        import argparse
+        import subprocess
+
+        from bambu_cli.commands import cmd_snapshot
+        from bambu_cli.constants import EXIT_CONFIG_ERROR
+
+        args = argparse.Namespace(output="snap.jpg", json=False, unique=False, allow_camera_streamer=True)
+        with (
+            patch("bambu_cli.logging_utils._BACKEND", MagicMock()),
+            settings_ctx(),
+            self.assertRaises(BambuError) as cm,
+        ):
+            cmd_snapshot(
+                args,
+                grab_frame=lambda printer: None,
+                which=lambda _: "/usr/bin/docker",
+                subprocess_run=MagicMock(side_effect=subprocess.TimeoutExpired(["docker", "inspect"], 5)),
+                urlopen=MagicMock(),
+            )
+        self.assertEqual(cm.exception.exit_code, EXIT_CONFIG_ERROR)
+        self.assertEqual(cm.exception.failed_step, "docker")
+        self.assertIn("Docker not reachable", str(cm.exception))
+
+    def test_cmd_snapshot_docker_start_file_not_found_aborts_with_config_error(self):
+        import argparse
+        import subprocess
+
+        from bambu_cli.commands import cmd_snapshot
+        from bambu_cli.constants import EXIT_CONFIG_ERROR
+
+        mock_run = MagicMock(
+            side_effect=[
+                subprocess.CompletedProcess(["docker", "inspect"], 1, stdout="", stderr=""),
+                FileNotFoundError("docker vanished"),
+            ]
+        )
+        args = argparse.Namespace(output="snap.jpg", json=False, unique=False, allow_camera_streamer=True)
+        with (
+            patch("bambu_cli.logging_utils._BACKEND", MagicMock()),
+            settings_ctx(),
+            self.assertRaises(BambuError) as cm,
+        ):
+            cmd_snapshot(
+                args,
+                grab_frame=lambda printer: None,
+                which=lambda _: "/usr/bin/docker",
+                subprocess_run=mock_run,
+                access_code_loader=lambda: "SECRET_CODE",
+                urlopen=MagicMock(),
+            )
+        self.assertEqual(cm.exception.exit_code, EXIT_CONFIG_ERROR)
+        self.assertEqual(cm.exception.failed_step, "docker")
+        self.assertIn("Docker not reachable", str(cm.exception))
+
+    def test_cmd_snapshot_docker_run_failure_redacts_credentials(self):
+        import argparse
+        import subprocess
+
+        from bambu_cli.commands import cmd_snapshot
+        from bambu_cli.constants import EXIT_CONFIG_ERROR
+
+        secret_code = "99887766"
+        printer_ip = "192.0.2.55"
+        mock_run = MagicMock(
+            side_effect=[
+                subprocess.CompletedProcess(["docker", "inspect"], 1, stdout="", stderr=""),
+                subprocess.CompletedProcess(["docker", "rm"], 0, stdout="", stderr=""),
+                subprocess.CompletedProcess(
+                    ["docker", "run"],
+                    1,
+                    stdout=b"",
+                    stderr=f"err {secret_code} {printer_ip}".encode(),
+                ),
+            ]
+        )
+        mock_logger = MagicMock()
+        args = argparse.Namespace(output="snap.jpg", json=False, unique=False, allow_camera_streamer=True)
+        with (
+            patch("bambu_cli.logging_utils._BACKEND", mock_logger),
+            settings_ctx(printer_ip=printer_ip),
+            self.assertRaises(BambuError) as cm,
+        ):
+            cmd_snapshot(
+                args,
+                grab_frame=lambda printer: None,
+                which=lambda _: "/usr/bin/docker",
+                subprocess_run=mock_run,
+                access_code_loader=lambda: secret_code,
+                urlopen=MagicMock(),
+            )
+        self.assertEqual(cm.exception.exit_code, EXIT_CONFIG_ERROR)
+        self.assertEqual(cm.exception.failed_step, "docker")
+        msg = str(cm.exception)
+        self.assertNotIn(secret_code, msg)
+        self.assertNotIn(printer_ip, msg)
+        self.assertIn("<redacted>", msg)
+
+    def test_cmd_snapshot_streamer_write_oserror_aborts_with_file_error(self):
+        import argparse
+        import io
+        import subprocess
+
+        from bambu_cli.commands import cmd_snapshot
+        from bambu_cli.constants import EXIT_FILE_ERROR
+
+        valid_jpeg = b"\xff\xd8" + b"\x11" * 16 + b"\xff\xd9"
+
+        class _Resp(io.BytesIO):
+            status = 200
+
+        mock_run = MagicMock(
+            return_value=subprocess.CompletedProcess(["docker", "inspect"], 0, stdout="true\n", stderr="")
+        )
+        args = argparse.Namespace(output="snap.jpg", json=False, unique=False, allow_camera_streamer=True)
+        with (
+            patch("bambu_cli.logging_utils._BACKEND", MagicMock()),
+            patch("bambu_cli.commands.snapshot._write_snapshot_atomic", side_effect=OSError("disk full")),
+            settings_ctx(),
+            self.assertRaises(BambuError) as cm,
+        ):
+            cmd_snapshot(
+                args,
+                grab_frame=lambda printer: None,
+                which=lambda _: "/usr/bin/docker",
+                subprocess_run=mock_run,
+                urlopen=lambda req, timeout=None: _Resp(valid_jpeg),
+                sleep=MagicMock(),
+            )
+        self.assertEqual(cm.exception.exit_code, EXIT_FILE_ERROR)
+        self.assertEqual(cm.exception.failed_step, "capture")
+
+    def test_cmd_snapshot_cold_start_readiness_response_without_status_falls_back(self):
+        import argparse
+        import io
+        import subprocess
+        import tempfile
+
+        from bambu_cli.commands import cmd_snapshot
+
+        valid_jpeg = b"\xff\xd8" + b"\x22" * 16 + b"\xff\xd9"
+
+        class _NoStatusResp(io.BytesIO):
+            pass
+
+        class _OkResp(io.BytesIO):
+            status = 200
+
+        calls = [0]
+
+        def fake_urlopen(req, timeout=None):
+            calls[0] += 1
+            if calls[0] <= 30:
+                return _NoStatusResp(valid_jpeg)
+            return _OkResp(valid_jpeg)
+
+        mock_run = MagicMock(
+            side_effect=[
+                subprocess.CompletedProcess(["docker", "inspect"], 1, stdout="", stderr=""),
+                subprocess.CompletedProcess(["docker", "rm"], 0, stdout="", stderr=""),
+                subprocess.CompletedProcess(["docker", "run"], 0, stdout="", stderr=""),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            outpath = os.path.join(tmpdir, "nostatus.jpg")
+            args = argparse.Namespace(output=outpath, json=False, unique=False, allow_camera_streamer=True)
+            with (
+                patch("bambu_cli.logging_utils._BACKEND", MagicMock()),
+                settings_ctx(printer_model="X1C"),
+            ):
+                cmd_snapshot(
+                    args,
+                    grab_frame=MagicMock(),
+                    which=lambda _: "/usr/bin/docker",
+                    subprocess_run=mock_run,
+                    access_code_loader=lambda: "MOCK_CODE",
+                    urlopen=fake_urlopen,
+                    sleep=MagicMock(),
+                )
+            with open(outpath, "rb") as fh:
+                self.assertEqual(fh.read(), valid_jpeg)

@@ -64,7 +64,10 @@
     "ams": {
       "properties": {
         "active_tray": {
-          "type": "integer"
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "units": {
           "items": {
@@ -73,10 +76,16 @@
                 "type": "integer"
               },
               "humidity": {
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "temp": {
-                "type": "number"
+                "type": [
+                  "number",
+                  "null"
+                ]
               },
               "trays": {
                 "items": {
@@ -85,13 +94,22 @@
                       "type": "integer"
                     },
                     "type": {
-                      "type": "string"
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     },
                     "color": {
-                      "type": "string"
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     },
                     "remain": {
-                      "type": "integer"
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
                     },
                     "empty": {
                       "type": "boolean"
@@ -119,13 +137,22 @@
               "type": "integer"
             },
             "type": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "color": {
-              "type": "string"
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "remain": {
-              "type": "integer"
+              "type": [
+                "integer",
+                "null"
+              ]
             },
             "empty": {
               "type": "boolean"

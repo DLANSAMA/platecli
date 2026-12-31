@@ -124,6 +124,28 @@ def platform_config_path(root):
     return root / "xdg" / "bambu" / "config.json"
 
 
+def write_model_config(root):
+    """A minimal config (documentation-range address, dummy code) that names a printer model.
+
+    Slicing and print start refuse a missing model, so smokes that run ``job``
+    need one. Nothing here is ever contacted: they only dry-run or fail early.
+    """
+    config = platform_config_path(root)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        json.dumps(
+            {
+                "printer_ip": "192.0.2.10",
+                "serial": "SMOKE0000000000",
+                "access_code": "12345678",
+                "model": "P1P",
+                "nozzle": "0.4",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
 def redact_url_credentials(value):
     """Remove URL userinfo before echoing subprocess failures."""
     text = str(value or "")
@@ -235,8 +257,8 @@ def smoke_help_surface(root):
             assert False, f"{command} --help does not advertise the ZIP extraction size guard"
         if command in ("job", "send", "print") and "zero-or-positive indexes" not in normalized:
             assert False, f"{command} --help does not describe AMS mapping index validation"
-        if command == "download" and ("simple HTML page" not in normalized or "ZIP URL" not in normalized):
-            assert False, "download --help does not advertise HTML/ZIP URL support"
+        if command == "download" and ("Direct link" not in normalized or "not fetched" not in normalized):
+            assert False, "download --help does not describe direct links and the model-site hand-off"
     print("help-surface smoke ok")
 
 
@@ -250,7 +272,10 @@ def smoke_setup_json(root):
         [
             "setup",
             "--printer-ip",
-            "printer.local",
+            "192.0.2.10",
+            # An explicit pin means setup opens no connection to the address.
+            "--cert-fingerprint",
+            "ab" * 32,
             "--serial",
             serial,
             "--access-code-env",
@@ -385,6 +410,7 @@ def smoke_preflight_json(root):
 
 def smoke_local_job_dry_run_json(root):
     env = isolated_env(root)
+    write_model_config(root)
     ready = root / "ready.3mf"
     ready.write_bytes(_sliced_3mf_bytes())
 
@@ -417,24 +443,24 @@ def smoke_local_job_dry_run_json(root):
 
 def smoke_url_job_dry_run_json(root):
     env = isolated_env(root)
+    write_model_config(root)
 
-    result = run_cli(["job", "printables.com/model/12345-agent-smoke", "--confirm", "--dry-run", "--json"], env)
+    result = run_cli(["job", "example.com/files/agent-smoke.stl", "--confirm", "--dry-run", "--json"], env)
     payload = json_stdout(result)
     if payload.get("status") != "dry_run_url_skipped":
         assert False, f"unexpected URL dry-run payload: {payload}"
     if payload.get("command") != "job":
         assert False, f"URL dry-run payload did not include command: {payload}"
-    if payload.get("normalized_source") != "https://printables.com/model/12345-agent-smoke":
+    if payload.get("normalized_source") != "https://example.com/files/agent-smoke.stl":
         assert False, f"URL dry-run did not normalize scheme-less input: {payload}"
     if payload.get("would_download") is not True or payload.get("would_upload") is not True:
         assert False, f"URL dry-run payload did not report planned download/upload: {payload}"
     if payload.get("would_print") is not True:
         assert False, f"URL dry-run payload did not report planned print: {payload}"
-    # A Printables model page cannot be resolved offline, but the real run
-    # downloads a model file (STL/STEP preferred) and slices it, so the dry-run
-    # prediction must report would_slice=True rather than defaulting to False.
+    # A direct STL link is downloaded and sliced, so the dry-run must report
+    # would_slice=True rather than defaulting to False.
     if payload.get("would_slice") is not True or payload.get("would_extract") is not False:
-        assert False, f"Printables model URL dry-run did not predict slicing: {payload}"
+        assert False, f"URL dry-run did not predict slicing: {payload}"
     if payload.get("downloaded_path") or payload.get("uploaded") or payload.get("printed"):
         assert False, f"URL dry-run payload reported side effects: {payload}"
     print("url-job-dry-run-json smoke ok")
@@ -442,6 +468,7 @@ def smoke_url_job_dry_run_json(root):
 
 def smoke_url_job_dry_run_plans_direct_sources(root):
     env = isolated_env(root)
+    write_model_config(root)
 
     model = run_cli(["job", "https://example.com/model.stl", "--dry-run", "--json"], env)
     model_payload = json_stdout(model)
@@ -535,6 +562,7 @@ def smoke_download_rejects_non_model_json(root):
 
 def smoke_url_job_dry_run_rejects_non_model_before_output(root):
     env = isolated_env(root)
+    write_model_config(root)
     output_dir = root / "unused-output"
 
     result = run_cli(
@@ -619,6 +647,7 @@ def smoke_sim_local_zip_long_name_json(root):
 
 def smoke_local_zip_extract_error_json(root):
     env = isolated_env(root)
+    write_model_config(root)
     root.mkdir(parents=True, exist_ok=True)
     archive_path = root / "agent-empty-bundle.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:

@@ -3,7 +3,7 @@
   "$id": "https://platecli.local/schemas/setup.json",
   "title": "platecli setup summary envelope",
   "type": "object",
-  "description": "Reports whether each setting is configured rather than its value, so the summary stays safe to paste into a bug report. The access code itself is never included; access_code_storage says only where it lives.",
+  "description": "Reports whether each setting is configured rather than its value, so the summary stays safe to paste into a bug report. The access code itself is never included; access_code_storage says only where it lives. The printer certificate fingerprint is a public hash, shown so it can be checked against the printer; cert_fingerprint_source says whether it was given, kept from the earlier config, or captured from the printer during this setup.",
   "required": [
     "status",
     "command",
@@ -70,6 +70,32 @@
     },
     "printer": {
       "type": "string"
+    },
+    "cert_fingerprint": {
+      "type": "string"
+    },
+    "cert_fingerprint_source": {
+      "enum": [
+        "given",
+        "kept",
+        "captured"
+      ],
+      "type": "string"
+    },
+    "config_backup": {
+      "type": "string"
+    },
+    "reset_keys": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "additionalProperties": true

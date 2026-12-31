@@ -22,7 +22,7 @@ if TYPE_CHECKING:
         status_is_complete,
     )
     from bambu_cli.protocols.mqtt_monitor import _status_event, monitor_status
-    from bambu_cli.protocols.mqtt_print import _printer_error_hex, execute_print_command
+    from bambu_cli.protocols.mqtt_print import _printer_error_hex, ensure_ready_to_print, execute_print_command
     from bambu_cli.protocols.mqtt_session import MqttSession
     from bambu_cli.protocols.mqtt_tls import (
         PinningSSLContext,
@@ -45,6 +45,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "_status_event": ("bambu_cli.protocols.mqtt_monitor", "_status_event"),
     "monitor_status": ("bambu_cli.protocols.mqtt_monitor", "monitor_status"),
     "_printer_error_hex": ("bambu_cli.protocols.mqtt_print", "_printer_error_hex"),
+    "ensure_ready_to_print": ("bambu_cli.protocols.mqtt_print", "ensure_ready_to_print"),
     "execute_print_command": ("bambu_cli.protocols.mqtt_print", "execute_print_command"),
     "MqttSession": ("bambu_cli.protocols.mqtt_session", "MqttSession"),
     "PinningSSLContext": ("bambu_cli.protocols.mqtt_tls", "PinningSSLContext"),
@@ -68,6 +69,7 @@ __all__ = [
     "_status_event",
     "MqttSession",
     "create_mqtt_client",
+    "ensure_ready_to_print",
     "execute_print_command",
     "get_status",
     "get_version",

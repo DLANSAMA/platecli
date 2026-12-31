@@ -152,3 +152,281 @@ def test_ack_that_lands_during_teardown_counts():
         )
     assert result is True
     assert len(_SlowAck.published) == 1
+
+
+def test_send_command_publish_nonzero_rc_does_not_mark_published_and_retries():
+    calls = []
+
+    class _RcFailThenOk(_SlowAck):
+        def __init__(self, printer, *args):
+            super().__init__(printer, *args)
+            self.attempt = len(calls)
+            calls.append(self.attempt)
+
+        def publish(self, topic, payload, qos=0):
+            _SlowAck.published.append((self.attempt, payload))
+            if self.attempt == 0:
+                return SimpleNamespace(rc=4)
+            self.on_publish(self, None, 1)
+            return SimpleNamespace(rc=0)
+
+    sleeps = []
+    with mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None):
+        result = mqtt_cmd.send_command(
+            _one_shot_printer(), PAYLOAD, timeout=0.05, retries=1, client_factory=_RcFailThenOk, sleep=sleeps.append
+        )
+    assert result is True
+    assert len(calls) == 2
+    assert sleeps == [1]
+
+    calls.clear()
+    with mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None):
+        failed = mqtt_cmd.send_command(
+            _one_shot_printer(),
+            PAYLOAD,
+            timeout=0.05,
+            retries=0,
+            client_factory=lambda p: type(
+                "_AlwaysRcFail",
+                (_SlowAck,),
+                {"publish": lambda self, topic, payload, qos=0: SimpleNamespace(rc=4)},
+            )(p),
+            sleep=lambda s: None,
+        )
+    assert failed is False
+
+
+def test_send_command_publish_exception_does_not_mark_published():
+    class _PublishRaises(_SlowAck):
+        def publish(self, topic, payload, qos=0):
+            raise OSError("broken pipe")
+
+    sleeps = []
+    with mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None):
+        result = mqtt_cmd.send_command(
+            _one_shot_printer(), PAYLOAD, timeout=0.05, retries=1, client_factory=_PublishRaises, sleep=sleeps.append
+        )
+    assert result is False
+    assert sleeps == [1]
+
+
+def test_send_command_tls_error_raises_immediately_without_retry():
+    import ssl
+
+    from bambu_cli.errors import TLSError
+
+    sleeps = []
+    with (
+        mock.patch.object(mqtt_cmd, "_connect", side_effect=ssl.SSLCertVerificationError("bad cert")),
+        mock.patch.object(
+            mqtt_cmd,
+            "classify_tls_error",
+            return_value=TLSError("pin mismatch", transport="mqtt", reason="pin_mismatch"),
+        ),
+        pytest.raises(TLSError),
+    ):
+        mqtt_cmd.send_command(
+            _one_shot_printer(), PAYLOAD, timeout=0.05, retries=2, client_factory=_SlowAck, sleep=sleeps.append
+        )
+    assert sleeps == []
+
+
+def _msg(payload):
+    return SimpleNamespace(payload=json.dumps(payload).encode() if isinstance(payload, dict) else payload)
+
+
+class _StatusClient:
+    def __init__(self, *, on_connect_frames=(), on_teardown_frames=(), rc=0, on_connect_exc=None):
+        self.on_connect_frames = list(on_connect_frames)
+        self.on_teardown_frames = list(on_teardown_frames)
+        self.rc = rc
+        self.on_connect_exc = on_connect_exc
+        self.on_connect = self.on_message = None
+
+    def user_data_set(self, data):
+        pass
+
+    def subscribe(self, topic):
+        if self.on_connect_exc is not None:
+            raise self.on_connect_exc
+
+    def publish(self, topic, payload, qos=0):
+        return SimpleNamespace(rc=0)
+
+    def loop_start(self):
+        self.on_connect(self, None, None, self.rc)
+        for frame in self.on_connect_frames:
+            self.on_message(self, None, _msg(frame))
+
+    def loop_stop(self):
+        for frame in self.on_teardown_frames:
+            self.on_message(self, None, _msg(frame))
+
+    def disconnect(self):
+        pass
+
+
+def test_get_status_require_complete_false_ignores_empty_print_dict():
+    empty_only = _StatusClient(on_connect_frames=[{"print": {}}])
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: empty_only),
+        mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: lambda _d: None),
+    ):
+        assert mqtt_cmd.get_status(_one_shot_printer(), timeout=0.01, retries=0, require_complete=False) is None
+
+    empty_then_real = _StatusClient(
+        on_connect_frames=[b"{bad", {"info": {}}, {"print": {}}, {"print": {"gcode_state": "IDLE"}}]
+    )
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: empty_then_real),
+        mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: lambda _d: None),
+    ):
+        res = mqtt_cmd.get_status(_one_shot_printer(), timeout=0.05, retries=0, require_complete=False)
+    assert res == {"gcode_state": "IDLE"}
+
+    rc_fail_status = _StatusClient(rc=5)
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: rc_fail_status),
+        mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: lambda _d: None),
+    ):
+        assert mqtt_cmd.get_status(_one_shot_printer(), timeout=0.05, retries=1) is None
+
+
+def test_get_status_teardown_partial_does_not_complete_and_complete_returns():
+    from bambu_cli.errors import PrinterStatusIncomplete
+
+    partial_client = _StatusClient(
+        on_connect_frames=[{"print": {"gcode_state": "RUNNING"}}],
+        on_teardown_frames=[{"print": {"mc_percent": 50}}],
+    )
+    sleeps = []
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: partial_client),
+        mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: sleeps.append),
+        pytest.raises(PrinterStatusIncomplete) as caught,
+    ):
+        mqtt_cmd.get_status(_one_shot_printer(), timeout=0.01, retries=1, require_complete=True)
+    assert sleeps == [1]
+    assert set(caught.value.detail["missing_keys"]) == {"bed_temper", "nozzle_temper"}
+
+    complete_on_teardown = _StatusClient(
+        on_connect_frames=[{"print": {"gcode_state": "IDLE", "mc_percent": 0}}],
+        on_teardown_frames=[{"print": {"bed_temper": 25, "nozzle_temper": 25}}],
+    )
+    sleeps.clear()
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: complete_on_teardown),
+        mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: sleeps.append),
+    ):
+        res = mqtt_cmd.get_status(_one_shot_printer(), timeout=0.01, retries=2, require_complete=True)
+    assert res == {"gcode_state": "IDLE", "mc_percent": 0, "bed_temper": 25, "nozzle_temper": 25}
+    assert sleeps == []
+
+
+def test_get_status_tls_and_oserror_and_setup_exception():
+    import ssl
+
+    from bambu_cli.errors import TLSError
+
+    sleeps = []
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: _StatusClient()),
+        mock.patch.object(mqtt_cmd, "_connect", side_effect=ssl.SSLCertVerificationError("bad cert")),
+        mock.patch.object(
+            mqtt_cmd,
+            "classify_tls_error",
+            return_value=TLSError("pin mismatch", transport="mqtt", reason="pin_mismatch"),
+        ),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: sleeps.append),
+        pytest.raises(TLSError),
+    ):
+        mqtt_cmd.get_status(_one_shot_printer(), timeout=0.01, retries=2)
+    assert sleeps == []
+
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: _StatusClient()),
+        mock.patch.object(mqtt_cmd, "_connect", side_effect=OSError("net down")),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: sleeps.append),
+    ):
+        assert mqtt_cmd.get_status(_one_shot_printer(), timeout=0.01, retries=1) is None
+    assert sleeps == [1]
+
+    setup_err_client = _StatusClient(on_connect_exc=RuntimeError("subscribe failed"))
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: setup_err_client),
+        mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: lambda _d: None),
+    ):
+        assert mqtt_cmd.get_status(_one_shot_printer(), timeout=0.01, retries=0) is None
+
+
+def test_get_version_paths_and_teardown_recheck():
+    import ssl
+
+    from bambu_cli.errors import TLSError
+
+    # Malformed frame ignored (line 391), then late version reply during teardown
+    late_client = _StatusClient(
+        on_connect_frames=[b"{not json"],
+        on_teardown_frames=[{"info": {"command": "get_version", "module": [{"name": "ota", "sw_ver": "01.08"}]}}],
+    )
+    sleeps = []
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: late_client),
+        mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: sleeps.append),
+    ):
+        mods = mqtt_cmd.get_version(_one_shot_printer(), timeout=0.01, retries=1)
+    assert mods == [{"name": "ota", "sw_ver": "01.08"}]
+    assert sleeps == []
+
+    # Connect rc != 0 returns None immediately without retry
+    rc_fail_client = _StatusClient(rc=5)
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: rc_fail_client),
+        mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: sleeps.append),
+    ):
+        assert mqtt_cmd.get_version(_one_shot_printer(), timeout=0.01, retries=1) is None
+    assert sleeps == []
+
+    # Timeout retries with sleep, and on_connect setup exception is caught safely
+    setup_err_client = _StatusClient(on_connect_exc=RuntimeError("subscribe failed"))
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: setup_err_client),
+        mock.patch.object(mqtt_cmd, "_connect", lambda p, c: None),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: sleeps.append),
+    ):
+        assert mqtt_cmd.get_version(_one_shot_printer(), timeout=0.01, retries=1) is None
+    assert sleeps == [1]
+
+    # Non-TLS OSError retries then returns None
+    sleeps.clear()
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: _StatusClient()),
+        mock.patch.object(mqtt_cmd, "_connect", side_effect=OSError("net down")),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: sleeps.append),
+    ):
+        assert mqtt_cmd.get_version(_one_shot_printer(), timeout=0.01, retries=1) is None
+    assert sleeps == [1]
+
+    # TLS error raises immediately without retry
+    sleeps.clear()
+    with (
+        mock.patch.object(mqtt_cmd, "_client_factory", lambda _f: lambda _p: _StatusClient()),
+        mock.patch.object(mqtt_cmd, "_connect", side_effect=ssl.SSLCertVerificationError("bad cert")),
+        mock.patch.object(
+            mqtt_cmd,
+            "classify_tls_error",
+            return_value=TLSError("pin mismatch", transport="mqtt", reason="pin_mismatch"),
+        ),
+        mock.patch.object(mqtt_cmd, "_sleep", lambda _s: sleeps.append),
+        pytest.raises(TLSError),
+    ):
+        mqtt_cmd.get_version(_one_shot_printer(), timeout=0.01, retries=2)
+    assert sleeps == []

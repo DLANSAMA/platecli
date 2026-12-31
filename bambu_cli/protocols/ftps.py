@@ -43,6 +43,15 @@ class _SimFtp:
     def delete(self, path):
         _SIM_FTP_FILES.pop(os.path.basename(path), None)
 
+    def rename(self, src, dst):
+        name = os.path.basename(src)
+        if name not in _SIM_FTP_FILES:
+            raise ftplib.error_perm("550 file not found")
+        _SIM_FTP_FILES[os.path.basename(dst)] = _SIM_FTP_FILES.pop(name)
+
+    def mlsd(self, path=None, facts=()):
+        return [(name, {"size": str(size), "type": "file"}) for name, size in sorted(_SIM_FTP_FILES.items())]
+
     def voidcmd(self, cmd):
         return "200 OK"
 
@@ -83,7 +92,12 @@ class ImplicitFTPS(ftplib.FTP_TLS):
             self.port = port
         if timeout != -999:
             self.timeout = timeout
-        self.sock = _connect((self.host, self.port), self.timeout)
+        if source_address is not None:
+            self.source_address = source_address
+        if getattr(self, "source_address", None):
+            self.sock = _connect((self.host, self.port), self.timeout, source_address=self.source_address)
+        else:
+            self.sock = _connect((self.host, self.port), self.timeout)
         self.af = self.sock.family
         try:
             ctx = _SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -105,7 +119,7 @@ class ImplicitFTPS(ftplib.FTP_TLS):
             self.peer_fingerprint = fingerprint_sha256(peer_der) if isinstance(peer_der, bytes) else None
             self.file = self.sock.makefile("r", encoding=self.encoding)
             self.welcome = self.getresp()
-        except Exception:
+        except BaseException:
             if hasattr(self, "file") and self.file:
                 try:
                     self.file.close()
@@ -139,10 +153,10 @@ class ImplicitFTPS(ftplib.FTP_TLS):
             if pin:
                 from bambu_cli.tlspin import verify_cert_fingerprint
 
-                peer_der = conn.getpeercert(binary_form=True)
                 try:
+                    peer_der = conn.getpeercert(binary_form=True)
                     verify_cert_fingerprint(peer_der, pin)
-                except ssl.SSLError:
+                except BaseException:
                     # Close the data socket before re-raising so a pin failure
                     # does not leak the FD (no try/finally around wrap otherwise).
                     try:
@@ -175,15 +189,16 @@ def _create_raw_ftp(printer, timeout=60):
         ftp.connect(resolved_ip, 990, timeout=timeout)
         ftp.login("bblp", printer.access_code)
         ftp.prot_p()
-    except Exception as exc:
+    except BaseException as exc:
         try:
             ftp.close()
         except Exception:
             pass
-        from bambu_cli.tlspin import classify_tls_error
+        if isinstance(exc, Exception):
+            from bambu_cli.tlspin import classify_tls_error
 
-        tls_err = classify_tls_error(exc, transport="ftps", during_connect=True)
-        if tls_err is not None:
-            raise tls_err from exc
+            tls_err = classify_tls_error(exc, transport="ftps", during_connect=True)
+            if tls_err is not None:
+                raise tls_err from exc
         raise
     return ftp

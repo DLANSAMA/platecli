@@ -41,7 +41,7 @@ class StatusSnapshot:
 
     @property
     def gcode_state(self) -> str:
-        return str(self.raw.get("gcode_state", "UNKNOWN"))
+        return str(self.raw.get("gcode_state") or "UNKNOWN").strip().upper() or "UNKNOWN"
 
 
 def _call_printer_status(printer: Any, *, retries: int) -> Any:
@@ -85,8 +85,16 @@ class StatusService:
             if self._printer is None:
                 if self._ctx is None:
                     self._ctx = RuntimeContext.for_request(args)
-                self._printer = self._ctx.printer()
-                self._printer.hold_mqtt()
+                printer = self._ctx.printer()
+                try:
+                    printer.hold_mqtt()
+                except Exception:
+                    try:
+                        printer.release_mqtt()
+                    except Exception:  # noqa: BLE001 -- best-effort cleanup on failed hold
+                        pass
+                    raise
+                self._printer = printer
             return self._printer
 
     def fetch(self, args: argparse.Namespace) -> StatusSnapshot:
@@ -135,7 +143,10 @@ class StatusService:
             printer = self._printer
             self._printer = None
         if printer is not None:
-            printer.release_mqtt()
+            try:
+                printer.release_mqtt()
+            except Exception:  # noqa: BLE001 -- teardown failure must not abort app cleanup
+                pass
 
 
 def _short_error(exc: Exception) -> str:
@@ -245,6 +256,8 @@ _MAX_LAYERS = 1_000_000
 
 def format_remaining(minutes: Any) -> str:
     """Render ``mc_remaining_time`` (minutes) as ``1h 05m`` / ``42m`` / ``—``."""
+    if isinstance(minutes, bool):
+        return "—"
     try:
         total = int(minutes)
     except (TypeError, ValueError, OverflowError):
@@ -713,8 +726,12 @@ def carry_fetched_model(model_path: str, old_workdir: str, new_workdir: str) -> 
     if not under_workdir(model_path, old_workdir) or not os.path.isfile(model_path):
         return None
     target = os.path.join(new_workdir, os.path.basename(model_path))
+    if os.path.abspath(model_path) == os.path.abspath(target):
+        return target
     try:
         shutil.move(model_path, target)
+    except shutil.SameFileError:
+        return target
     except OSError:
         return None
     return target
@@ -904,6 +921,7 @@ class PipelineService:
         second download.
         """
         import os
+        import shutil
 
         from bambu_cli.constants import EXIT_COMMAND_ERROR
         from bambu_cli.context import current_settings
@@ -940,6 +958,7 @@ class PipelineService:
         state.orient_preview = False
         state.workdir = workdir if workdir is not None else make_workdir(prefix="bambu-tui-")
         keep_fetched = model_path is not None and workdir is not None and under_workdir(model_path, workdir)
+        uncached_dir: str | None = None
         try:
             if control is not None:
                 control.check_cancelled()
@@ -958,7 +977,7 @@ class PipelineService:
                 if control is not None:
                     control.check_cancelled()
                     control.report("Converting STEP", None, os.path.basename(model_path))
-                converted_step_stl, _step_err, _uncached = self._ensure_step_stl(model_path)
+                converted_step_stl, _step_err, uncached_dir = self._ensure_step_stl(model_path)
                 if not converted_step_stl:
                     abort(
                         "STEP/STP conversion failed.",
@@ -991,6 +1010,9 @@ class PipelineService:
             if not keep_fetched:
                 cleanup_workdir(state)
             return PrepareResult(ok=False, state=state, error=_prepare_error(exc))
+        finally:
+            if uncached_dir:
+                shutil.rmtree(uncached_dir, ignore_errors=True)
         return PrepareResult(ok=True, state=state, rows=rows, model_path=model_path)
 
     def fetch(
@@ -1176,20 +1198,36 @@ class MonitorService:
 
     def __init__(self, status_provider: Any = None) -> None:
         self._status_provider = status_provider
+        self._owns_provider = False
+        self._lock = threading.Lock()
 
     def _provider(self) -> Any:
-        if self._status_provider is not None:
+        with self._lock:
+            if self._status_provider is None:
+                self._status_provider = StatusService()
+                self._owns_provider = True
             return self._status_provider
-        return StatusService()
 
     def poll(self, args: argparse.Namespace) -> StatusSnapshot:
         return self._provider().fetch(args)
+
+    def close(self) -> None:
+        """Close the internally created status provider, if owned. Idempotent."""
+        with self._lock:
+            if not self._owns_provider:
+                return
+            provider = self._status_provider
+            self._status_provider = None
+            self._owns_provider = False
+        closer = getattr(provider, "close", None)
+        if callable(closer):
+            closer()
 
     def is_terminal(self, snapshot: StatusSnapshot) -> bool:
         """True when the job is over — an unreadable status is never terminal."""
         if not snapshot.ok:
             return False
-        return snapshot.gcode_state in terminal_gcode_states()
+        return str(snapshot.gcode_state).strip().upper() in terminal_gcode_states()
 
 
 WatchPhase = Literal["waiting_for_start", "active", "finished", "start_timed_out"]
@@ -1233,12 +1271,13 @@ class MonitorWatchState:
         if not snapshot.ok:
             return self.phase
 
-        terminal = snapshot.gcode_state in terminal_gcode_states()
+        state = str(snapshot.gcode_state).strip().upper()
+        terminal = state in terminal_gcode_states()
         if self.phase == "waiting_for_start":
             if not terminal:
                 self.phase = "active"
                 return self.phase
-            if snapshot.gcode_state in _STALE_START_STATES:
+            if state in _STALE_START_STATES:
                 self.stale_polls += 1
                 if self.stale_polls >= max(1, self.startup_grace_polls):
                     self.phase = "start_timed_out"
@@ -1487,7 +1526,7 @@ class DeviceControlService:
             args,
             action="light",
             payload=build_chamber_light_payload(target),
-            success_message=f"Chamber light turned {target}.",
+            success_message=f"Chamber light {target}: command sent.",
             failure_message="Failed to send light command.",
             light_mode=target,
         )

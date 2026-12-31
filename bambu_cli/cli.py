@@ -303,7 +303,9 @@ def main():
         # load_config was skipped above, which also skipped the slicer paths.
         from bambu_cli.config import simulation_slicer_paths
 
-        _ctx.settings = replace(_ctx.settings, **simulation_slicer_paths())
+        # The simulator is a P1P; it is the one place a model is assumed.
+        sim_model = _ctx.settings.printer_model or "P1P"
+        _ctx.settings = replace(_ctx.settings, printer_model=sim_model, **simulation_slicer_paths())
     # CLI-only safety override: never read from config.json (avoid a sticky SSRF hole).
     if _namespace_get(args, "allow_private_ips", False):
         _ctx.settings = replace(_ctx.settings, allow_private_ips=True)

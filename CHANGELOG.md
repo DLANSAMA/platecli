@@ -9,6 +9,72 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Behaviour changes to check before upgrading
 
+- **A print is started only on a printer that is ready.** `print` (and its dry run) and
+  `job --confirm` read the printer first. In any state but `IDLE`, `FINISH`, `FAILED` or `STOP`
+  they exit `4` with `detail.cause: "printer_busy"`; when the state cannot be read they exit `2`
+  with `"printer_state_unknown"`. `job` checks before the upload as well.
+- **`pause`, `resume`, `stop` and `light` succeed only when the printer shows the effect.** An
+  acknowledgement alone used to count. Without the effect the command exits `6` with
+  `"sent": true`, `"confirmed": false` and `null` for `paused` / `resumed` / `stopped` /
+  `changed`. `gcode` exits `6` when the printer reports Developer Mode off.
+- **`ams` results say what the printer reported.** `set`, `changed` and `resumed` now equal
+  `applied` instead of always being `true`, and an effect the printer never shows exits `6`
+  (`"sent": true`). `ams change` refuses to feed cold: `--temp`, or the
+  nozzle's current target without it, must reach the tray's minimum (170 °C when it has none).
+  It sends nothing when that tray is already active (`"changed": false`), and `ams retry-load`
+  refuses (exit `4`) unless the printer is paused.
+- **`status --monitor` exits with the print's outcome:** `4` after `FAILED` or `STOP`, or when a
+  running print goes idle without finishing, `5` when you stop it with Ctrl-C, `2` when
+  the connection is lost for 60 seconds or the printer goes silent. An old finished job no longer
+  ends the stream at once: it waits 20 seconds for a print, and `terminal` gains `job_seen`.
+- **`upload` and `delete` refuse when the printer's status cannot be read** (exit `4`), instead of
+  going ahead; uploading a name that does not exist yet still works. `delete` also refuses the
+  file being printed.
+- **`doctor` writes the capabilities file only with `--output`,** and `chamber_light` comes only
+  from the printer's own report (`null` when it reports no lights). A default `snapshot` no longer
+  replaces an existing `printer_snapshot.jpg`; it saves under a timestamped name.
+- **Slicing and starting a print need a printer model.** A missing model used to mean P1P. Now
+  `slice`, `print` and any `job` that slices or prints exit `1` and show the command that sets it;
+  `config validate`, `preflight` and `doctor` flag it.
+- **Setup for a different printer resets the camera, port and pin settings of the old one** and
+  lists them (`reset_keys`). The same serial at a new IP keeps them.
+- **Non-interactive setup pins the printer's certificate** (3 second limit; a warning if the printer
+  cannot be reached), shows the fingerprint, and stores an inline access code in a `0600` file
+  instead of `config.json`.
+- **A relative `access_code_file` is looked up next to `config.json`,** not in the current directory.
+  `config remove` also deletes that profile's own access code file when nothing else uses it.
+- **`plate` no longer downloads from model sites.** The Printables client and the web-page link
+  finder are gone. A Printables, MakerWorld, Thingiverse, Thangs, Cults, MyMiniFactory or Creality
+  Cloud link given to `download`, `job` or `send` exits `5` before any network access, with
+  `detail.cause: "manual_download_required"`. `plate go` and the TUI offer to open the page in your
+  browser and then ask for the downloaded file. Direct file links still work; an address that
+  answers with a web page is refused. `file_list` loses `title`, and `source_kind` is `zip` or `file`.
+- **Downloads identify themselves and take no for an answer.** Every request says
+  `platecli/<version>` instead of naming a browser. 401, 403 and 429 are never retried, and a
+  redirect from https to http is refused. A download also has an overall deadline: 60 seconds plus
+  the size limit at 128 KiB/s (exit `2`, `detail.cause: "download_deadline"`), which also ends a
+  read that is blocked; so does cancelling. A lost connection exits `2`, no longer `3`.
+- **A heater line is accepted only in its plain form** (`M104 S220`, `M109 S250 T0`). Odd spellings,
+  parentheses and a second command on a heater line are refused, and `plate gcode` refuses a line
+  break inside one command.
+- **Sliced files are named after the source type.** `part.stl` still gives `part_sliced.3mf`;
+  `part.step` now gives `part_step_sliced.3mf`, so the two no longer overwrite each other.
+- **`--filament` matches whole words.** `PET` no longer picks a PETG profile, and `PLA` or `PETG`
+  means Bambu's Basic profile; `PLA+` is its own word. A name that fits several profiles is refused with the choices.
+- **`--quality 0.125` is refused** instead of being rounded to 0.12 mm, and a `*_delta` temperature
+  override must be between -350 and 0.
+- **`plate preview` does not overwrite a picture whose name it picked itself;** the new one gets `-1`,
+  `-2`. A file named with `--output` is still replaced.
+- **Plan fingerprints from earlier versions no longer match.** `plan_fingerprint` now also covers
+  the nozzle size, the slicer and the profile folder. A local source is hashed again before the
+  upload and before the print, and a source that cannot be read gets no fingerprint.
+- **`job --confirm` does not start a file that `--copies` spread over several plates.** It is
+  uploaded, `plates` lists them, and the command exits `5`.
+- **`setup` stops when `config.json` exists but cannot be opened** (exit `1`) instead of
+  replacing it, and `config remove` deletes only the secret file `setup` made for that profile.
+- **`job` does not start a print whose upload size it could not check** (exit `2`,
+  `failed_step: "upload"`), and its summary gives `null` for files in a temporary folder that is
+  already deleted. It gains `replaced`: whether the upload replaced a file of the same name.
 - **`plate tui` shortcuts changed: single letters are gone.** `q`, `r`, `n`, `m`, `o` and `s`
   no longer do anything, and `?` only opens help in the file picker. Quit is `ctrl+q`; help is
   `F1` or `ctrl+g`; dashboard: `ctrl+r` refresh, `ctrl+n` new print, `ctrl+w` monitor, `ctrl+p`
@@ -18,7 +84,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   is off, so the theme can no longer be changed inside the TUI; use `TEXTUAL_THEME`.
 - **An unrecognised `--quality` is now refused instead of slicing at 0.20 mm.** `slice` exits
   `5` with `failed_step: "validate"`, listing the valid choices and close matches
-  (`valid_qualities`, `suggestions` in the JSON); `job` and `send` stop at their slice step.
+  (`valid_qualities`, `suggestions` in the JSON); `job` and `send` also refuse an invalid `--quality` at validation (`failed_step: "validate"`).
   `fine` is a new alias for 0.12 mm, and
   the value is trimmed and read case-insensitively. A filament directory with no profiles at all
   now exits `1` with `failed_step: "profiles"` instead of quietly using Bambu PLA Basic.
@@ -91,9 +157,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   format and the OrcaSlicer release it needs; `plate setup`, `--model` help and the
   `preflight` / `doctor` camera notes read it. The 2025 printers need OrcaSlicer 2.5.0
   or newer, and `preflight` / `slice` say so when the machine profile is missing
-  ("needs OrcaSlicer 2.5.0 or newer"). Only the P1P and P1S have run `plate`: the
-  rest comes from OrcaSlicer 2.5.2's profiles and the open-source ha-bambulab and
-  Bambuddy clients, not from hardware. `--quality draft` picks the coarsest of the
+  ("needs OrcaSlicer 2.5.0 or newer"). The P1P and P1S have run `plate`, and a contributor has
+  printed with it on an A1: the rest comes from OrcaSlicer 2.5.2's profiles and the open-source
+  ha-bambulab and Bambuddy clients, not from hardware. `--quality draft` picks the coarsest of the
   0.28 and 0.24 mm presets a model has (0.24 mm on the 2025 printers), and the 0.12
   and 0.16 mm presets are found by height under their 2025 names.
 - **OrcaSlicer 2.5.3 is supported.** A real slice with the 2.5.3 Linux AppImage for the P1P
@@ -122,7 +188,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   it finds none. A suggested `next_command` keeps the `--printer` you gave.
 - **`--ams-mapping` takes tray labels as well as numbers.** `A1` to `D4` (any case) and the flat
   indexes `0` to `15` both work for `print`, `job` and `send`. AMS HT labels are refused.
-- **`--list-files` and `--file` for Printables pages and ZIP archives.** `download`, `job` and
+- **`--list-files` and `--file` for ZIP archives.** `download`, `job` and
   `send` list every supported file (`.stl`, `.step`, `.stp`, `.obj`, `.3mf`, `.gcode`) with its
   index, format and size. `--file` picks one by name, archive path or 1-based index, and is part
   of the `plan_fingerprint`. `plate go` and the TUI ask which file when there is more than one.
@@ -167,7 +233,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   not build. `--dry-run` predicts that refusal. A `job` / `send` without `--confirm` that
   has to slice is refused with `failed_step: "slice"`, also before any download, slice or
   upload and in `--dry-run` too. A `.3mf`, a ZIP holding a `.3mf`, and a URL whose path
-  names no model file (a Printables page, an `?id=` link) are judged after the download
+  names no model file (such as an `?id=` link) are judged after the download
   or extraction instead, since their contents are unknown until then. Uploads still work, and `preflight` adds a
   non-fatal warning.
 - **Print start on the 2025 printers uses `ftp:///model/<file>`** instead of
@@ -213,9 +279,46 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **`plate snapshot` skips the direct camera probe on models that only stream RTSP.** That is
   X1C, X1, X1E, P2S, H2S, H2D, H2D Pro, H2C and X2D. It now says so at once instead of waiting
   out the probe, and it reuses a good frame fetched while the streamer starts.
+- **`--sim` preserves configured OrcaSlicer paths.** Simulation mode reads only `orca_slicer`
+  and `profiles_dir` from `config.json` (falling back to auto-detection when missing or
+  malformed) without exposing printer addresses, serials, or credentials, and never probes
+  the camera.
+- **Slicing caps `--copies` and improves preset resolution.** `--copies` rejects non-integer
+  values and is capped at 1000 (`MAX_SLICER_COPIES`). Filament lookup prefers `@BBL <model>`
+  presets over `@base` when available (while keeping explicit `@base` requests), resolves `/`
+  in `inherits` names, discovers printer-specific filament subfolders in loose 2.5.x profile
+  trees, and prunes stale unpacked profile caches.
+- **Guided mDNS setup prompts for serial when omitted.** When an advertised mDNS name lacks a
+  serial number, setup prompts for it instead of continuing without one; `preflight` also
+  honors per-profile `profiles_dir` overrides and normalizes an empty `default_printer`.
 
 ### Fixed
 
+- **Windows and Python 3.10 fixes.** Filament profiles whose parent name contains a `/` (such as
+  Bambu Support For PA/PET) load on Windows, error messages there shorten the home folder to `~`,
+  and a permanent redirect (308) is followed on Python 3.10.
+- **A slice counts as good only with real plate G-code and no slicer error.** An OrcaSlicer error is
+  now reported as itself instead of "stale output"; display messages from a machine without a
+  desktop are ignored. `--copies` that spill onto more plates warn.
+- **A small 3MF can no longer use a gigabyte of memory.** Vertices, objects and components are capped
+  while the file is read, and a model part may be 256 MiB unpacked at most.
+- **Auto-orient ignores modifiers, negative volumes and support parts,** and STL or OBJ files that
+  start with a byte-order mark are read correctly.
+- **The time and weight estimate** shows days and never rounds a small value down to zero.
+- **Setup keeps a dated `0600` backup** before it replaces a changed or unreadable config, writes
+  through a symlinked config instead of replacing the link, and leaves a valid config after the
+  last profile is removed.
+- **A file literally named `$x.stl` can be used,** and the TUI top bar says "Switching to <name>…"
+  instead of showing the old printer's state while it switches.
+- **A failed upload leaves the old file alone.** `upload` writes a temporary file, checks its size,
+  then renames it onto the target; the old file used to be deleted first. When the printer refuses
+  `SIZE`, the size is read from a directory listing. `upload --json` gains `replaced`, and a
+  warning says when a file was replaced.
+- **Only a "no such directory" reply selects the root storage layout;** permission and other errors
+  are no longer remembered as one.
+- **A print's answer is matched to the command that asked for it,** so an old error or another
+  client's answer can no longer be reported as this print's result. An unanswered start now tells
+  you to check the printer, in the CLI, the wizard and the TUI, where Start stays disabled.
 - **Uploads, listing and print-start on A1-generation firmware.** The A1 has
   no `/model/` directory on its FTPS server at all — uploaded files live in
   the FTP root and the print command must reference them as `ftp:///<name>`
@@ -253,6 +356,55 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   profile switch no longer blocks the dashboard, and a failed switch keeps your connection.
 - **Opening Help over the monitor no longer leaves it polling,** and a screen cannot be opened
   twice or while a job is busy.
+- **AMS state read-back and safety tolerances.** `plate ams` (`set`, `change`, `retry-load`)
+  falls back to partial MQTT updates when verifying state after sending, and handles non-finite
+  nozzle temperatures safely.
+- **Download error reporting and cooperative cleanup.** `download --list-files` classifies HTTP,
+  SSRF, and transport errors cleanly; cooperative download cancellation removes partial `.part`
+  and temporary archive files; and archive extraction errors compact paths under `$HOME`.
+- **Print-start ack boundary, FTPS TLS errors, and camera deadline.** Print-start handling
+  inspects `developer_mode_off` and interrupted sessions cleanly on the timeout boundary,
+  `download_file` classifies FTPS TLS errors via `classify_tls_error`, and camera frame
+  acquisition enforces an overall wall-clock deadline.
+- **TUI layout, theme redraw, and session cleanup.** The `103x24` Prepare pose preview fits
+  alongside the vertical scrollbar, `OrientScreen` stacks cleanly below 80 columns and disables
+  pose buttons on load error, `ModelView` redraws when the theme changes, and `MonitorService`
+  reuses and closes its status session on unmount.
+- **Slicer profile resolution, process cleanup, and 3MF estimate parsing.** Filament and process
+  profile resolution now handles 0.2 mm and other non-0.4 mm nozzles, `orca.py` cleans up its
+  Popen process group and decodes UTF-8 output incrementally, and 3MF metadata parsing handles
+  multi-day (`Nd`) estimates and sorts plates numerically.
+- **MQTT publish confirmation, FTPS upload fallback, and timeout forwarding.** `mqtt_session` and
+  `mqtt_print` check `publish()` return codes and exceptions before marking commands sent and
+  reset unconfirmed held sessions, `printer.py` falls back to a byte-0 upload on FTPS `REST` 5xx
+  and cleans partial files on interrupt, and `print` / `job` forward `--network-timeout`,
+  `--upload-timeout`, and `--command-timeout`.
+- **Nullable AMS fields in status schemas.** `status.json` and `ams_status.json` accept `null`
+  values for `type`, `color`, `remain`, `humidity`, `temp`, `active_tray`, and `external_tray`.
+- **Config, preflight, setup, and access-code edge cases.** `config remove` promotes a sole
+  remaining profile, `config list` ignores corrupt entries, `preflight` distinguishes empty `{}`
+  configs, non-UTF-8 `access_code_file`, non-string `serial`, and normalized paths, non-interactive
+  `setup` validates IPv4/IPv6/hostnames (`printer.local`) and mDNS `H2DPRO`/`H2DP`, and
+  `migrate-access-code` handles CRLF and UTF-8 BOMs.
+- **Download, snapshot, delete, and upload hardening.** `downloader` / `extract` update archive
+  mode across redirects, reject junk or directory ZIP entries (`subdir\`, `foo/..`), and validate
+  resolved URLs before parsing; `snapshot` validates warm-start HTTP status, JPEG framing, and
+  host-port specs; `cmd_delete` rejects leading-`-` names; and `cmd_upload` clamps restarted
+  progress.
+- **Wizard, G-code limits, JSON redaction, and TUI screen fixes.** `plate go` and the TUI apply
+  `display_safe` and sanitize whitespace-keyed profiles, `gcode_limits` rejects control
+  characters, `jsonio` preserves `@` in bare queries, and TUI `PrepareScreen`, `OrientScreen`,
+  `MonitorScreen`, and `PlateApp` fix race, cancel, and error recovery handling.
+- **MQTT session locking, print-ack, monitor, FTPS, and camera reliability.** `MqttSession`
+  publishes QoS-1 commands outside `_state_lock`, `mqtt_print` handles unrecognized `project_file` acks,
+  `mqtt_monitor` tolerates transient reconnects, FTPS storage-layout probing fails fast on `530`
+  auth errors with capped recovery timeouts, and camera acquisition resolves its frame deadline
+  consistently.
+- **Job flags, 3MF estimates, profile pruning, config lookup, and redaction fixes.** `job` /
+  `send` align `--slicer-timeout`, `OperationControl`, and `--list-files` behavior, `estimate.py`
+  strips trailing `;` metadata in headers and parses multi-filament weights, `packed_profiles.py` prunes atomically,
+  `jsonio` closes split-userinfo leaks, `config.apply_config` aborts on explicit unknown
+  profiles, and `printer.download_file` forwards `progress_callback`.
 
 ### Security
 
@@ -264,8 +416,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
   read, not trusted from headers, and corrupt streams become a clean error. Component trees and
   flattened triangle and vertex counts have a budget.
 - **Untrusted text can no longer inject terminal codes or leak environment variables.** Names
-  from downloads, Printables, `doctor` and printer replies are cleaned of control and
+  from downloads, `doctor` and printer replies are cleaned of control and
   bidirectional characters in every log line, and `$VAR` in a name is not expanded.
+- **Redaction and capabilities JSON hardening.** `jsonio` scrubs split userinfo containing two
+  or more slashes after a numeric prefix (`user:12/pa/ss@host`) without breaking `/@scope/pkg`
+  paths, and `plate doctor` writes `printer_capabilities_*.json` with `allow_nan=False` and
+  home-compacted paths.
 
 ### Performance
 

@@ -7,7 +7,7 @@ Covers:
 - One-shot MQTT and MqttSession fail-fast on deterministic TLS errors
 - CLI commands (upload, files, delete, status, light, pause, resume, stop, gcode)
   in both text and --json modes
-- TUI StatusService.fetch inline capture and _printing_this_file best-effort guard
+- TUI StatusService.fetch inline capture and the active-print guard letting TLS errors through
 """
 
 from __future__ import annotations
@@ -215,17 +215,49 @@ def test_upload_file_eof_without_close_notify_keeps_remote_size_recovery(tmp_pat
     ftp_transfer.storbinary.side_effect = ssl.SSLError("EOF without close-notify")
     ftp_probe = MagicMock()
     ftp_probe.size.return_value = len(payload)
+    ftp_final = MagicMock()
+    ftp_final.size.return_value = len(payload)
 
     cm_transfer = MagicMock()
     cm_transfer.__enter__.return_value = ftp_transfer
     cm_probe = MagicMock()
     cm_probe.__enter__.return_value = ftp_probe
+    cm_final = MagicMock()
+    cm_final.__enter__.return_value = ftp_final
 
-    with patch.object(printer, "get_ftp_client", side_effect=[cm_transfer, cm_probe]):
+    with patch.object(printer, "get_ftp_client", side_effect=[cm_transfer, cm_probe, cm_final]):
         ok = printer.upload_file(str(local_file), "/model/model.3mf", sleep=lambda _s: None)
 
     assert ok is True
     assert printer.last_size_verified is True
+    ftp_final.rename.assert_called_once()
+
+
+def test_upload_file_recovery_probe_cert_verify_error_raises_tls_error(tmp_path):
+    local_file = tmp_path / "model.3mf"
+    local_file.write_bytes(b"hello world")
+
+    printer = BambuPrinter("192.0.2.1", "SN1", "CODE")
+    ftp_transfer = MagicMock()
+    ftp_transfer.storbinary.side_effect = OSError("connection reset")
+    cm_transfer = MagicMock()
+    cm_transfer.__enter__.return_value = ftp_transfer
+    cm_transfer.__exit__.return_value = False
+
+    sleeps: list[float] = []
+    with (
+        patch.object(
+            printer,
+            "get_ftp_client",
+            side_effect=[cm_transfer, ssl.SSLCertVerificationError(1, "self signed certificate")],
+        ),
+        pytest.raises(TLSError) as exc_info,
+    ):
+        printer.upload_file(str(local_file), "/model/model.3mf", sleep=sleeps.append)
+
+    assert exc_info.value.detail["transport"] == "ftps"
+    assert exc_info.value.detail["reason"] == "cert_verify_failed"
+    assert sleeps == []
 
 
 def test_storage_layout_delete_and_list_fail_fast_on_tls_and_530():
@@ -244,6 +276,8 @@ def test_storage_layout_delete_and_list_fail_fast_on_tls_and_530():
             printer.delete_file("/model/a.3mf")
 
     with patch.object(printer, "get_ftp_client", side_effect=ftplib.error_perm("530 Login incorrect")):
+        with pytest.raises(AuthError):
+            printer.storage_layout()
         with pytest.raises(AuthError):
             printer.list_files("/model/")
         with pytest.raises(AuthError):
@@ -445,6 +479,8 @@ def test_cli_commands_pin_mismatch_fail_fast_json_and_text(argv, expected_extra_
         printer = BambuPrinter("192.0.2.1", "SN1", "CODE", cert_fingerprint=_WRONG_FP)
         if is_ftps:
             printer.get_ftp_client = MagicMock(side_effect=tls_err)  # type: ignore[method-assign]
+            # delete asks the printer what it is printing before it touches FTPS.
+            printer.status = MagicMock(return_value={"gcode_state": "IDLE"})  # type: ignore[method-assign]
         else:
             printer.status = MagicMock(side_effect=tls_err)  # type: ignore[method-assign]
             printer.send_command = MagicMock(side_effect=tls_err)  # type: ignore[method-assign]
@@ -475,7 +511,7 @@ def test_cli_commands_pin_mismatch_fail_fast_json_and_text(argv, expected_extra_
 
 
 # ---------------------------------------------------------------------------
-# 5. TUI StatusService & best-effort _printing_this_file
+# 5. TUI StatusService & the active-print guard
 # ---------------------------------------------------------------------------
 
 
@@ -504,9 +540,76 @@ def test_tui_status_service_captures_tls_error_inline():
     assert "doctor" in snap.error.lower()
 
 
-def test_printing_this_file_remains_best_effort_on_tls_error():
-    from bambu_cli.commands.files import _printing_this_file
+def test_printing_state_does_not_hide_a_tls_error_as_unknown_status():
+    from bambu_cli.commands.files import _printing_state
 
     fake_printer = MagicMock()
     fake_printer.status.side_effect = TLSError("MQTT TLS pin mismatch", transport="mqtt", reason="pin_mismatch")
-    assert _printing_this_file(fake_printer, "part.3mf") is False
+    with pytest.raises(TLSError):
+        _printing_state(fake_printer, "part.3mf")
+
+
+def test_download_file_raises_tls_error_on_pin_mismatch(tmp_path):
+    printer = _test_printer(cert_fingerprint=_WRONG_FP)
+    local_file = tmp_path / "model.3mf"
+    pin_err = PinVerificationError(
+        f"Certificate fingerprint mismatch: expected {_WRONG_FP}, got {_FP}",
+        reason="pin_mismatch",
+    )
+    printer.get_ftp_client = MagicMock(side_effect=pin_err)  # type: ignore[method-assign]
+
+    with pytest.raises(TLSError) as exc_info:
+        printer.download_file("/model/model.3mf", str(local_file))
+
+    assert exc_info.value.detail["transport"] == "ftps"
+    assert exc_info.value.detail["reason"] == "pin_mismatch"
+    assert not local_file.exists()
+    assert [p.name for p in tmp_path.iterdir()] == []
+
+
+def test_download_file_raises_tls_error_on_mid_transfer_cert_verify_error(tmp_path):
+    printer = _test_printer(cert_fingerprint=_FP)
+    local_file = tmp_path / "model.3mf"
+    fake_ftp = MagicMock()
+    fake_ftp.retrbinary.side_effect = ssl.SSLCertVerificationError(1, "self signed certificate")
+    cm = MagicMock()
+    cm.__enter__.return_value = fake_ftp
+    cm.__exit__.return_value = False
+    printer.get_ftp_client = MagicMock(return_value=cm)  # type: ignore[method-assign]
+
+    with pytest.raises(TLSError) as exc_info:
+        printer.download_file("/model/model.3mf", str(local_file))
+
+    assert exc_info.value.detail["transport"] == "ftps"
+    assert exc_info.value.detail["reason"] == "cert_verify_failed"
+    assert not local_file.exists()
+    assert [p.name for p in tmp_path.iterdir()] == []
+
+
+def test_download_file_tls_error_propagates_without_leaked_fd_or_part(tmp_path):
+    import os
+
+    printer = _test_printer(cert_fingerprint=_WRONG_FP)
+    local_file = tmp_path / "model.3mf"
+    created: list[tuple[int, str]] = []
+    real_mkstemp = __import__("tempfile").mkstemp
+
+    def _spy_mkstemp(*args, **kwargs):
+        fd, path = real_mkstemp(*args, **kwargs)
+        created.append((fd, path))
+        return fd, path
+
+    tls_err = TLSError("FTPS pin mismatch", transport="ftps", reason="pin_mismatch")
+    printer.get_ftp_client = MagicMock(side_effect=tls_err)  # type: ignore[method-assign]
+
+    with patch("tempfile.mkstemp", side_effect=_spy_mkstemp), pytest.raises(TLSError) as exc_info:
+        printer.download_file("/model/model.3mf", str(local_file))
+
+    assert exc_info.value is tls_err
+    assert len(created) == 1
+    fd, partial_path = created[0]
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    assert not os.path.exists(partial_path)
+    assert not local_file.exists()
+    assert [p.name for p in tmp_path.iterdir()] == []

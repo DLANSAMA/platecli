@@ -25,19 +25,29 @@ disagreement is a one-line fix.
 
 import json
 import time
+from typing import NoReturn
 
-from bambu_cli.ams import parse_ams, parse_tray_address, tray_label
+from bambu_cli.ams import parse_ams, parse_tray_address, tray_label, tray_nozzle_range, tray_record
 from bambu_cli.argutils import build_next_command
 from bambu_cli.argutils import namespace_get as _namespace_get
 from bambu_cli.constants import (
     EXIT_COMMAND_ERROR,
     EXIT_NETWORK_ERROR,
+    EXIT_PRINTER_ERROR,
     MAX_NOZZLE_TEMP_C,
     MIN_NOZZLE_TEMP_C,
 )
 from bambu_cli.context import RuntimeContext
-from bambu_cli.errors import CommandUnconfirmed, PrinterConnectionError, abort
+from bambu_cli.errors import (
+    BambuError,
+    CommandUnconfirmed,
+    PrinterConnectionError,
+    PrinterStatusIncomplete,
+    TLSError,
+    abort,
+)
 from bambu_cli.logging_utils import logger, safe_log_error
+from bambu_cli.textsafe import display_safe
 from bambu_cli.utils import emit_json, get_sequence_id
 
 # Colour wire format: the printer reports and accepts 8 hex digits, RRGGBBAA.
@@ -46,6 +56,11 @@ _WIRE_COLOR_WIDTH = 8
 #: Seconds between status polls while waiting for an AMS command to show its
 #: effect; tests zero this. AMS commands usually carry no MQTT ack.
 AMS_POLL_INTERVAL = 1.0
+
+
+#: Coldest nozzle to feed at when the tray's own minimum is unknown. Below this
+#: no common filament melts, and feeding grinds it.
+MIN_FEED_TEMP_C = 170
 
 
 def _resolve_ams_target(args) -> tuple[int, int, int]:
@@ -68,6 +83,13 @@ def _resolve_ams_target(args) -> tuple[int, int, int]:
 
 def _validate_nozzle_temp(temp: int, flag: str) -> int:
     """Validate a nozzle temperature against the physical safety bounds (0-350 °C)."""
+    if isinstance(temp, bool):
+        abort(
+            f"Invalid {flag} {temp!r}: must be an integer between {MIN_NOZZLE_TEMP_C} and {MAX_NOZZLE_TEMP_C} °C.",
+            exit_code=EXIT_COMMAND_ERROR,
+            failed_step="config",
+            extra={"temp": temp},
+        )
     value = int(temp)
     if not MIN_NOZZLE_TEMP_C <= value <= MAX_NOZZLE_TEMP_C:
         abort(
@@ -92,7 +114,7 @@ def _wire_color(raw: str) -> str:
     return hexpart.upper().ljust(_WIRE_COLOR_WIDTH, "F")
 
 
-def _send_ams_command(printer, payload: dict, *, extra: dict) -> str:
+def _send_ams_command(printer, payload: dict, *, extra: dict, args=None, ctx=None) -> str:
     """Send one ``print``-topic payload.
 
     Returns ``"acked"`` or ``"unconfirmed"``; aborts with the network envelope
@@ -104,7 +126,11 @@ def _send_ams_command(printer, payload: dict, *, extra: dict) -> str:
     payload_json = json.dumps({"print": payload})
     try:
         sent = printer.send_command(payload_json)
-    except CommandUnconfirmed:
+    except CommandUnconfirmed as exc:
+        if exc.interrupted:
+            # Unknown now, no longer the "not done" these fields say before sending.
+            unknown = {k: None if v is False else v for k, v in extra.items()}
+            _abort_unseen(payload["command"], unknown, args=args, ctx=ctx)
         logger.info(f"📡 {payload['command']} sent (AMS commands get no MQTT ack; verifying by read-back)")
         return "unconfirmed"
     if not sent:
@@ -120,39 +146,70 @@ def _send_ams_command(printer, payload: dict, *, extra: dict) -> str:
     return "acked"
 
 
+def _abort_unseen(what: str, extra: dict, hint: str = "", *, args=None, ctx=None) -> NoReturn:
+    """Sent, but the printer's report never showed it: exit 6, like pause and stop."""
+    raise CommandUnconfirmed(
+        f"Sent {what}, but the printer's report did not show it applied. {hint}Check `plate ams status`.",
+        failed_step="ams",
+        next_command=build_next_command(["ams", "status", "--json"], args=args, ctx=ctx),
+        extra={**extra, "applied": False, "sent": True, "confirmed": False},
+    )
+
+
+def _abort_no_status(what: str, extra: dict) -> NoReturn:
+    abort(
+        f"{what}: the printer did not report its state. Nothing was sent.",
+        exit_code=EXIT_NETWORK_ERROR,
+        failed_step="mqtt",
+        extra={**extra, "sent": False},
+        command="ams",
+    )
+
+
+def _confirmed_before(printer, data, predicate) -> bool:
+    """Whether the effect was there before sending, so seeing it later proves nothing."""
+    return getattr(printer, "simulation_mode", False) is not True and isinstance(data, dict) and predicate(data)
+
+
 def _observe(printer, predicate, *, attempts=5):
     """Poll ``printer.status()`` until ``predicate(data)`` holds.
 
     AMS commands usually do not send a MQTT acknowledgement — the change shows
     up in the next report instead. Poll a few times; ``None`` means the printer
     never showed the expected state, which the caller reports as
-    sent-but-unverified. The interval is a module constant so tests can zero it.
+    sent-but-unverified, and so does Ctrl-C: the command is already out. The
+    interval is a module constant so tests can zero it.
     """
+    try:
+        return _poll_status(printer, predicate, attempts)
+    except KeyboardInterrupt:
+        return None
+
+
+def _poll_status(printer, predicate, attempts=5):
     for attempt in range(attempts):
         if attempt:
             time.sleep(AMS_POLL_INTERVAL)
-        data = printer.status()
+        try:
+            try:
+                data = printer.status()
+            except PrinterStatusIncomplete:
+                data = printer.status(require_complete=False)
+        except TLSError:
+            raise
+        except BambuError:
+            continue
         if isinstance(data, dict) and predicate(data):
             return data
     return None
 
 
-def _observe_tray(printer, predicate, *, attempts=5):
-    """The tray-record variant of ``_observe``: the predicate sees the normalised AMS state.
-
-    The AMS block arrives intermittently on the A1; snapshots without it keep
-    the poll going rather than failing the read-back.
-    """
-    seen = []
-
-    def _check(data):
-        parsed = parse_ams(data)
-        if parsed is not None and predicate(parsed):
-            seen.append(parsed)
-            return True
-        return False
-
-    return _observe(printer, _check, attempts=attempts) and seen[0]
+def _confirmed(printer, predicate, *, attempts=5) -> bool:
+    """Whether the printer's report shows the effect. The simulator has one fixed state."""
+    return (
+        getattr(printer, "simulation_mode", False) is True
+        or _observe(printer, predicate, attempts=attempts) is not None
+    )
 
 
 def cmd_ams(args, ctx=None):
@@ -197,6 +254,60 @@ def cmd_ams_status(args, ctx=None):
 
     print_ams_view(parsed, indent="")
     return parsed
+
+
+def _unset_fields(tray: dict, payload: dict) -> list[str]:
+    """The requested ``ams_filament_setting`` fields the tray record does not show."""
+    missing = []
+    for key in ("tray_type", "tray_color", "tray_info_idx", "nozzle_temp_min", "nozzle_temp_max"):
+        wanted = payload.get(key)
+        if wanted in (None, ""):
+            continue
+        if key not in tray and key not in ("tray_type", "tray_color"):
+            continue  # this firmware does not report it, so it proves nothing
+        shown = str(tray.get(key) if tray.get(key) is not None else "").strip().upper()
+        if shown != str(wanted).upper():
+            missing.append(key)
+    return missing
+
+
+def _feed_temperature(data, unit: int, slot: int, requested: int | None, label: str) -> int:
+    """Nozzle target for feeding a tray, or abort when it would feed cold.
+
+    Uses ``--temp``, else the temperature the current print is running at. The
+    nozzle's present reading is no guide: a paused or idle printer has cooled.
+    """
+    low, high = tray_nozzle_range(data, unit, slot)
+    floor = low or MIN_FEED_TEMP_C
+    because = (
+        f"the filament in AMS {label} needs at least {floor} °C"
+        if low
+        else f"feeding below {floor} °C can grind the filament"
+    )
+    extra = {"unit": unit, "slot": slot, "changed": False}
+    if requested is not None:
+        if requested < floor:
+            abort(
+                f"Not feeding from AMS {label}: --temp {requested} is too cold, {because}.",
+                exit_code=EXIT_COMMAND_ERROR,
+                failed_step="validate",
+                extra={**extra, "temp": requested},
+            )
+        return requested
+    try:
+        current = int((data or {})["nozzle_target_temper"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        current = 0
+    if floor <= current <= (high or MAX_NOZZLE_TEMP_C):
+        return current
+    known = f" ({low}-{high} °C for this filament)" if low and high else ""
+    abort(
+        f"Not feeding from AMS {label}: pass --temp with the nozzle temperature to feed at{known}. "
+        f"The nozzle is not set to a usable temperature now, and {because}.",
+        exit_code=EXIT_COMMAND_ERROR,
+        failed_step="validate",
+        extra=extra,
+    )
 
 
 def cmd_ams_set(args, ctx=None):
@@ -244,26 +355,25 @@ def cmd_ams_set(args, ctx=None):
         printer,
         payload,
         extra={"unit": unit, "slot": slot, "tray_type": tray_type},
+        args=args,
+        ctx=ctx,
     )
 
     # The firmware usually does not ack ams_filament_setting; the change shows
-    # up in the next report. Verify by reading the tray record back.
-    def _applied(parsed):
-        for unit_view in parsed.get("units") or []:
-            for tray in unit_view.get("trays") or []:
-                absolute = (unit_view.get("id") or 0) * 4 + (tray.get("slot") or 0)
-                if absolute == tray_key and tray.get("type") == tray_type:
-                    return True
-        return False
+    # up in the next report. Verify every field that was asked for.
+    def _applied(data):
+        tray = tray_record(data, unit, slot)
+        return tray is not None and not _unset_fields(tray, payload)
 
-    applied = _observe_tray(printer, _applied) is not None
-    if applied:
-        logger.info(f"🏷️  AMS {label} set to {tray_type} (verified in the printer's report)")
-    else:
-        logger.warning(
-            f"🏷️  Sent the filament setting for AMS {label} ({tray_type}), "
-            "but the printer's report did not show it applied yet. Check plate ams status."
+    if not _confirmed(printer, _applied):
+        _abort_unseen(
+            f"the filament setting for AMS {label} ({tray_type})",
+            {"unit": unit, "slot": slot, "tray_type": tray_type, "set": None},
+            "" if tray_info_idx else "Some firmware ignores it without --tray-info-idx. ",
+            args=args,
+            ctx=ctx,
         )
+    logger.info(f"🏷️  AMS {label} set to {tray_type} (verified in the printer's report)")
     if bool(_namespace_get(args, "json", False)):
         from bambu_cli.contracts import AmsSet
 
@@ -275,7 +385,7 @@ def cmd_ams_set(args, ctx=None):
                 slot=slot,
                 tray_type=tray_type,
                 set=True,
-                applied=applied,
+                applied=True,
             )
         )
 
@@ -314,16 +424,51 @@ def cmd_ams_change(args, ctx=None):
     printer = ctx.printer()
 
     # curr_temp: the printer's current nozzle temperature; Bambu Studio passes
-    # 210 when it does not know better. Without --temp the target is the
-    # current temperature (feed at whatever the printer is already at).
-    data = printer.status()
+    # 210 when it does not know better.
+    try:
+        try:
+            data = printer.status()
+        except PrinterStatusIncomplete:
+            data = printer.status(require_complete=False)
+    except PrinterStatusIncomplete:
+        data = None
+    if getattr(printer, "simulation_mode", False) is not True and tray_record(data, unit, slot) is None:
+        # The AMS block comes and goes on the A1. Without it the tray's own
+        # minimum is unknown, and 170 °C is cold for ABS.
+        # Nothing is sent yet, so Ctrl-C here is just Ctrl-C.
+        answered = isinstance(data, dict)
+
+        def _has_tray(report):
+            nonlocal answered
+            answered = True
+            return tray_record(report, unit, slot) is not None
+
+        data = _poll_status(printer, _has_tray)
+        if not answered:
+            _abort_no_status(f"Not feeding from AMS {label}", {"unit": unit, "slot": slot, "changed": False})
+        if data is None:
+            abort(
+                f"Not feeding from AMS {label}: the printer does not report that slot, so what it needs is unknown. "
+                "Nothing was sent.",
+                exit_code=EXIT_PRINTER_ERROR,
+                failed_step="ams",
+                extra={"unit": unit, "slot": slot, "changed": False, "sent": False},
+                next_command=build_next_command(["ams", "status", "--json"], args=args, ctx=ctx),
+            )
+    if _confirmed_before(printer, data, lambda report: (parse_ams(report) or {}).get("active_tray") == tray_key):
+        logger.info(f"🔄 AMS {label} is already the active tray; nothing was sent")
+        if bool(_namespace_get(args, "json", False)):
+            from bambu_cli.contracts import AmsChange
+
+            emit_json(AmsChange(status="ams_tray_changed", command="ams", changed=False, applied=True))
+        return
     curr_temp = 210
     if isinstance(data, dict) and data.get("nozzle_temper") is not None:
         try:
             curr_temp = int(data["nozzle_temper"])
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             curr_temp = 210
-    tar_temp = validated_temp if validated_temp is not None else curr_temp
+    tar_temp = _feed_temperature(data, unit, slot, validated_temp, label)
 
     payload = {
         "sequence_id": get_sequence_id(),
@@ -345,21 +490,24 @@ def cmd_ams_change(args, ctx=None):
         printer,
         payload,
         extra={"unit": unit, "slot": slot, "changed": False},
+        args=args,
+        ctx=ctx,
     )
 
     # Verify the switch took: the report's active tray moves to the target.
-    applied = _observe_tray(printer, lambda parsed: parsed.get("active_tray") == tray_key) is not None
-    if applied:
-        logger.info(f"🔄 Switched to AMS {label} (active tray confirmed in the printer's report)")
-    else:
-        logger.warning(
-            f"🔄 Sent the switch to AMS {label}, but the printer's report did not show it active yet. "
-            "Feeding can take a while; check plate ams status."
+    if not _confirmed(printer, lambda data: (parse_ams(data) or {}).get("active_tray") == tray_key):
+        _abort_unseen(
+            f"the switch to AMS {label}",
+            {"unit": unit, "slot": slot, "changed": None},
+            "Feeding can take a while. ",
+            args=args,
+            ctx=ctx,
         )
+    logger.info(f"🔄 Switched to AMS {label} (active tray confirmed in the printer's report)")
     if bool(_namespace_get(args, "json", False)):
         from bambu_cli.contracts import AmsChange
 
-        emit_json(AmsChange(status="ams_tray_changed", command="ams", changed=True, applied=applied))
+        emit_json(AmsChange(status="ams_tray_changed", command="ams", changed=True, applied=True))
 
 
 def cmd_ams_retry_load(args, ctx=None):
@@ -394,24 +542,40 @@ def cmd_ams_retry_load(args, ctx=None):
         abort("", exit_code=EXIT_COMMAND_ERROR)
 
     printer = ctx.printer()
+    if getattr(printer, "simulation_mode", False) is not True:
+        # A print that is already running would look like a successful retry.
+        data = _poll_status(printer, lambda report: bool(report.get("gcode_state")))
+        if data is None:
+            _abort_no_status("Not retrying the load", {"resumed": False})
+        state = str(data["gcode_state"]).strip().upper()
+        if state != "PAUSE":
+            abort(
+                f"Not retrying the load: the printer is not paused (state {display_safe(state)}). Nothing was sent.",
+                exit_code=EXIT_PRINTER_ERROR,
+                failed_step="ams",
+                extra={"resumed": False, "sent": False, "gcode_state": state},
+            )
     _send_ams_command(
         printer,
         {"sequence_id": get_sequence_id(), "command": "ams_control", "param": "resume"},
         extra={"resumed": False},
+        args=args,
+        ctx=ctx,
     )
 
     # Feeding (and any purge) takes longer than the default read-back window:
     # the success signal is the print running again, which the live test showed
     # arriving within ~20 s of the retry.
-    resumed = _observe(printer, lambda data: data.get("gcode_state") == "RUNNING", attempts=30) is not None
-    if resumed:
-        logger.info("🔄 Load retried: the printer is printing again (auto-matched backup spool)")
-    else:
-        logger.warning(
-            "🔄 Sent the load retry, but the printer did not resume printing yet. "
-            "No matching backup spool, or the feed needs attention on the printer's screen."
+    if not _confirmed(printer, lambda data: data.get("gcode_state") == "RUNNING", attempts=30):
+        _abort_unseen(
+            "the load retry",
+            {"resumed": None},
+            "No matching backup spool, or the feed needs attention on the printer's screen. ",
+            args=args,
+            ctx=ctx,
         )
+    logger.info("🔄 Load retried: the printer is printing again (auto-matched backup spool)")
     if bool(_namespace_get(args, "json", False)):
         from bambu_cli.contracts import AmsRetryLoad
 
-        emit_json(AmsRetryLoad(status="ams_retry_load", command="ams", resumed=True, applied=resumed))
+        emit_json(AmsRetryLoad(status="ams_retry_load", command="ams", resumed=True, applied=True))

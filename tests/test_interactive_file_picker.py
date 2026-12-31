@@ -128,15 +128,14 @@ def test_go_skips_file_picker_on_single_file_zip(tmp_path):
     assert slicer.calls[0].file.endswith("only.stl")
 
 
-def test_go_prompts_for_file_on_multi_file_printables_url_and_passes_file_to_download(tmp_path):
+def test_go_prompts_for_file_on_multi_file_zip_url_and_passes_file_to_download(tmp_path):
     _install_ready_settings(tmp_path)
     stl = _make_stl(tmp_path, "lid.stl")
     sliced = _sliced_3mf(tmp_path, "lid.gcode.3mf")
 
     catalog = FileCatalog(
-        source="https://www.printables.com/model/123-demo",
-        source_kind="printables",
-        title="Demo",
+        source="https://example.com/demo.zip",
+        source_kind="zip",
         entries=(
             CatalogEntry(index=1, name="body.stl", format="stl", size_bytes=2048, is_default=True, file_id="1"),
             CatalogEntry(index=2, name="lid.stl", format="stl", size_bytes=512, is_default=False, file_id="2"),
@@ -149,7 +148,7 @@ def test_go_prompts_for_file_on_multi_file_printables_url_and_passes_file_to_dow
 
     prompts = ScriptedPrompts(
         [
-            "https://www.printables.com/model/123-demo",  # source
+            "https://example.com/demo.zip",  # source
             "lid.stl",  # file picker
             True,  # print on this printer?
             "PLA",  # material

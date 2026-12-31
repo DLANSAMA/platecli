@@ -112,15 +112,14 @@ async def test_tui_file_picker_cancel_aborts_slice(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_tui_opens_file_picker_for_multi_file_printables_url(tmp_path):
+async def test_tui_opens_file_picker_for_multi_file_zip_url(tmp_path):
     _install_ready_settings(tmp_path)
     stl = _make_stl(tmp_path, "lid.stl")
     sliced = _sliced_3mf(tmp_path, "lid.gcode.3mf")
 
     catalog = FileCatalog(
-        source="https://www.printables.com/model/123-demo",
-        source_kind="printables",
-        title="Demo",
+        source="https://example.com/demo.zip",
+        source_kind="zip",
         entries=(
             CatalogEntry(index=1, name="body.stl", format="stl", size_bytes=2048, is_default=True, file_id="1"),
             CatalogEntry(index=2, name="lid.stl", format="stl", size_bytes=512, is_default=False, file_id="2"),
@@ -139,7 +138,7 @@ async def test_tui_opens_file_picker_for_multi_file_printables_url(tmp_path):
     async with app.run_test(size=(120, 40)) as pilot:
         await _settle(pilot)
         screen = await _open_prepare(pilot)
-        await _submit_source(pilot, screen, "https://www.printables.com/model/123-demo")
+        await _submit_source(pilot, screen, "https://example.com/demo.zip")
 
         assert isinstance(app.screen, FilePickerModal)
         await pilot.click("#file-choice-2")
@@ -148,3 +147,32 @@ async def test_tui_opens_file_picker_for_multi_file_printables_url(tmp_path):
 
         assert len(downloader.calls) == 1
         assert downloader.calls[0].file == "lid.stl"
+
+
+@pytest.mark.asyncio
+async def test_file_picker_uses_form_scroll_and_opens_help_with_f1_and_ctrl_g(tmp_path):
+    from bambu_cli.tui.form_focus import FormScroll
+    from bambu_cli.tui.screens.help import HelpScreen
+
+    _install_ready_settings(tmp_path)
+    zpath = _multi_zip(tmp_path)
+    app = PlateApp(_args(), _deps(steps=GoSteps(slice=Recorder())))
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await _settle(pilot)
+        screen = await _open_prepare(pilot)
+        await _submit_source(pilot, screen, zpath)
+
+        assert isinstance(app.screen, FilePickerModal)
+        body = app.screen.query_one("#file-picker-body")
+        assert isinstance(body, FormScroll)
+        assert body.can_focus is False
+        assert body not in app.screen.focus_chain
+
+        for key in ("f1", "ctrl+g"):
+            await pilot.press(key)
+            await _settle(pilot)
+            assert isinstance(app.screen, HelpScreen)
+            await pilot.press("escape")
+            await _settle(pilot)
+            assert isinstance(app.screen, FilePickerModal)

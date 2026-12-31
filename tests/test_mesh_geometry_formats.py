@@ -468,6 +468,16 @@ def test_file_size_limit(tmp_path, monkeypatch):
         load_obj(str(o))
 
 
+def test_obj_face_line_length_is_bounded(tmp_path, monkeypatch):
+    from bambu_cli.mesh import formats
+
+    monkeypatch.setattr(formats, "_MAX_OBJ_FACE_LINE", 40)
+    p = tmp_path / "long.obj"
+    p.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf " + "1 2 3 " * 20 + "\n")
+    with pytest.raises(MeshError, match="face line is too long"):
+        load_obj(str(p))
+
+
 def test_obj_quads_negative_indices_and_slash_tokens(tmp_path):
     p = tmp_path / "q.obj"
     p.write_text(
@@ -591,6 +601,68 @@ def test_obj_plain_vs_slashed_faces_and_error_lines(tmp_path, monkeypatch):
     with pytest.raises(MeshError, match="bad_plain\\.obj:5: malformed face\\."):
         load_obj(str(bad_plain))
 
-    monkeypatch.setattr(formats, "MAX_TRIANGLES", 1)
-    with pytest.raises(MeshError, match="more than 1 triangles"):
+    # Two triangles allowed (so up to six vertices): the file's four vertices pass, its three faces do not.
+    monkeypatch.setattr(formats, "MAX_TRIANGLES", 2)
+    with pytest.raises(MeshError, match="more than 2 triangles"):
         load_obj(str(slashed))
+
+
+# ------------------------------------------------- BOM, vertex caps, bad numbers
+
+_ASCII_STL = (
+    "solid t\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid t\n"
+)
+
+
+def test_ascii_stl_with_a_utf8_bom_is_read_as_ascii(tmp_path):
+    path = tmp_path / "bom.stl"
+    path.write_bytes(b"\xef\xbb\xbf" + _ASCII_STL.encode())
+    assert load_stl(str(path)).triangle_count == 1
+
+
+def test_ascii_stl_with_a_bom_and_blank_lead_is_ascii(tmp_path):
+    path = tmp_path / "bom2.stl"
+    path.write_bytes(b"\xef\xbb\xbf  \n" + _ASCII_STL.encode())
+    # Padded to the size of an 84-byte binary header so only the BOM handling decides.
+    path.write_bytes(path.read_bytes() + b" " * 200)
+    assert load_stl(str(path)).triangle_count == 1
+
+
+def test_obj_with_a_utf8_bom_keeps_its_first_vertex(tmp_path):
+    path = tmp_path / "bom.obj"
+    path.write_bytes(b"\xef\xbb\xbfv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    mesh = load_obj(str(path))
+    assert (mesh.vertex_count, mesh.triangle_count) == (3, 1)
+
+
+def test_obj_vertices_are_capped(tmp_path, monkeypatch):
+    monkeypatch.setattr(formats, "MAX_TRIANGLES", 2)  # 6 vertices
+    path = tmp_path / "many.obj"
+    path.write_text("".join(f"v {i} 0 0\n" for i in range(7)) + "f 1 2 3\n")
+    with pytest.raises(MeshError, match="more than 6 vertices"):
+        load_obj(str(path))
+
+
+def test_ascii_stl_vertex_lines_are_capped_even_without_facets(tmp_path, monkeypatch):
+    monkeypatch.setattr(formats, "MAX_TRIANGLES", 2)
+    path = tmp_path / "many.stl"
+    path.write_text("solid t\n" + "vertex 1 2 3\n" * 7 + "endsolid t\n")
+    with pytest.raises(MeshError, match="more than 6 vertices"):
+        load_stl(str(path))
+
+
+@pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "1e999"])
+def test_obj_non_finite_coordinate_names_the_line(tmp_path, bad):
+    path = tmp_path / "nan.obj"
+    path.write_text(f"v 0 0 0\nv {bad} 0 0\nv 0 1 0\nf 1 2 3\n")
+    with pytest.raises(MeshError) as ei:
+        load_obj(str(path))
+    msg = str(ei.value)
+    assert "nan.obj:2" in msg and "non-finite vertex coordinate" in msg and "NaN and infinity" in msg and bad in msg
+
+
+def test_obj_arrays_are_typed(tmp_path):
+    path = tmp_path / "t.obj"
+    path.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    mesh = load_obj(str(path))
+    assert list(mesh.tris) == [0, 1, 2] and list(mesh.xs) == [0.0, 1.0, 0.0]

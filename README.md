@@ -9,8 +9,8 @@
 [![Python versions](https://img.shields.io/pypi/pyversions/platecli)](https://pypi.org/project/platecli/)
 [![Downloads](https://static.pepy.tech/badge/platecli)](https://pepy.tech/projects/platecli)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Tests](https://img.shields.io/badge/tests-4290%20passing-brightgreen)](#quality)
-[![Coverage](https://img.shields.io/badge/coverage-93%25-brightgreen)](#quality)
+[![Tests](https://img.shields.io/badge/tests-5926%20passing-brightgreen)](#quality)
+[![Coverage](https://img.shields.io/badge/coverage-98.1%25-brightgreen)](#quality)
 
 [Install](#install) · [Print something](#print-something) · [Try it without a printer](#try-it-in-30-seconds) · [User guide](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md) · [Troubleshooting](https://github.com/DLANSAMA/platecli/blob/main/docs/troubleshooting.md) · [For scripts and agents](#scripts-and-agents)
 
@@ -22,7 +22,7 @@
   <img alt="platecli demo: printer status with AMS trays, terminal orientation preview, and local slicing" src="https://raw.githubusercontent.com/DLANSAMA/platecli/main/docs/demo-dark.gif">
 </picture>
 
-Paste a Printables link, get a physical print. `plate` downloads the model, lays it on its best face, slices it with OrcaSlicer, and sends it to your Bambu Lab printer — one guided command, entirely on your local network. No cloud account, no telemetry. Runs on **Linux, macOS, and Windows**, driven by hand or by AI agents.
+Point `plate` at a model file or a direct link, get a physical print. `plate` fetches the file, lays it on its best face, slices it with OrcaSlicer, and sends it to your Bambu Lab printer — one guided command. Printer traffic stays on your local network. No cloud account, no telemetry. Runs on **Linux, macOS, and Windows**, driven by hand or by AI agents.
 
 ```text
 model URL or file  →  download  →  orient & slice (OrcaSlicer)  →  upload  →  print
@@ -34,7 +34,7 @@ model URL or file  →  download  →  orient & slice (OrcaSlicer)  →  upload 
 - **Makers who live in a terminal** — print without opening a slicer GUI or signing in to Bambu's cloud.
 - **Homelab and print-farm tinkerers** — every step is a scriptable subcommand with real exit codes.
 - **Scripts and AI agents** — `--json` output against [published JSON Schemas](https://github.com/DLANSAMA/platecli/tree/main/docs/schemas/), plus a `--sim` fake printer for building a pipeline with no hardware.
-- **Anyone on a locked-down network** — nothing leaves your LAN; no account, no daemon.
+- **Anyone on a locked-down network** — printer traffic stays on your LAN; no account, no daemon. `plate` sends nothing to the internet by itself. The one exception is a download from a link you give it: `plate` asks that address (and any address it redirects to; a busy server may be asked again after a pause) for the file, and sends the User-Agent `platecli/<version> (+https://github.com/DLANSAMA/platecli)`. Give it a local file and nothing goes out. The opt-in camera streamer is run by Docker, which pulls its image the first time if you do not have it.
 
 **Supported printers:** `plate` slices and prints for the P1P, P1S, X1, X1C, X1E, A1, A1 mini, P2S, H2S and A2L. For the dual-nozzle printers (H2D, H2D Pro, H2C and X2D) it only monitors and uploads: `status`, `doctor`, `upload` and `snapshot` work, but slicing and starting a print are refused, because dual-nozzle jobs need a per-nozzle AMS mapping that `plate` does not build yet. The **P1P and P1S** have run `plate`, and a contributor has printed with it on an **A1**; every other model is set up from OrcaSlicer's profiles and from open-source clients, not from hardware, so please [open an issue](https://github.com/DLANSAMA/platecli/issues) with what you hit. The 2025 printers (P2S, H2S, A2L, H2D, H2D Pro, H2C, X2D) need **OrcaSlicer 2.5 or newer**. `plate snapshot` reads the P1, A1 and A2L cameras directly; the X1, P2S, H2 and X2D cameras need an opt-in local Docker streamer (see the [user guide](https://github.com/DLANSAMA/platecli/blob/main/docs/manual.md)).
 
@@ -69,12 +69,12 @@ Five steps, no flags to learn:
 2. **Turn on LAN mode** on the printer's touchscreen and note the **IP address**, **serial number**, and **LAN access code** shown next to it. The access code is *not* your Bambu account password, and it changes every time LAN mode is toggled or the printer is factory-reset — re-run `plate setup` if it stops connecting.
 3. **If the printer asks for it, turn on Developer Mode.** On a printer whose firmware has Bambu's authorization control, `plate` can read status over the LAN but its prints and controls are refused until you turn on **LAN Only Mode** and then **Developer Mode** on the printer's screen. The cost: the printer leaves Bambu's cloud, so the Bambu Handy app and cloud printing stop working until you turn LAN Only Mode off again. `plate status` and `plate doctor` tell you when this is the problem (see [Troubleshooting](https://github.com/DLANSAMA/platecli/blob/main/docs/troubleshooting.md#a-print-is-refused-with-verify-failed-or-print-starts-time-out-developer-mode)).
 4. **`plate setup`** asks for those three values and finds OrcaSlicer for you. `plate doctor` then checks the connection end to end (optional).
-5. **`plate go`** — paste a model link (or a local file), pick a material and quality, look at the time and filament estimate, and say yes. Plain `plate` in a terminal opens the same wizard.
+5. **`plate go`** — paste a direct model link (or a local file), pick a material and quality, look at the time and filament estimate, and say yes. Plain `plate` in a terminal opens the same wizard.
 
 ```bash
 plate setup
 plate doctor    # optional: verify the connection end to end
-plate go        # or: plate go "https://www.printables.com/model/3161-3d-benchy"
+plate go        # or: plate go "https://example.com/files/benchy.stl"
 ```
 
 <picture>
@@ -90,8 +90,10 @@ The wizard asks for a source, confirms the printer, offers material and quality 
 `plate go` needs an interactive terminal. Everything it asks maps to a flag on `plate job`, which runs the same `download` → `slice` → `upload` → `print` pipeline in one shot:
 
 ```bash
-plate job "https://www.printables.com/model/3161-3d-benchy" --confirm
+plate job "https://example.com/files/benchy.stl" --confirm
 ```
+
+`plate` does not download from model-sharing sites such as Printables, MakerWorld, Thingiverse, Thangs, Cults, MyMiniFactory or Creality Cloud. Give it one of their links and it stops before any request: open the page in your browser, download the file there, then run `plate job <path of the downloaded file>`. In `plate go` and the TUI it offers to open the page for you, then asks for the path of the file.
 
 `--confirm` is what starts the print. **Without it, `job` / `send` still download, slice, and upload the file to the printer** — they exit `0` with `"status": "uploaded_not_printed"`, and the file sits on the printer unstarted. The commands that act on the printer directly or delete a profile are stricter: `print`, `stop`, `pause`, `resume`, `gcode`, `delete`, `ams change`, `ams retry-load`, and `config remove` refuse without `--confirm` (exit code `5`) and do nothing. (`light` and `ams set` are exempt; an LED and a slot's label metadata are not physical actions.)
 
@@ -162,7 +164,7 @@ It shares its slicing and job code with `plate go`, so the two cannot drift, and
 `slice`, `job`, `send` and `plate go` lay STL, OBJ, STEP and unsliced 3MF models on their best face automatically (ranked by overhang, height, bed contact and stability) and draw the pose in your terminal before anything is sliced or sent. Pre-sliced 3MFs are never re-oriented. Override with `--orient keep` (as exported), `--face N`, or repeatable `--rotate x=90` / `--rotate z=45`, or inspect a model first with `plate orient` (terminal ranking) and `plate preview` (a PNG of the chosen pose and every ranked face):
 
 ```bash
-plate download "https://www.printables.com/model/3161-3d-benchy" --output .   # saves 3dbenchy.stl
+plate download "https://example.com/files/3dbenchy.stl" --output .   # saves 3dbenchy.stl
 plate orient 3dbenchy.stl                 # rank faces + draw pose in the terminal
 plate preview 3dbenchy.stl                # write 3dbenchy_preview.png
 plate slice 3dbenchy.stl --rotate z=45    # slice it turned 45° on the bed
@@ -176,7 +178,7 @@ plate slice 3dbenchy.stl --rotate z=45    # slice it turned 45° on the bed
 
 Every command except the two interactive ones emits machine-readable `--json` output backed by published [JSON Schemas](https://github.com/DLANSAMA/platecli/tree/main/docs/schemas/), and `--sim` provides a canned printer (not a protocol test) for development without hardware.
 
-For review-then-run workflows, `job` / `send` emit a SHA-256 `plan_fingerprint` covering the printer, the source, local file bytes, and every slicing and print option. Pass it back with `--expect-plan` and the run refuses to start if anything changed:
+For review-then-run workflows, `job` / `send` emit a SHA-256 `plan_fingerprint` covering the printer, the slicer and profile folder, the source, local file bytes, and every slicing and print option. Pass it back with `--expect-plan` and the run refuses to start if anything changed:
 
 ```bash
 plate job 3dbenchy.stl --dry-run --json                              # review plan_fingerprint
@@ -189,11 +191,11 @@ plate job 3dbenchy.stl --json --confirm --expect-plan <fingerprint>  # exits 5 i
 
 ## Security
 
-`plate` talks straight to the printer over your LAN. Printer connections use TLS certificate pinning; model downloads are guarded against SSRF and archive extraction is size-capped; raw G-code and pre-sliced files are checked against heater limits; and printer commands are sent at most once, never silently resent on reconnect. The threat model, reporting channel and known limitations are in [SECURITY.md](https://github.com/DLANSAMA/platecli/blob/main/SECURITY.md).
+`plate` talks straight to the printer over your LAN. Printer connections use TLS certificate pinning; model downloads are guarded against SSRF and archive extraction is size-capped; raw G-code and pre-sliced files are checked against heater limits; and `plate` never resends a printer command by itself: when the printer does not answer, it says the command may have run and leaves the next step to you. The threat model, reporting channel and known limitations are in [SECURITY.md](https://github.com/DLANSAMA/platecli/blob/main/SECURITY.md).
 
 ## Quality
 
-4,233 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 93.40% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules are also mutation-tested: the last complete run, on 2026-12-13, caught 52.2% of the injected faults, against a floor of 48%.
+5,926 passing tests (unit, contract, property-based with Hypothesis, and Textual pilot tests) at 98.08% line and branch coverage, with CI failing the build below 92%. Error-handling lines are not excluded from coverage. CI runs on Linux, macOS and Windows on Python 3.10, 3.12 and 3.14, with `ruff`, `mypy`, `bandit`, `pip-audit`, import-layer and schema-drift checks all blocking, and every run installs the built wheel and sdist and runs the CLI from them. Safety-critical modules are also mutation-tested, catching 93.0% of injected faults against a floor of 90%.
 
 ## How it compares
 

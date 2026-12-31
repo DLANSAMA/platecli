@@ -78,8 +78,11 @@ PRINT_ACK_TIMEOUT = 10.0
 UPLOAD_TIMEOUT = 300.0
 
 # Download safety limits
-HTML_LINK_SCAN_LIMIT = 1024 * 1024
 DEFAULT_MAX_DOWNLOAD_MB = 2048
+# A download must average at least this speed, or it is stopped. The overall
+# time allowed is DOWNLOAD_TIMEOUT plus the size limit divided by this rate, so
+# a server that sends one byte at a time cannot hold a download open for ever.
+DOWNLOAD_MIN_RATE_BYTES_PER_S = 128 * 1024
 
 # How slice, job, send, plate go and the TUI lay a model on the plate when no
 # --orient/--face/--rotate is given. "auto" lays it on its best-ranked face and
@@ -136,7 +139,6 @@ SLICEABLE_EXTENSIONS = (".stl", ".step", ".stp", ".obj")
 PRINT_READY_EXTENSIONS = (".3mf", ".gcode")
 DOWNLOADABLE_EXTENSIONS = SLICEABLE_EXTENSIONS + PRINT_READY_EXTENSIONS
 ARCHIVE_DOWNLOAD_EXTENSIONS = (".zip",)
-DOWNLOAD_CANDIDATE_EXTENSIONS = DOWNLOADABLE_EXTENSIONS + ARCHIVE_DOWNLOAD_EXTENSIONS
 DOWNLOAD_LINK_EXTENSION_PRIORITY = {
     ".stl": 0,
     ".step": 1,
