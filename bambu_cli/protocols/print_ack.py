@@ -92,8 +92,11 @@ class PrintAckCollector:
             self._baseline_error = None
         # A full snapshot before the ack describes the printer before our command.
         stale_snapshot = status_is_complete(normalized_print) and not self.ack_seen
-        repeated = error == self._baseline_error and not is_ack
-        if error and not stale_snapshot and not repeated:
+        if error and error == self._baseline_error:
+            # A fault from before the command, which our own ack can echo too: the
+            # ack's result, not this code, says whether the start was accepted.
+            error = None
+        if error and not stale_snapshot:
             self.print_error = error
             self.command_accepted.set()
             should_wake = True

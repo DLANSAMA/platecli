@@ -231,10 +231,10 @@ def test_semicolon_inside_parentheses_does_not_hide_a_heater_command(tmp_path):
     assert _file_problem(tmp_path, b"G1 (a) X1 ; M104 S999\n") is None
 
 
-def test_a_3mf_inside_a_zip_draws_on_one_budget(tmp_path, monkeypatch):
+def test_a_3mf_inside_a_zip_has_the_same_limits_as_on_its_own(tmp_path, monkeypatch):
     import zipfile
 
-    monkeypatch.setattr(gl, "MAX_GCODE_MEMBER_BYTES", 100_000)
+    monkeypatch.setattr(gl, "MAX_GCODE_MEMBER_BYTES", 6_100)
     monkeypatch.setattr(gl, "MAX_GCODE_ARCHIVE_BYTES", 10_000)
     body = b"; filler line\n" * 430  # about 6 KB, stored as is
     inner_path = tmp_path / "inner.3mf"
@@ -245,9 +245,11 @@ def test_a_3mf_inside_a_zip_draws_on_one_budget(tmp_path, monkeypatch):
         zf.write(inner_path, "inner.3mf")
     with zipfile.ZipFile(bundle) as zf:
         info = zf.getinfo("inner.3mf")
-    # The package and the G-code in it are each under 10 KB, but together they are not.
-    assert len(body) < 10_000 and info.file_size < 10_000 and len(body) + info.file_size > 10_000
+    # The package is over the per-member G-code limit, and package plus G-code are over the
+    # archive limit. Neither matters: on its own the same 3MF is accepted.
+    assert len(body) < 6_100 < info.file_size < 10_000 < len(body) + info.file_size
+    assert gl.file_heater_problem(inner_path) is None
+    assert gl.zip_member_heater_problem(str(bundle), info) is None
+    monkeypatch.setattr(gl, "MAX_GCODE_ARCHIVE_BYTES", 6_050)
     problem = gl.zip_member_heater_problem(str(bundle), info)
     assert problem is not None and "size limit" in problem
-    monkeypatch.setattr(gl, "MAX_GCODE_ARCHIVE_BYTES", 20_000)
-    assert gl.zip_member_heater_problem(str(bundle), info) is None

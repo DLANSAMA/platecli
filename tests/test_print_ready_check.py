@@ -101,3 +101,17 @@ def test_a_leftover_error_is_not_this_prints_outcome():
     assert not _collect({"print_error": 5}, baseline_error=5).answered
     assert _collect({"print_error": 6}, baseline_error=5).answered
     assert _collect({"print_error": 0}, {"print_error": 5}, baseline_error=5).answered
+
+
+def test_our_ack_echoing_a_leftover_error_is_still_an_acceptance():
+    collector = _collect(_ack(print_error=5), baseline_error=5)
+    assert collector.ack_ok
+    assert collector.print_error is None
+
+
+def test_our_ack_with_a_new_error_or_a_refusal_is_a_failure():
+    assert _collect(_ack(print_error=6), baseline_error=5).print_error == 6
+    assert _collect({"print_error": 0}, _ack(print_error=5), baseline_error=5).print_error == 5
+    refused = _collect(_ack(result="fail", reason="busy", print_error=5), baseline_error=5)
+    assert refused.reject_reason == "busy"
+    assert not refused.ack_ok

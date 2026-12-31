@@ -639,13 +639,9 @@ def inspect_archive_heaters(archive: zipfile.ZipFile) -> HeaterSummary:
     )
 
 
-def archive_heater_problem(archive: zipfile.ZipFile, *, budget: ZipBudget | None = None) -> str | None:
-    """Why any ``.gcode`` entry in an already-open 3MF ``ZipFile`` breaks the limits, or None.
-
-    ``budget`` is the decompressed-byte budget to draw from; a fresh one when
-    omitted. A 3MF read out of another archive passes the outer archive's.
-    """
-    budget = budget if budget is not None else ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
+def archive_heater_problem(archive: zipfile.ZipFile) -> str | None:
+    """Why any ``.gcode`` entry in an already-open 3MF ``ZipFile`` breaks the limits, or None."""
+    budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
     for info in _gcode_members(archive):
         try:
             with open_bounded_member(archive, info, MAX_GCODE_MEMBER_BYTES, budget=budget) as fh:
@@ -659,13 +655,13 @@ def archive_heater_problem(archive: zipfile.ZipFile, *, budget: ZipBudget | None
     return None
 
 
-def _archive_problem(source, *, budget=None):
+def _archive_problem(source):
     try:
         archive = zipfile.ZipFile(source)
     except _READ_ERRORS as exc:
         return f"could not open it as a 3MF to check its temperatures ({type(exc).__name__})"
     with archive:
-        return archive_heater_problem(archive, budget=budget)
+        return archive_heater_problem(archive)
 
 
 def file_heater_problem(path):
@@ -698,11 +694,10 @@ def zip_member_heater_problem(archive_path, info):
             if name.endswith(".gcode"):
                 with open_bounded_member(outer, info, MAX_GCODE_MEMBER_BYTES) as fh:
                     return _lines_problem(fh, _basename(info.filename))
-            # One budget for the nested package and the G-code inside it, so a
-            # 3MF inside a ZIP cannot make the check hold more than the archive limit.
-            budget = ZipBudget(MAX_GCODE_ARCHIVE_BYTES)
-            data = read_bounded_member(outer, info, MAX_GCODE_MEMBER_BYTES, budget=budget)
-        return _archive_problem(io.BytesIO(data), budget=budget)
+            # Only the package is held in memory. Its G-code is streamed under its own
+            # budget, so the limits match those for the same 3MF outside a ZIP.
+            data = read_bounded_member(outer, info, MAX_GCODE_ARCHIVE_BYTES)
+        return _archive_problem(io.BytesIO(data))
     except ZipSizeLimitError as exc:
         return str(exc)
     except _READ_ERRORS as exc:
