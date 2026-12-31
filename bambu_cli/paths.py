@@ -119,5 +119,8 @@ def exception_for_message(exc):
     for attr in ("filename", "filename2"):
         path = getattr(exc, attr, None)
         if path is not None:
-            message = message.replace(str(path), path_for_message(path))
+            shown = path_for_message(path)
+            # OSError prints the path as a repr, which doubles Windows backslashes.
+            for spelled in (repr(str(path))[1:-1], str(path)):
+                message = message.replace(spelled, shown)
     return message

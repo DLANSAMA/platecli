@@ -355,5 +355,5 @@ def test_finalize_slice_success_logging_kb_and_json_default_and_file_field(tmp_p
         False,
     )
     payload = json.loads(capsys.readouterr().out)
-    assert payload["file"] == filepath
-    assert payload["path"] == str(outpath)
+    assert payload["file"] == path_for_message(filepath)
+    assert payload["path"] == path_for_message(str(outpath))

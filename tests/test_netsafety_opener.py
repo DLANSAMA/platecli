@@ -69,6 +69,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, json.dumps(dict(self.headers.items())).encode(), [("Content-Type", "application/json")])
         elif path == "/redirect-elsewhere":
             self._send(302, headers=[("Location", type(self).redirect_target)])
+        elif path == "/redirect-permanent":
+            self._send(308, headers=[("Location", "/final")])
         elif path == "/redirect-once":
             self._send(302, headers=[("Location", "/final")])
         elif path.startswith("/hop/"):
@@ -105,6 +107,12 @@ def server():
 def _open(base, path):
     opener = build_safe_opener()
     return opener.open(urllib.request.Request(f"{base}{path}"), timeout=10)
+
+
+def test_a_308_redirect_is_followed(server):
+    # Python 3.10's urllib has no 308 handler of its own.
+    with settings_ctx(allow_private_ips=True), _open(server, "/redirect-permanent") as resp:
+        assert resp.read() == BODY
 
 
 def test_opener_registers_an_http_error_processor():

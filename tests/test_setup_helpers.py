@@ -620,7 +620,8 @@ def test_atomic_secure_write_relative_path_and_oserror_fallbacks(tmp_path, monke
     ):
         common_mod._atomic_secure_write("cfg.json", '{"a": 3}', backup=False)
     assert (tmp_path / "cfg.json").read_text(encoding="utf-8") == '{"a": 3}'
-    assert stat.S_IMODE(os.stat(tmp_path / "cfg.json").st_mode) == 0o600
+    if os.name != "nt":  # Windows has no POSIX modes
+        assert stat.S_IMODE(os.stat(tmp_path / "cfg.json").st_mode) == 0o600
     assert any("Atomic replace is unavailable" in str(c) for c in mock_logger.warning.call_args_list)
 
     # Non-EXDEV OSError re-raises even when cleanup unlink fails

@@ -294,6 +294,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Fixed
 
+- **Windows and Python 3.10 fixes.** Filament profiles whose parent name contains a `/` (such as
+  Bambu Support For PA/PET) load on Windows, error messages there shorten the home folder to `~`,
+  and a permanent redirect (308) is followed on Python 3.10.
 - **A slice counts as good only with real plate G-code and no slicer error.** An OrcaSlicer error is
   now reported as itself instead of "stale output"; display messages from a machine without a
   desktop are ignored. `--copies` that spill onto more plates warn.

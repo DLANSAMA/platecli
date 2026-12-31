@@ -300,7 +300,9 @@ def test_a_busy_printer_stops_the_job_before_the_upload(tmp_path, capsys):
         raise PrinterError(f"Not starting {name}: the printer is busy", extra={"printed": False, "sent": False})
 
     calls = []
-    steps = JobSteps(upload=lambda _a: calls.append("upload"), print_=lambda _a: calls.append("print"), check_ready=busy)
+    steps = JobSteps(
+        upload=lambda _a: calls.append("upload"), print_=lambda _a: calls.append("print"), check_ready=busy
+    )
     with pytest.raises(PrinterError):
         _run_job(_ctx(), _parse(["job", str(_ready_file(tmp_path)), "--confirm", "--json"]), steps)
     payload = json.loads(capsys.readouterr().out)
@@ -413,3 +415,18 @@ def test_a_connection_somebody_else_holds_is_not_closed_by_the_job(tmp_path):
     printer._mqtt_session = None
     _run_job(ctx, _parse(argv), steps)
     assert (held, released, checked) == ([1], [1], [1, 1])
+
+
+def test_a_deleted_windows_folder_is_cleared_in_either_spelling(monkeypatch):
+    from bambu_cli.job import support
+
+    monkeypatch.setattr(support.os, "sep", "\\")
+    gone = "C:\\tmp\\work"
+    data = {
+        "_temp_dirs": [gone],
+        "a": gone,
+        "b": f"{gone}\\x.stl",
+        "c": "C:/tmp/work/x.stl",
+        "d": "C:/tmp/workshop/x.stl",
+    }
+    assert support._reportable(data) == {"a": None, "b": None, "c": None, "d": "C:/tmp/workshop/x.stl"}

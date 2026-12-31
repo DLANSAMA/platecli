@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 
 import pytest
@@ -52,7 +53,7 @@ def _find(profiles_dir, quality):
         profiles_dir=profiles_dir,
         fallback=False,
     )
-    return found.rsplit("/", 1)[-1] if found else None
+    return os.path.basename(found) if found else None
 
 
 @pytest.mark.parametrize(

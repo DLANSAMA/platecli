@@ -56,10 +56,16 @@ def _reportable(summary):
     if os.environ.get("BAMBU_KEEP_WORKDIR") == "1":
         return data
 
+    def slashed(path):
+        # JSON paths use "/" on every platform, so one path can be spelled both ways.
+        return path.replace(os.sep, "/")
+
+    gone = [slashed(d).rstrip("/") for d in temp_dirs]
+
     def scrub(value):
         if isinstance(value, dict):
             return {key: scrub(item) for key, item in value.items()}
-        if isinstance(value, str) and any(value == d or value.startswith(os.path.join(d, "")) for d in temp_dirs):
+        if isinstance(value, str) and any(f"{slashed(value)}/".startswith(f"{d}/") for d in gone):
             return None
         return value
 

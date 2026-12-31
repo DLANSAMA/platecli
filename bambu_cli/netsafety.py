@@ -288,6 +288,9 @@ class SafeHTTPRedirectHandler(urllib.request.HTTPRedirectHandler):
     own default of 10 hops before failing with a generic HTTPError.
     """
 
+    # Python 3.10's urllib does not know 308 (permanent, method kept); 3.11 added it.
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         hop_count = getattr(req, "_bambu_redirect_hops", 0) + 1
         if hop_count > MAX_DOWNLOAD_REDIRECT_HOPS:
@@ -305,6 +308,8 @@ class SafeHTTPRedirectHandler(urllib.request.HTTPRedirectHandler):
         if refusal is not None:
             _close_quietly(fp)
             raise refusal
+        if code == 308 and req.get_method() in ("GET", "HEAD"):
+            code = 307  # the same for a request without a body, and known to 3.10
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is not None:
             new_req._bambu_redirect_hops = hop_count  # type: ignore[attr-defined]

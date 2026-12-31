@@ -430,6 +430,8 @@ def test_override_safety_continues_after_non_temperature_key():
 def test_sliced_output_path_and_directory_helpers(tmp_path):
     import os
 
+    from bambu_cli.paths import path_for_message
+
     sub = tmp_path / "models"
     sub.mkdir()
     src = sub / "widget.stl"
@@ -446,7 +448,7 @@ def test_sliced_output_path_and_directory_helpers(tmp_path):
     assert S._is_directory_input(str(sub)) is True
     assert S._is_directory_input(str(src)) is False
     assert S._is_directory_input(str(tmp_path / "missing.stl")) is False
-    assert str(sub) in S._directory_input_message(str(sub))
+    assert path_for_message(str(sub)) in S._directory_input_message(str(sub))
 
 
 # --- _validate_slice_options boundaries & _safe_temp_prefix ----------------

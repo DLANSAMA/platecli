@@ -279,7 +279,9 @@ def test_display_path_trailing_slash_root_and_dotdot_traversal(monkeypatch):
 
     # Trailing slash in HOME env (with _HOME_DIR at initial value) still compacts cleanly.
     monkeypatch.setattr(utils, "_HOME_DIR", utils._INITIAL_HOME_DIR)
+    monkeypatch.setattr(utils.os, "sep", "/")
     monkeypatch.setenv("HOME", "/home/alice/")
+    monkeypatch.setenv("USERPROFILE", "/home/alice/")
     assert utils._display_path("/home/alice") == "~"
     assert utils._display_path("/home/alice/model.stl") == "~/model.stl"
     assert utils._display_path("/home/alice/../other/a") == "/home/alice/../other/a"

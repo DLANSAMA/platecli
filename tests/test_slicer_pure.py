@@ -2060,7 +2060,7 @@ def test_run_orcaslicer_finally_closes_pipes_before_join_and_rekills_on_wait_tim
     if orca_mod.sys.platform != "win32":
         assert len(killpg_calls) >= 2
     else:
-        assert events.count("proc_kill") >= 2
+        assert "proc_kill" in events  # no wrapper processes there, so an exited one is not killed first
 
 
 def test_build_orcaslicer_cmd_headless_xvfb_threads_and_arrange(monkeypatch, caplog):

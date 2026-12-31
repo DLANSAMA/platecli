@@ -228,8 +228,9 @@ def test_display_path_tracks_dynamic_home_and_respects_monkeypatch(monkeypatch, 
     monkeypatch.setenv("HOME", str(dyn_home))
     monkeypatch.setenv("USERPROFILE", str(dyn_home))
 
-    assert paths_mod.display_path(str(target)) == "~/sub/cube.stl"
-    assert utils_mod._display_path(str(target)) == "~/sub/cube.stl"
+    shown = os.path.join("~", "sub", "cube.stl")
+    assert paths_mod.display_path(str(target)) == shown
+    assert utils_mod._display_path(str(target)) == shown
 
     # Explicit monkeypatch of _HOME_DIR overrides $HOME.
     override_home = tmp_path / "override_home"
@@ -247,4 +248,12 @@ def test_display_path_cross_drive_relpath_valueerror_returns_expanded(monkeypatc
     monkeypatch.setattr(paths_mod.os.path, "relpath", MagicMock(side_effect=ValueError("different mounts")))
     home = paths_mod._current_home_dir()
     sample = os.path.join(home, "models", "cube.stl")
-    assert paths_mod.display_path(sample) == os.path.abspath(sample).replace("\\", "/")
+    assert paths_mod.display_path(sample) == sample
+
+
+def test_a_windows_path_in_an_oserror_is_compacted(monkeypatch):
+    # OSError prints the path as a repr, so its backslashes arrive doubled.
+    path = "C:\\Users\\someone\\model.stl"
+    monkeypatch.setattr(paths_mod, "path_for_message", lambda _p: "~/model.stl")
+    message = paths_mod.exception_for_message(PermissionError(13, "Permission denied", path))
+    assert message == "[Errno 13] Permission denied: '~/model.stl'"

@@ -104,7 +104,8 @@ def test_an_unparseable_config_is_backed_up_before_it_is_replaced(env):
     backups = [p for p in env.dir.iterdir() if p.name.startswith("config.json.bak-")]
     assert len(backups) == 1
     assert backups[0].read_text(encoding="utf-8") == original
-    assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
+    if os.name != "nt":  # Windows has no POSIX modes
+        assert stat.S_IMODE(backups[0].stat().st_mode) == 0o600
     assert payload["config_backup"].endswith(backups[0].name)
     assert env.load()["serial"] == PRINTER_B
 
@@ -462,7 +463,8 @@ def test_noninteractive_setup_stores_an_inline_code_in_a_0600_file(env):
     secret = env.dir / "access_code"
     assert cfg["access_code_file"] == str(secret)
     assert secret.read_text(encoding="utf-8").strip() == "87654321"
-    assert stat.S_IMODE(secret.stat().st_mode) == 0o600
+    if os.name != "nt":  # Windows has no POSIX modes
+        assert stat.S_IMODE(secret.stat().st_mode) == 0o600
 
 
 # --- paths with a literal $ ------------------------------------------------------
@@ -477,7 +479,7 @@ def test_a_file_really_named_with_a_dollar_is_used_as_it_is(tmp_path, monkeypatc
 
 def test_an_environment_variable_still_expands_when_no_such_file_exists(tmp_path, monkeypatch):
     monkeypatch.setenv("PLATE_TEST_DIR", str(tmp_path))
-    assert expand_path("$PLATE_TEST_DIR/a.stl") == str(tmp_path / "a.stl")
+    assert expand_path("$PLATE_TEST_DIR/a.stl") == f"{tmp_path}/a.stl"
 
 
 # --- a model-less config can be fixed with the command the refusal names ---------

@@ -383,20 +383,17 @@ def test_temp_names_are_recognised():
     assert not is_upload_temp_name("/model/job.gcode.3mf")
 
 
-def test_simulator_upload_round_trips():
-    import tempfile
-
+def test_simulator_upload_round_trips(tmp_path):
     from bambu_cli.protocols import ftps
 
-    with tempfile.NamedTemporaryFile(suffix=".3mf") as f:
-        f.write(b"abc")
-        f.flush()
-        printer = BambuPrinter(ip="127.0.0.1", serial="SN", access_code="", simulation_mode=True)
-        assert printer.upload_file(f.name, "/model/sim_upload_test.3mf") is True
-        assert printer.last_size_verified is True
-        assert ftps._SIM_FTP_FILES["sim_upload_test.3mf"] == 3
-        assert not [n for n in ftps._SIM_FTP_FILES if n.startswith(UPLOAD_TEMP_PREFIX)]
-        ftps._SIM_FTP_FILES.pop("sim_upload_test.3mf", None)
+    source = tmp_path / "part.3mf"
+    source.write_bytes(b"abc")
+    printer = BambuPrinter(ip="127.0.0.1", serial="SN", access_code="", simulation_mode=True)
+    assert printer.upload_file(str(source), "/model/sim_upload_test.3mf") is True
+    assert printer.last_size_verified is True
+    assert ftps._SIM_FTP_FILES["sim_upload_test.3mf"] == 3
+    assert not [n for n in ftps._SIM_FTP_FILES if n.startswith(UPLOAD_TEMP_PREFIX)]
+    ftps._SIM_FTP_FILES.pop("sim_upload_test.3mf", None)
 
 
 def test_cmd_upload_reports_replaced_in_json_and_warns(monkeypatch, tmp_path, capsys, caplog):

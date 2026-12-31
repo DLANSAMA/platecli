@@ -410,7 +410,7 @@ def _load_flattened_profile(path: str) -> dict:
     def _is_valid_ref(reference: object) -> bool:
         if not isinstance(reference, str) or not reference.strip():
             return False
-        if "\\" in reference or (os.altsep and os.altsep in reference):
+        if "\\" in reference:
             return False
         if reference.startswith("/") or reference.endswith("/") or os.path.isabs(reference):
             return False

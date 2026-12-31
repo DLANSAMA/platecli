@@ -239,6 +239,7 @@ def test_prepare_job_output_dir_parent_walk_to_root_and_non_dry_run_error(tmp_pa
 
     # Walk parent up to filesystem root without finding any existing path (line 218).
     monkeypatch.setattr(os.path, "exists", lambda _p: False)
+    monkeypatch.setattr(support, "_dir_is_writable", lambda _p: False)  # a drive root is writable on Windows runners
     with pytest.raises(BambuError) as root_caught:
         support._prepare_job_output_dir(_args(["job", "part.3mf", "--dry-run", "--output", "/a/b/c"]), {})
     assert root_caught.value.exit_code == EXIT_FILE_ERROR
