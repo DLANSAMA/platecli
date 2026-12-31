@@ -35,8 +35,6 @@ def expand_path(path):
 
 _HOME_DIR = os.path.expanduser("~")
 _INITIAL_HOME_DIR = _HOME_DIR
-_NORM_HOME_DIR = None
-_NORM_HOME_DIR_SOURCE = None
 
 
 def _current_home_dir():
@@ -46,15 +44,11 @@ def _current_home_dir():
 
 
 def _get_norm_home_dir():
-    global _NORM_HOME_DIR, _NORM_HOME_DIR_SOURCE
     home_dir = _current_home_dir()
-    if _NORM_HOME_DIR is None or home_dir != _NORM_HOME_DIR_SOURCE:
-        try:
-            _NORM_HOME_DIR = os.path.normcase(os.path.abspath(home_dir))
-        except (TypeError, ValueError, OSError):
-            _NORM_HOME_DIR = home_dir
-        _NORM_HOME_DIR_SOURCE = home_dir
-    return _NORM_HOME_DIR
+    try:
+        return os.path.normcase(os.path.abspath(home_dir))
+    except (TypeError, ValueError, OSError):
+        return home_dir
 
 
 def display_path(path):

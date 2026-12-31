@@ -713,7 +713,6 @@ class TestDownloadWave5B1Regressions(unittest.TestCase):
 
             with (
                 patch.object(paths_mod, "_HOME_DIR", fake_home),
-                patch.object(paths_mod, "_NORM_HOME_DIR", None),
                 patch.object(utils_mod, "_HOME_DIR", fake_home),
             ):
                 with self.assertRaises(BambuError) as cm:

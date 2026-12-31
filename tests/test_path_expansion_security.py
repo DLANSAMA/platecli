@@ -44,7 +44,6 @@ def test_extract_zip_model_sanitizes_dollar_and_does_not_expand_env_in_log(monke
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("PLATE_ENV_CANARY", _CANARY)
     monkeypatch.setattr(paths_mod, "_HOME_DIR", str(home))
-    monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
 
     logged: list[str] = []
 
@@ -223,7 +222,6 @@ def test_display_path_tracks_dynamic_home_and_respects_monkeypatch(monkeypatch, 
     target = dyn_home / "sub" / "cube.stl"
 
     monkeypatch.setattr(paths_mod, "_HOME_DIR", paths_mod._INITIAL_HOME_DIR)
-    monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
     monkeypatch.setattr(utils_mod, "_HOME_DIR", utils_mod._INITIAL_HOME_DIR)
     monkeypatch.setenv("HOME", str(dyn_home))
     monkeypatch.setenv("USERPROFILE", str(dyn_home))
@@ -236,12 +234,11 @@ def test_display_path_tracks_dynamic_home_and_respects_monkeypatch(monkeypatch, 
     override_home = tmp_path / "override_home"
     override_home.mkdir()
     monkeypatch.setattr(paths_mod, "_HOME_DIR", str(override_home))
-    monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
     monkeypatch.setattr(utils_mod, "_HOME_DIR", str(override_home))
 
-    assert paths_mod.display_path(str(override_home / "a.stl")) == "~/a.stl"
-    assert paths_mod.display_path(str(target)) == str(target).replace("\\", "/")
-    assert utils_mod._display_path(str(override_home / "a.stl")) == "~/a.stl"
+    assert paths_mod.display_path(str(override_home / "a.stl")) == os.path.join("~", "a.stl")
+    assert paths_mod.display_path(str(target)) == str(target)
+    assert utils_mod._display_path(str(override_home / "a.stl")) == os.path.join("~", "a.stl")
 
 
 def test_display_path_cross_drive_relpath_valueerror_returns_expanded(monkeypatch):

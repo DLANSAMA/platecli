@@ -61,7 +61,6 @@ def test_expand_and_display_path_none_and_home(monkeypatch, tmp_path):
     import bambu_cli.paths as paths_mod
 
     monkeypatch.setattr(paths_mod, "_HOME_DIR", str(home))
-    monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
     assert display_path(str(home)) == "~"
     nested = home / "models" / "cube.stl"
     assert display_path(str(nested)).startswith("~")
@@ -77,7 +76,6 @@ def test_display_path_does_not_expand_env_vars_while_expand_path_does(monkeypatc
     import bambu_cli.paths as paths_mod
 
     monkeypatch.setattr(paths_mod, "_HOME_DIR", str(home))
-    monkeypatch.setattr(paths_mod, "_NORM_HOME_DIR", None)
 
     under_home = str(home / "downloads" / "$PLATE_ENV_CANARY.gcode")
     shown = display_path(under_home)
@@ -105,8 +103,7 @@ def test_exception_for_message_compacts_filename_attrs(tmp_path, monkeypatch):
     home.mkdir()
     import bambu_cli.paths as paths_mod
 
-    paths_mod._HOME_DIR = str(home)
-    paths_mod._NORM_HOME_DIR = None
+    monkeypatch.setattr(paths_mod, "_HOME_DIR", str(home))
     target = home / "secret.stl"
     err = OSError("cannot open")
     err.filename = str(target)

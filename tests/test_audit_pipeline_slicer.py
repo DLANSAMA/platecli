@@ -552,7 +552,6 @@ def test_exception_for_message_uses_forward_slashes_on_windows(monkeypatch):
 
     monkeypatch.setattr(paths.os, "sep", "\\")
     monkeypatch.setattr(paths, "_HOME_DIR", "C:\\Users\\alice")
-    monkeypatch.setattr(paths, "_NORM_HOME_DIR", None)
     monkeypatch.setattr(paths.os.path, "isabs", lambda p: p.startswith("C:\\") or p.startswith("/"))
     monkeypatch.setattr(paths.os.path, "abspath", lambda p: p)
     monkeypatch.setattr(paths.os.path, "normcase", lambda p: p.lower())
